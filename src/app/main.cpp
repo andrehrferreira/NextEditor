@@ -1,6 +1,7 @@
 #include "app/app.h"
 #include "app/commands.h"
 #include "app/driver.h"
+#include "app/entry.h"
 #include "app/panels.h"
 #include "app/session.h"
 #include "platform/agent_ceiling.h"
@@ -8,6 +9,7 @@
 #include "platform/file_types.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include "platform/shortcut.h"
 #include "remote/channel.h"
@@ -25,9 +27,6 @@
 #include <optional>
 #include <sstream>
 #include <thread>
-#include <windows.h>
-
-#include <shellapi.h>
 
 namespace {
 
@@ -38,15 +37,13 @@ using next::Host;
 constexpr int kWrongUse = 2;
 /// A build that draws this many frames works well enough to replace the one of before.
 constexpr int kFramesToReady = 10;
-constexpr const wchar_t* kTitle = L"NextEditor";
 constexpr const char* kDefaults = "settings/editor-default.json";
 constexpr const char* kHelp = R"(NextEditor
 
   nexteditor                           open the folder of the last time
   nexteditor <folder or file>...       open a folder, and files in tabs
   nexteditor --empty                   open without a folder
-  nexteditor --register                put "Open with NextEditor" in the menu of the Explorer, and the command "next" in
-                                       new terminals, for your user
+  nexteditor --register                )" NEXT_HELP_OF_REGISTER R"(
   nexteditor --unregister              take that back
   nexteditor --operations              what scripts and agents can ask of an open editor, as JSON
   nexteditor --help                    this text
@@ -120,22 +117,20 @@ struct Arguments {
     std::string wrong;
 };
 
-std::string Utf8(const wchar_t* text) { return next::PathText(fs::path(text)); }
-
-/// Options without a value. Returns false when the name is not one of them.
-bool TakeSwitch(Arguments& arguments, std::wstring_view name) {
-    if (name == L"--hidden") return arguments.window.hidden = true;
-    if (name == L"--empty") return arguments.isEmpty = true;
-    if (name == L"--apart") return arguments.isApart = true;
-    for (const wchar_t* action : {L"--help", L"--register", L"--unregister", L"--operations"})
-        if (name == action) return arguments.action = Utf8(action + 2), true;
-    return false;
+/// Text in UTF-8 with its separators as they are.
+std::string PlainText(const fs::path& path) {
+    const std::u8string letters = path.u8string();
+    return {letters.begin(), letters.end()};
 }
 
-/// Text with its backslashes, which a path would turn around.
-std::string PlainText(const wchar_t* text) {
-    const std::u8string letters = fs::path(text).u8string();
-    return {letters.begin(), letters.end()};
+/// Options without a value. Returns false when the name is not one of them.
+bool TakeSwitch(Arguments& arguments, std::string_view name) {
+    if (name == "--hidden") return arguments.window.hidden = true;
+    if (name == "--empty") return arguments.isEmpty = true;
+    if (name == "--apart") return arguments.isApart = true;
+    for (const std::string_view action : {"--help", "--register", "--unregister", "--operations"})
+        if (name == action) return arguments.action = action.substr(2), true;
+    return false;
 }
 
 std::vector<std::string> Words(const std::string& text) {
@@ -144,73 +139,59 @@ std::vector<std::string> Words(const std::string& text) {
 }
 
 /// Options followed by a value.
-bool TakeValue(Arguments& arguments, std::wstring_view name, const wchar_t* value) {
-    if (name == L"--classes") arguments.classes = value;
-    else if (name == L"--forge") arguments.forge = PlainText(value);
-    else if (name == L"--github") arguments.github = PlainText(value);
-    else if (name == L"--host") arguments.host = Words(PlainText(value));
-    else if (name == L"--claude") arguments.claude = PlainText(value);
-    else if (name == L"--accounts") arguments.accounts = value;
-    else if (name == L"--crash-report") arguments.crashReport = PlainText(value);
-    else if (name == L"--log") arguments.log = value;
-    else if (name == L"--after-crash") arguments.afterCrash = value;
-    else if (name == L"--settings") arguments.settings = value;
-    else if (name == L"--start-menu") arguments.startMenu = value;
-    else if (name == L"--ready") arguments.ready = PlainText(value);
-    else if (name == L"--update-problem") arguments.updateProblem = PlainText(value);
-    else if (name == L"--set") arguments.forced.push_back(PlainText(value));
-    else if (name == L"--root") arguments.root = value;
-    else if (name == L"--step") arguments.steps.push_back(PlainText(value));
-    else if (name == L"--scale") arguments.window.scale = static_cast<float>(_wtof(value));
-    else if (name == L"--size") return arguments.hasSize = swscanf(value, L"%dx%d", &arguments.window.width, &arguments.window.height) == 2;
+bool TakeValue(Arguments& arguments, std::string_view name, const std::string& value) {
+    if (name == "--classes") arguments.classes = next::PathFrom(value).wstring();
+    else if (name == "--forge") arguments.forge = value;
+    else if (name == "--github") arguments.github = value;
+    else if (name == "--host") arguments.host = Words(value);
+    else if (name == "--claude") arguments.claude = value;
+    else if (name == "--accounts") arguments.accounts = next::PathFrom(value);
+    else if (name == "--crash-report") arguments.crashReport = value;
+    else if (name == "--log") arguments.log = next::PathFrom(value);
+    else if (name == "--after-crash") arguments.afterCrash = next::PathFrom(value);
+    else if (name == "--settings") arguments.settings = next::PathFrom(value);
+    else if (name == "--start-menu") arguments.startMenu = next::PathFrom(value);
+    else if (name == "--ready") arguments.ready = value;
+    else if (name == "--update-problem") arguments.updateProblem = value;
+    else if (name == "--set") arguments.forced.push_back(value);
+    else if (name == "--root") arguments.root = next::PathFrom(value);
+    else if (name == "--step") arguments.steps.push_back(value);
+    else if (name == "--scale") arguments.window.scale = static_cast<float>(std::atof(value.c_str()));
+    else if (name == "--size") return arguments.hasSize = std::sscanf(value.c_str(), "%dx%d", &arguments.window.width, &arguments.window.height) == 2;
     else return false;
     return true;
 }
 
 /// What belongs to this window alone, and not to the ones that it opens.
-bool IsOnlyHere(std::wstring_view name) {
-    constexpr std::wstring_view kNames[] = {L"--empty", L"--apart", L"--step", L"--ready", L"--update-problem", L"--after-crash", L"--crash-report", L"--log"};
+bool IsOnlyHere(std::string_view name) {
+    constexpr std::string_view kNames[] = {"--empty", "--apart", "--step", "--ready", "--update-problem", "--after-crash", "--crash-report", "--log"};
     return std::ranges::contains(kNames, name);
 }
 
-Arguments Parse() {
+Arguments Parse(const std::vector<std::string>& values) {
     Arguments arguments;
-    int count = 0;
-    wchar_t** values = CommandLineToArgvW(GetCommandLineW(), &count);
-    for (int i = 1; i < count; ++i) arguments.given.push_back(PlainText(values[i]));
-    for (int i = 1; i < count && arguments.wrong.empty(); ++i) {
-        const std::wstring_view name = values[i];
-        const int first = i;
+    arguments.given = values;
+    for (size_t i = 0; i < values.size() && arguments.wrong.empty(); ++i) {
+        const std::string_view name = values[i];
+        const size_t first = i;
         if (name.empty()) continue;
-        if (!name.starts_with(L"--")) {
-            arguments.targets.emplace_back(name);
+        if (!name.starts_with("--")) {
+            arguments.targets.push_back(next::PathFrom(values[i]));
             continue;
         }
         if (!TakeSwitch(arguments, name)) {
-            if (i + 1 < count && TakeValue(arguments, name, values[i + 1])) ++i;
-            else arguments.wrong = PlainText(values[i]);
+            if (i + 1 < values.size() && TakeValue(arguments, name, values[i + 1])) ++i;
+            else arguments.wrong = values[i];
         }
         if (!IsOnlyHere(name))
-            for (int each = first; each <= i; ++each) arguments.carried.push_back(PlainText(values[each]));
+            for (size_t each = first; each <= i; ++each) arguments.carried.push_back(values[each]);
     }
-    LocalFree(values);
     return arguments;
-}
-
-/// Writes for who called from a terminal. A program with a window starts without one, so it takes the one of its parent.
-/// Returns false when there is none, as after a double click.
-bool Print(const std::string& text) {
-    const HANDLE given = GetStdHandle(STD_OUTPUT_HANDLE);
-    const bool isRedirected = given && given != INVALID_HANDLE_VALUE && GetFileType(given) != FILE_TYPE_UNKNOWN;
-    if (!isRedirected && (!AttachConsole(ATTACH_PARENT_PROCESS) || !freopen("CONOUT$", "w", stdout))) return false;
-    std::printf("%s%s\n", isRedirected ? "" : "\n", text.c_str());
-    std::fflush(stdout);
-    return true;
 }
 
 /// Says why the editor does not open, in the terminal or in a message.
 int Refuse(const Arguments& arguments, const std::string& text) {
-    if (!Print(text) && !arguments.window.hidden) MessageBoxW(nullptr, next::PathFrom(text).c_str(), kTitle, MB_ICONERROR);
+    if (!next::Print(text) && !arguments.window.hidden) next::ShowMessage(text, true);
     return kWrongUse;
 }
 
@@ -225,8 +206,8 @@ fs::path FindRoot() {
 /// Folder of what the editor remembers on this computer. Empty in a check, which starts from the defaults and writes nothing.
 fs::path StoreOf(const Arguments& arguments) {
     if (!arguments.settings.empty()) return fs::absolute(arguments.settings);
-    const wchar_t* data = arguments.window.hidden ? nullptr : _wgetenv(L"APPDATA");
-    return data ? fs::path(data) / "NextEditor" : fs::path();
+    const fs::path data = arguments.window.hidden ? fs::path() : next::SettingsFolder();
+    return data.empty() ? data : data / "NextEditor";
 }
 
 /// Checks keep their reports apart, so that they never push out the logs of the person.
@@ -235,18 +216,18 @@ fs::path ReportsOf(const fs::path& store) { return store.empty() ? next::OwnProg
 /// What ends without a window.
 int RunAction(const Arguments& arguments) {
     if (arguments.action == "help") {
-        if (!Print(kHelp)) MessageBoxA(nullptr, kHelp, "NextEditor", MB_OK);
+        if (!next::Print(kHelp)) next::ShowMessage(kHelp, false);
         return EXIT_SUCCESS;
     }
-    if (arguments.action == "operations") return Print(next::DescribeOperations().dump()) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (arguments.action == "operations") return next::Print(next::DescribeOperations().dump()) ? EXIT_SUCCESS : EXIT_FAILURE;
     const bool registers = arguments.action == "register";
     // A check has its own place for both.
     const std::wstring variables = arguments.classes == next::kUserClasses ? next::kUserVariables : arguments.classes + L"\\" + next::kUserVariables;
     const fs::path commands = arguments.root / "bin";
     std::string problem = registers ? next::RegisterMenu(arguments.root / "assets/icon.ico", arguments.classes) : next::UnregisterMenu(arguments.classes);
     if (problem.empty()) problem = registers ? next::AddToPath(commands, variables) : next::RemoveFromPath(commands, variables);
-    if (!problem.empty()) return Refuse(arguments, "Windows did not accept it: " + problem);
-    Print(registers ? "The menu of the Explorer has \"Open with NextEditor\" now, and new terminals have the command \"next\"" : "The menu of the Explorer and the command \"next\" are gone");
+    if (!problem.empty()) return Refuse(arguments, next::kSystemWords.refused + problem);
+    next::Print(registers ? next::kSystemWords.registered : next::kSystemWords.unregistered);
     return EXIT_SUCCESS;
 }
 
@@ -283,9 +264,9 @@ std::string PrepareSettings(const Arguments& arguments, const fs::path& store, c
 /// An editor that nobody sees works for a check or for an agent, and never with the accounts of the person.
 next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& store, bool wasCutOff) {
     next::AssistantPlaces places;
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    const fs::path home = next::HomeFolder();
     places.isOwnHome = !arguments.window.hidden && arguments.accounts.empty();
-    places.home = places.isOwnHome && home ? fs::path(home) : arguments.accounts;
+    places.home = places.isOwnHome && !home.empty() ? home : arguments.accounts;
     places.hasNone = arguments.claude == "off" || (arguments.window.hidden && arguments.claude.empty());
     if (!places.hasNone) places.program = next::PathFrom(arguments.claude);
     places.store = store;
@@ -315,7 +296,7 @@ std::jthread KeepInStartMenu(const Arguments& arguments) {
     next::NameProgramForWindows();
     return std::jthread([folder = app.parent_path(), given = arguments.startMenu] {
         const fs::path menu = given.empty() ? next::StartMenuOfUser() : given;
-        if (const std::string problem = menu.empty() ? "Windows has none" : next::KeepShortcut(menu, folder); !problem.empty()) next::WriteLog("warning", "Shortcut", "The Start menu could not be written: " + problem);
+        if (const std::string problem = menu.empty() ? next::kSystemWords.noMenu : next::KeepShortcut(menu, folder); !problem.empty()) next::WriteLog("warning", "Shortcut", "The Start menu could not be written: " + problem);
     });
 }
 
@@ -343,7 +324,7 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
         return false;
     };
     host.sessionEnds = [&] {
-        next::WriteLog("info", "Session", "Windows ends the session");
+        next::WriteLog("info", "Session", next::kSystemWords.sessionEnds);
         entry.Keep();
         sessions.Follow(app, 0, true);
         app.chat.Save(true);
@@ -378,8 +359,10 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
 
 } // namespace
 
-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    Arguments arguments = Parse();
+namespace next {
+
+int RunEditor(const std::vector<std::string>& given) {
+    Arguments arguments = Parse(given);
     if (!arguments.crashReport.empty()) return ReportCrash(arguments);
     if (!arguments.wrong.empty()) return Refuse(arguments, arguments.wrong + " was not understood. 'nexteditor --help' shows what can be used");
     arguments.root = arguments.root.empty() ? FindRoot() : fs::absolute(arguments.root);
@@ -409,15 +392,17 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // Only a check hurries. A hidden editor of an agent stays open for long, and rests between two frames.
     arguments.window.isPaced = arguments.window.hidden && arguments.steps.empty();
     Host host;
-    if (!host.Open(arguments.window, arguments.root / "assets/icon.ico")) return Refuse(arguments, "The window could not be created. Direct3D 11 is required.");
+    if (!host.Open(arguments.window, arguments.root / "assets/icon.ico")) return Refuse(arguments, std::string("The window could not be created. ") + next::kSystemWords.graphics);
     // The names of the keys come from ImGui, which begins with the window.
     if (const std::string problem = PrepareSettings(arguments, store, folder); !problem.empty()) return Refuse(arguments, problem);
     next::KeepNewestLogs(reports, static_cast<int>(next::GetSettings().Number("reports.kept-logs")));
     next::WriteLog("info", "Host", std::format("{}, scale {}", host.GraphicsCard(), host.Scale()));
     if (const std::optional<next::WindowPlace> place = sessions.Window(); place && !arguments.hasSize) host.PutAt(*place), next::WriteLog("info", "Host", "Window asked at " + next::PlaceText(*place));
     ImGui::GetIO().IniFilename = nullptr; // the session has where everything is
-    next::LoadFonts(PlainText((arguments.root / "assets/icons/lucide.ttf").c_str()).c_str());
+    next::LoadFonts(PlainText(arguments.root / "assets/icons/lucide.ttf").c_str());
     next::ApplyTheme(host.Scale());
     RunWindow(host, arguments, store, entry, sessions, folder, files);
     return EXIT_SUCCESS;
 }
+
+} // namespace next

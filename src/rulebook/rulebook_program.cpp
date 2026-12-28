@@ -1,14 +1,16 @@
 #include "rulebook/rulebook_program.h"
 #include "platform/files.h"
 #include "platform/json_text.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include <algorithm>
 #include <format>
+#include <fstream>
 #include <map>
+#include <ranges>
 #include <regex>
 #include <string_view>
 #include <utility>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -20,23 +22,60 @@ constexpr const char* kConfig = ".rulebook/rulebook.json";
 /// the agents of the folder. Whoever wants that says so there.
 constexpr const char* kFirstConfig = R"({"permissions": {"autoApprove": false}})";
 
-std::wstring Variable(const wchar_t* name) {
-    std::wstring value(32767, L'\0');
-    value.resize(GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())));
-    return value;
-}
-
 /// Without the current folder, which can be one that the person only opened to read.
-fs::path InPath(const wchar_t* name) {
-    const std::wstring folders = Variable(L"PATH");
-    wchar_t path[MAX_PATH] = {};
-    const DWORD size = folders.empty() ? 0 : SearchPathW(folders.c_str(), name, nullptr, MAX_PATH, path, nullptr);
-    return size && size < MAX_PATH ? fs::path(path) : fs::path();
+fs::path InPath(const std::string& name) {
+    const std::string folders = Variable("PATH");
+    for (const auto part : std::views::split(folders, *kProgramEnding ? ';' : ':')) {
+        const fs::path folder = PathFrom(std::string(part.begin(), part.end()));
+        std::error_code problem;
+        if (folder.is_absolute() && fs::is_regular_file(folder / name, problem)) return folder / name;
+    }
+    return {};
 }
 
 bool Exists(const fs::path& path) {
     std::error_code problem;
     return fs::exists(path, problem);
+}
+
+/// A place where npm installs for the whole computer: the folder that has node_modules, and the one of its programs.
+struct NpmPlace {
+    fs::path modules, programs;
+};
+
+/// The numbers of the name of a folder of Node, such as "v22.3.0".
+std::vector<int> NodeVersion(const fs::path& folder) {
+    std::vector<int> numbers = {0};
+    for (const char letter : PathText(folder.filename()))
+        if (letter >= '0' && letter <= '9') numbers.back() = numbers.back() * 10 + (letter - '0');
+        else if (letter == '.') numbers.push_back(0);
+    return numbers;
+}
+
+/// Where npm puts programs, also when the editor was opened by one that does not know the new PATH.
+std::vector<NpmPlace> NpmPlaces() {
+    std::vector<NpmPlace> places;
+    if (*kProgramEnding) { // Windows has the programs beside node_modules
+        for (const fs::path& folder : {InPath("rulebook.cmd").parent_path(), SettingsFolder() / "npm"})
+            if (folder.is_absolute()) places.push_back({folder, folder});
+        return places;
+    }
+    const auto add = [&](const fs::path& prefix) {
+        if (prefix.is_absolute()) places.push_back({prefix / "lib", prefix / "bin"});
+    };
+    add(InPath("rulebook").parent_path().parent_path());
+    add(HomeFolder() / ".local");
+    // nvm adds its Node to PATH in the shell, which an editor opened from the menu never went through.
+    const std::string given = Variable("NVM_DIR");
+    const fs::path nvm = given.empty() ? HomeFolder() / ".nvm" : PathFrom(given);
+    std::vector<fs::path> versions;
+    std::error_code problem;
+    for (fs::directory_iterator each(nvm / "versions/node", problem), end; !problem && each != end; each.increment(problem)) versions.push_back(each->path());
+    std::ranges::sort(versions, [](const fs::path& a, const fs::path& b) { return NodeVersion(a) > NodeVersion(b); });
+    for (const fs::path& version : versions) add(version);
+    add("/usr/local");
+    add("/usr");
+    return places;
 }
 
 /// The object in a file. Anything else gives an empty one.
@@ -45,15 +84,21 @@ Json ReadObject(const fs::path& file) {
     return json.is_object() ? json : Json::object();
 }
 
-bool IsUtf8(const std::string& text) { return text.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0; }
+bool IsUtf8(const std::string& text) {
+    try {
+        return !Json(text).dump().empty(); // the library refuses to write what is not UTF-8
+    } catch (const Json::exception&) {
+        return false;
+    }
+}
 
 bool IsBlank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
 
 bool CanWriteIn(const fs::path& folder) {
-    const fs::path file = folder / std::format(".nexteditor-{}.tmp", GetCurrentProcessId());
-    const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    CloseHandle(handle);
+    const fs::path file = folder / std::format(".nexteditor-{}.tmp", OwnId());
+    if (Exists(file) || !std::ofstream(file)) return false;
+    std::error_code problem;
+    fs::remove(file, problem);
     return true;
 }
 
@@ -173,13 +218,12 @@ std::string HookText(const RulebookProgram& program, const BriefRequest& request
 
 RulebookProgram FindRulebook() {
     RulebookProgram program;
-    // Where npm puts programs, also when the editor was opened by one that does not know the new PATH.
-    for (const fs::path& folder : {InPath(L"rulebook.cmd").parent_path(), fs::path(Variable(L"APPDATA")) / "npm"}) {
-        if (!folder.is_absolute()) continue;
-        const fs::path package = folder / "node_modules/@hivehub/rulebook";
+    for (const NpmPlace& place : NpmPlaces()) {
+        const fs::path package = place.modules / "node_modules/@hivehub/rulebook";
         const std::string version = ReadObject(package / "package.json").value("version", "");
         if (version.empty() || !Exists(package / "dist/index.js")) continue;
-        program.node = Exists(folder / "node.exe") ? folder / "node.exe" : InPath(L"node.exe");
+        const std::string node = std::string("node") + kProgramEnding;
+        program.node = Exists(place.programs / node) ? place.programs / node : InPath(node);
         if (program.node.empty()) continue;
         program.package = package, program.version = version;
         break;
@@ -193,7 +237,7 @@ RulebookFolder LookAtFolder(const fs::path& folder) {
     found.isInstalled = !config.empty() && config != kFirstConfig;
     if (found.isInstalled) return found;
     std::error_code problem;
-    const fs::path whole = fs::weakly_canonical(folder, problem), home = fs::weakly_canonical(Variable(L"USERPROFILE"), problem);
+    const fs::path whole = fs::weakly_canonical(folder, problem), home = fs::weakly_canonical(HomeFolder(), problem);
     // A folder above the one of the person has it inside, so it is refused as well.
     for (fs::path above = home; !above.empty(); above = above.parent_path()) {
         if (fs::equivalent(above, whole, problem)) found.never = "This is your own folder, or one above it";
@@ -259,7 +303,7 @@ std::string AgentBrief(const RulebookProgram& program, const BriefRequest& reque
     }
     if (!program.IsFound() || !Exists(request.folder / kConfig)) return brief;
     // Left by a Claude Code that started the editor, it would send the hook to another project.
-    SetEnvironmentVariableW(L"CLAUDE_PROJECT_DIR", nullptr);
+    ForgetVariable("CLAUDE_PROJECT_DIR");
     if (request.isStart) add("", HookText(program, request, {{"hook_event_name", "SessionStart"}, {"source", "startup"}}));
     if (!request.request.empty()) add("", HookText(program, request, {{"hook_event_name", "UserPromptSubmit"}, {"prompt", request.request}}));
     return brief;

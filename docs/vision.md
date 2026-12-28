@@ -22,7 +22,7 @@ A native code editor that replaces VS Code in the author's daily work:
 
 - A full VS Code clone. The basics come first and are done well; the rest comes when a real need appears.
 - VS Code extensions. They need a browser engine and Node.js, which is what this project removes.
-- Linux and macOS, for now.
+- macOS, for now.
 
 ## How success is measured
 

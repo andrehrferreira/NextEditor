@@ -1,6 +1,7 @@
 #include "settings/vscode_import.h"
 #include "app/app.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include "settings/settings.h"
 #include "ui/theme.h"
 #include <algorithm>
@@ -67,10 +68,7 @@ struct Outcome {
     std::vector<std::string> missing;
 };
 
-fs::path Environment(const wchar_t* name) {
-    const wchar_t* value = _wgetenv(name);
-    return value && *value ? fs::path(value) : fs::path();
-}
+fs::path Environment(const char* name) { return PathFrom(Variable(name)); }
 
 /// The text without the comments, and without a comma right before } or ], as VS Code writes its files.
 std::string WithoutComments(std::string_view text) {
@@ -178,13 +176,23 @@ void ImportSettings(const Json& code, Outcome& outcome) {
 /// Folders of the extensions of VS Code: those of the user, then those that come with it.
 std::vector<fs::path> ExtensionFolders() {
     std::vector<fs::path> folders, installs;
-    if (const fs::path home = Environment(L"USERPROFILE"); !home.empty()) folders.push_back(home / ".vscode/extensions");
-    if (const fs::path local = Environment(L"LOCALAPPDATA"); !local.empty()) installs.push_back(local / "Programs/Microsoft VS Code");
-    if (const fs::path programs = Environment(L"ProgramFiles"); !programs.empty()) installs.push_back(programs / "Microsoft VS Code");
-    // The command code is in the folder bin of the installation, wherever that is.
+    if (const fs::path home = HomeFolder(); !home.empty()) folders.push_back(home / ".vscode/extensions");
+    if (const fs::path local = Environment("LOCALAPPDATA"); !local.empty()) installs.push_back(local / "Programs/Microsoft VS Code");
+    if (const fs::path programs = Environment("ProgramFiles"); !programs.empty()) installs.push_back(programs / "Microsoft VS Code");
+    // Where the package and the snap of Linux put it.
+    if (!*kProgramEnding) installs.insert(installs.end(), {"/usr/share/code", "/snap/code/current", "/snap/code/current/usr/share/code"});
+    // The command code is in the folder bin of the installation, wherever that is. On Linux it is often a link to there.
     std::error_code problem;
-    for (const auto part : std::views::split(Environment(L"PATH").wstring(), L';'))
-        if (const fs::path bin(std::wstring(part.begin(), part.end())); !bin.empty() && fs::exists(bin / "code.cmd", problem)) installs.push_back(bin.parent_path());
+    const std::string path = Variable("PATH");
+    for (const auto part : std::views::split(path, *kProgramEnding ? ';' : ':')) {
+        const fs::path bin = PathFrom(std::string(part.begin(), part.end()));
+        if (bin.empty()) continue;
+        if (*kProgramEnding) {
+            if (fs::exists(bin / "code.cmd", problem)) installs.push_back(bin.parent_path());
+        } else if (const fs::path command = fs::canonical(bin / "code", problem); !problem) {
+            installs.push_back(command.parent_path().parent_path());
+        }
+    }
     for (const fs::path& install : installs) {
         if (fs::is_directory(install / "resources/app/extensions", problem)) folders.push_back(install / "resources/app/extensions");
         // Newer versions keep it in a folder named by the version.
@@ -294,7 +302,7 @@ std::string ImportTheme(App& app, const Json& code, Outcome& outcome) {
 } // namespace
 
 void ImportFromVsCode(App& app) {
-    const fs::path file = Environment(L"APPDATA") / "Code/User/settings.json";
+    const fs::path file = SettingsFolder() / "Code/User/settings.json";
     const Json code = ReadJson(file);
     if (!code.is_object()) return app.Notify(LogLevel::Error, "Settings", "The settings of VS Code cannot be read at " + PathText(file));
     if (const std::string& problem = GetSettings().Problem(SettingLayer::Editor); !problem.empty())

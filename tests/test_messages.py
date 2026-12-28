@@ -11,7 +11,7 @@ import subprocess
 import sys
 import unittest
 
-from editor import ROOT, command, connect, nexteditor, play, wait_until
+from editor import ROOT, command, connect, nexteditor, on_windows, play, wait_until
 from test_agent import ASKS, ENDS, OPEN, AgentTest, own, say
 
 GO_ON = "continue from where you left off, and remember"
@@ -204,6 +204,7 @@ class RefuseTest(MessageTest):
         self.refuses("text is empty", here.send_message, folder="nowhere", text=" ")
 
 
+@on_windows
 class UzEditorTest(MessageTest):
     """The other editor has a window with the folder "engine", which is not in the list of folders of this one."""
     def setUp(self):

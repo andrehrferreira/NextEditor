@@ -2,13 +2,13 @@
 #include "app/app.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include "remote/operations.h"
 #include "settings/settings.h"
 #include <algorithm>
 #include <format>
 #include <imgui.h>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -22,11 +22,11 @@ std::string Failure(const std::string& problem) { return Line({{"error", problem
 
 /// Python finds the module of the editor, and the module finds this editor.
 void PrepareScripts(const App& app) {
-    const std::wstring folder = std::filesystem::path(app.ProgramFile("python")).make_preferred().wstring();
-    wchar_t before[32767] = {};
-    GetEnvironmentVariableW(L"PYTHONPATH", before, static_cast<DWORD>(std::size(before)));
-    if (const std::wstring_view known = before; !known.contains(folder)) SetEnvironmentVariableW(L"PYTHONPATH", (known.empty() ? folder : folder + L";" + before).c_str());
-    SetEnvironmentVariableW(L"NEXTEDITOR", std::to_wstring(OwnId()).c_str());
+    const std::u8string native = std::filesystem::path(app.ProgramFile("python")).make_preferred().u8string();
+    const std::string folder(native.begin(), native.end()), before = Variable("PYTHONPATH");
+    const char* const between = *kProgramEnding ? ";" : ":"; // as each system separates the folders of a list
+    if (!before.contains(folder)) SetVariable("PYTHONPATH", before.empty() ? folder : folder + between + before);
+    SetVariable("NEXTEDITOR", std::to_string(OwnId()));
 }
 
 } // namespace
@@ -42,7 +42,7 @@ Remote::Remote() = default;
 Remote::~Remote() = default;
 
 void Remote::Open(App& app) {
-    if (!m_channel.Open(EditorPipe(OwnId()), [&host = app.host] { host.Wake(); })) return app.Log(LogLevel::Warning, "Remote", "Windows did not open the channel, so scripts and agents cannot control this editor");
+    if (!m_channel.Open(EditorPipe(OwnId()), [&host = app.host] { host.Wake(); })) return app.Log(LogLevel::Warning, "Remote", *kProgramEnding ? "Windows did not open the channel, so scripts and agents cannot control this editor" : "The channel did not open, so scripts and agents cannot control this editor");
     PrepareScripts(app);
 }
 

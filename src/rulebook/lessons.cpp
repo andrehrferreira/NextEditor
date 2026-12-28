@@ -1,11 +1,12 @@
 #include "rulebook/lessons.h"
 #include "platform/files.h"
 #include "platform/json_text.h"
+#include "platform/places.h"
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <string_view>
 #include <tuple>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -138,6 +139,11 @@ Lesson FromProject(const fs::path& file, const std::string& path) {
 } // namespace
 
 std::vector<Lesson> ReadLessons(const fs::path& folder) {
+    // The pages that only say what a folder has.
+    const auto isIndex = [](std::string name) {
+        for (char& letter : name) letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+        return name == "readme.md" || name == "index.md";
+    };
     std::vector<Lesson> lessons;
     const auto relative = [&](const fs::path& file) { return PathText(file.lexically_relative(folder)); };
     for (const fs::path& file : FilesIn(folder / ".rulebook/learnings", ".metadata.json")) {
@@ -152,7 +158,7 @@ std::vector<Lesson> ReadLessons(const fs::path& folder) {
     if (config.is_object() && config.contains("learning") && config["learning"].is_object()) AddTexts(own, config["learning"], "lessons");
     for (const std::string& each : own)
         for (const fs::path& file : FilesIn(folder / PathFrom(each), ".md"))
-            if (const std::string name = PathText(file.filename()); _stricmp(name.c_str(), "readme.md") != 0 && _stricmp(name.c_str(), "index.md") != 0) lessons.push_back(FromProject(file, relative(file)));
+            if (!isIndex(PathText(file.filename()))) lessons.push_back(FromProject(file, relative(file)));
 
     const auto remember = [&](const fs::path& file, const std::string& path, const char* subject) {
         Lesson page;
@@ -162,10 +168,9 @@ std::vector<Lesson> ReadLessons(const fs::path& folder) {
     constexpr std::pair<const char*, const char*> kMemory[] = {{".rulebook/knowledge/patterns", "Pattern"}, {".rulebook/knowledge/anti-patterns", "Anti-pattern"}, {".rulebook/decisions", "Decision"}};
     for (const auto& [place, subject] : kMemory)
         for (const fs::path& file : FilesIn(folder / place, ".md")) remember(file, relative(file), subject);
-    wchar_t home[MAX_PATH] = {};
     std::error_code problem;
-    if (const DWORD size = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH); size && size < MAX_PATH)
-        if (const fs::path rules = fs::path(home) / ".claude/operator.md"; fs::exists(rules, problem)) remember(rules, PathText(rules), "Your rules, in every project");
+    if (const fs::path home = HomeFolder(); !home.empty())
+        if (const fs::path rules = home / ".claude/operator.md"; fs::exists(rules, problem)) remember(rules, PathText(rules), "Your rules, in every project");
 
     std::ranges::stable_sort(lessons, [](const Lesson& a, const Lesson& b) { return std::tie(a.isRetired, b.cameBack, b.seen, b.date) < std::tie(b.isRetired, a.cameBack, a.seen, a.date); });
     return lessons;

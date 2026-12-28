@@ -29,7 +29,7 @@ def main():
     step("build", find_zig(), "build", "-j4", "--prefix", PLACE, "--summary", "failures")
     step("lint", python, "-B", "scripts/lint.py")
     if "--commit" not in sys.argv:
-        step("tests", python, "-B", "scripts/test.py", NEXTEDITOR_PROGRAM=str(ROOT / PLACE / "bin/nexteditor.exe"))
+        step("tests", python, "-B", "scripts/test.py", NEXTEDITOR_PROGRAM=str(ROOT / PLACE / "bin" / ("nexteditor.exe" if os.name == "nt" else "nexteditor")))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@
 #include "code/script_run.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include "settings/settings.h"
 #include "terminal/pseudo_console.h"
@@ -104,8 +105,7 @@ Shell* Shown() {
 fs::path StartFolder(const App& app) {
     std::error_code problem;
     if (app.HasFolder() && fs::is_directory(app.folder, problem)) return app.folder;
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
-    return home ? fs::path(home) : fs::path();
+    return HomeFolder();
 }
 
 /// `past` is what a shell of before left on the screen.

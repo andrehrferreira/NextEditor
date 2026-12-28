@@ -1,10 +1,8 @@
 #include "platform/windows_log.h"
 #include "platform/programs.h"
 #include <algorithm>
-#include <charconv>
 #include <cstdio>
 #include <format>
-#include <ranges>
 #include <windows.h>
 
 #include <winevt.h>
@@ -111,19 +109,6 @@ std::vector<WindowsEvent> ReadWindowsLog(const std::string& from) {
     const std::wstring since = std::format(L"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", there.wYear, there.wMonth, there.wDay, there.wHour, there.wMinute, there.wSecond, there.wMilliseconds);
     Query(L"System", kSystem, since, events), Query(L"Application", kPrograms, since, events);
     std::ranges::stable_sort(events, {}, &WindowsEvent::time);
-    return events;
-}
-
-std::vector<WindowsEvent> ParseWindowsLog(std::string_view text, const std::string& from) {
-    std::vector<WindowsEvent> events;
-    for (const auto part : std::views::split(text, '\n')) {
-        const std::string_view line(part);
-        const std::size_t source = line.find('\t'), id = line.find('\t', source + 1), words = line.find('\t', id + 1);
-        if (source == std::string_view::npos || id == std::string_view::npos || words == std::string_view::npos) continue;
-        WindowsEvent event{std::string(line.substr(0, source)), std::string(line.substr(source + 1, id - source - 1)), 0, OneLine(std::string(line.substr(words + 1)))};
-        std::from_chars(line.data() + id + 1, line.data() + words, event.id);
-        if (event.time >= from) events.push_back(std::move(event));
-    }
     return events;
 }
 

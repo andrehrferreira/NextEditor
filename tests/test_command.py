@@ -6,9 +6,11 @@ import os
 import shutil
 import subprocess
 import unittest
-import winreg
 
-from editor import PROGRAM
+from editor import PROGRAM, on_windows
+
+if os.name == "nt":
+    import winreg
 
 KEY = "Software\\NextEditorTest"
 VARIABLES = KEY + "\\Environment"
@@ -25,14 +27,15 @@ def delete(key):
         pass
 
 
+@on_windows
 class PathTest(unittest.TestCase):
     def setUp(self):
         delete(KEY)
         self.addCleanup(delete, KEY)
 
-    def put(self, text, kind=winreg.REG_EXPAND_SZ):
+    def put(self, text):
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, VARIABLES) as key:
-            winreg.SetValueEx(key, "Path", 0, kind, text)
+            winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, text)
 
     def path(self):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, VARIABLES) as key:
@@ -59,9 +62,12 @@ class PathTest(unittest.TestCase):
 class CommandTest(unittest.TestCase):
     """The option --operations answers without a window, and shows that the arguments get to the editor."""
     def test_every_terminal_has_the_command(self):
-        environment = {**os.environ, "PATH": f"{COMMANDS};{os.environ['PATH']}"}
-        self.assertEqual(shutil.which("next", path=environment["PATH"]).lower(), str(COMMANDS / "next.cmd").lower())
-        for line in (["cmd", "/c", "next --operations >nul"], ["powershell", "-NoProfile", "-Command", "next --operations; exit $LASTEXITCODE"]):
+        environment = {**os.environ, "PATH": f"{COMMANDS}{os.pathsep}{os.environ['PATH']}"}
+        file, lines = COMMANDS / "next", [["sh", "-c", "next --operations"], ["bash", "-c", "next --operations"]]
+        if os.name == "nt":
+            file, lines = COMMANDS / "next.cmd", [["cmd", "/c", "next --operations >nul"], ["powershell", "-NoProfile", "-Command", "next --operations; exit $LASTEXITCODE"]]
+        self.assertEqual(shutil.which("next", path=environment["PATH"]).lower(), str(file).lower())
+        for line in lines:
             with self.subTest(terminal=line[0]):
                 self.assertEqual(subprocess.run(line, env=environment, capture_output=True, timeout=30).returncode, 0)
 

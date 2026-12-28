@@ -1,15 +1,16 @@
 #include "git/repositories.h"
 #include "git/askpass.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <format>
 #include <numeric>
 #include <optional>
 #include <string_view>
 #include <utility>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -164,7 +165,10 @@ std::wstring QuietGit(bool isSilent) {
     std::vector<std::wstring> without = {L"GIT_DIR", L"GIT_WORK_TREE", L"GIT_INDEX_FILE", L"GIT_PREFIX", L"GIT_TERMINAL_PROMPT", L"GIT_ASKPASS", L"GCM_INTERACTIVE", L"LANGUAGE"};
     std::vector<std::wstring> more = {L"GIT_TERMINAL_PROMPT=0", L"GIT_ASKPASS=", L"GCM_INTERACTIVE=never", L"LANGUAGE=en"}; // what git says is read here
     if (isSilent) without.insert(without.end(), {askpass::kPipeVariable, askpass::kTokenVariable}); // without them nextaskpass asks nobody and says so
-    if (!GetEnvironmentVariableW(L"SSH_ASKPASS", nullptr, 0)) {
+    // An empty one is the choice of the person too, so it counts as set.
+    const std::vector<std::string> own = AllVariables();
+    const auto isAskpass = [](const std::string& line) { return std::ranges::starts_with(line, std::string_view("SSH_ASKPASS="), [](char a, char b) { return std::toupper(static_cast<unsigned char>(a)) == b; }); };
+    if (std::ranges::none_of(own, isAskpass)) {
         without.insert(without.end(), {L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"});
         more.insert(more.end(), {L"SSH_ASKPASS=false", L"SSH_ASKPASS_REQUIRE=force"}); // the program "false", which answers nothing
     }

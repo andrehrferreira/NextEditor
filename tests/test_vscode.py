@@ -40,7 +40,7 @@ class ImportTest(FolderTest):
         (theme / "themes/base.json").write_text('{"colors": {"sideBar.background": "#000000", "editor.background": "#ffffff", "foreground": "#abc"}}', encoding="utf-8")
         before = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(before)))
-        os.environ.update(APPDATA=str(self.place / "appdata"), USERPROFILE=str(home), LOCALAPPDATA=str(self.place / "none"), ProgramFiles=str(self.place / "none"))
+        os.environ.update(APPDATA=str(self.place / "appdata"), XDG_CONFIG_HOME=str(self.place / "appdata"), USERPROFILE=str(home), HOME=str(home), LOCALAPPDATA=str(self.place / "none"), ProgramFiles=str(self.place / "none"))
 
     def settings(self):
         return json.loads((self.store / "settings.json").read_text(encoding="utf-8"))

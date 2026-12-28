@@ -231,6 +231,12 @@ void ForgetWindow(const fs::path& store, unsigned long process) {
 
 bool ShowOwnWindow() { return BringForward(WindowOf(OwnId())); }
 
+unsigned long ProcessInFront() {
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    return process;
+}
+
 void Updates::Open(const fs::path& store, std::vector<std::string> carried) {
     m_store = store;
     m_carried = std::move(carried);

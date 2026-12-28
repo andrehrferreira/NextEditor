@@ -5,11 +5,11 @@
 #include "pulls/notice.h"
 #include "remote/channel.h"
 #include "settings/settings.h"
+#include "update/update.h"
 #include <algorithm>
 #include <ctime>
 #include <format>
 #include <imgui.h>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -57,8 +57,7 @@ void Want(Json& state) { state["wanted"] = static_cast<int64_t>(NumberOf(state, 
 
 /// If the window in front of the screen is one of the editor.
 bool IsEditorInFront() {
-    DWORD process = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    const unsigned long process = ProcessInFront();
     return process && IsEditor(process);
 }
 
@@ -274,10 +273,7 @@ void Pulls::Update(App& app, double now) {
     }
     if (m_told != m_newsNumber) m_told = m_newsNumber, Tell(app, m_news);
     if (m_notice->WasPressed()) {
-        if (void* window = ImGui::GetMainViewport()->PlatformHandleRaw) {
-            if (IsIconic(static_cast<HWND>(window))) ShowWindow(static_cast<HWND>(window), SW_RESTORE);
-            SetForegroundWindow(static_cast<HWND>(window));
-        }
+        ShowOwnWindow();
         app.ShowSide(SideView::Pulls);
         if (m_news.size() == 1 && Find(m_news.front())) app.OpenDocument(std::string(kPullDocument) + m_news.front());
     }

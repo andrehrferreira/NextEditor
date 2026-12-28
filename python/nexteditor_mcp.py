@@ -22,10 +22,21 @@ import time
 import nexteditor
 
 FOLDER = Path(__file__).resolve().parent
-PROGRAM = FOLDER.parent / "nexteditor.exe"  # beside its files
+NAME = "nexteditor.exe" if os.name == "nt" else "nexteditor"
+PROGRAM = FOLDER.parent / NAME  # beside its files
 if not PROGRAM.is_file():
-    PROGRAM = FOLDER.parent / "zig-out/bin/nexteditor.exe"  # built from the source
-REPORTS = (Path(os.environ.get("APPDATA", PROGRAM.parent)) / "NextEditor/reports", PROGRAM.parent / "reports-of-checks")
+    PROGRAM = FOLDER.parent / "zig-out/bin" / NAME  # built from the source
+
+
+def settings_folder():
+    """Where programs keep what they remember of the person, as the editor finds it. None when the computer does not say it."""
+    if os.name == "nt":
+        return Path(os.environ["APPDATA"]) if "APPDATA" in os.environ else None
+    given = os.environ.get("XDG_CONFIG_HOME", "")
+    return Path(given) if os.path.isabs(given) else Path.home() / ".config"
+
+
+REPORTS = ((settings_folder() or PROGRAM.parent) / "NextEditor/reports", PROGRAM.parent / "reports-of-checks")
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LONGEST_TEXT = 40000
 STARTS_IN = 60  # seconds
@@ -78,7 +89,7 @@ class Host:
         self.tools = []
 
     def is_open(self):
-        return self.pipe in os.listdir(nexteditor.PIPES)
+        return self.pipe in nexteditor.channels()
 
     def call(self, method, parameters):
         request = {"method": method, "client": "Agent", "from": {"folder": str(self.folder or "")}, "parameters": parameters}
@@ -105,7 +116,7 @@ class Host:
             if not self.is_open():
                 break
             try:
-                return open(f"{nexteditor.PIPES}\\{self.pipe}", "r+b", buffering=0)
+                return nexteditor.open_channel(self.pipe)
             except OSError:
                 time.sleep(0.02)  # its next place is not ready yet
         raise nexteditor.EditorError("The host of the editor is not running. It starts with a window of the editor, when the settings let it")
@@ -218,8 +229,11 @@ class Server:
         self.end_hidden()
         options = ["--hidden", "--size", "1920x1080", "--scale", "1", "--github", "off"] if hidden else []
         environment = {name: value for name, value in os.environ.items() if name != "NEXTEDITOR"}
-        process = subprocess.Popen([str(PROGRAM), str(Path(self.folder).resolve()), *options], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
-                                   creationflags=0 if hidden else subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        # A window of the person goes on when this server ends, and a hidden editor closes with it.
+        apart = {}
+        if not hidden:
+            apart = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        process = subprocess.Popen([str(PROGRAM), str(Path(self.folder).resolve()), *options], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, **apart)
         self.hidden = process if hidden else None
         give_up = time.monotonic() + STARTS_IN
         while time.monotonic() < give_up:

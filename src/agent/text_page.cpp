@@ -1,10 +1,10 @@
 #include "agent/text_page.h"
+#include "platform/fonts.h"
 #include <algorithm>
 #include <filesystem>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <utility>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -122,18 +122,16 @@ float ReadingLine(float size) { return ImFloor(Px(size * kLineOfText) * ImGui::G
 
 const SlantedFaces& GetSlantedFaces() {
     static const SlantedFaces faces = [] {
-        wchar_t windows[MAX_PATH] = {};
-        GetWindowsDirectoryW(windows, MAX_PATH);
-        const auto load = [&](const char* file, ImFont* fallback) {
-            const std::filesystem::path path = std::filesystem::path(windows) / "Fonts" / file;
+        const auto load = [](Face slanted, ImFont* fallback) {
+            const FontFile file = FindFont(slanted);
             std::error_code problem;
-            if (!std::filesystem::exists(path, problem)) return fallback;
+            if (!std::filesystem::exists(file.path, problem)) return fallback;
             ImFontConfig config;
-            config.ExtraSizeScale = 1.33f * metric::kText / metric::kLine; // as theme.cpp does for Segoe UI
-            ImFont* face = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(path.u8string().c_str()), metric::kLine, &config);
+            config.ExtraSizeScale = file.line * metric::kText / metric::kLine; // as theme.cpp does
+            ImFont* face = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &config);
             return face ? face : fallback;
         };
-        return SlantedFaces{load("segoeuii.ttf", GetFonts().body), load("seguisbi.ttf", GetFonts().bold)};
+        return SlantedFaces{load(Face::Italic, GetFonts().body), load(Face::BoldItalic, GetFonts().bold)};
     }();
     return faces;
 }

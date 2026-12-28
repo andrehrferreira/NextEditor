@@ -1,3 +1,13 @@
 #!/bin/sh
-# Opens NextEditor from a terminal such as Git Bash: next .
-"$(dirname "$0")/../nexteditor.exe" "$@" >/dev/null 2>&1 &
+# Opens NextEditor from a terminal, such as Git Bash on Windows: next .
+# On Linux the command is a link to this file, so the folder of the editor is found through it.
+self=$(readlink -f -- "$0" 2>/dev/null) || self=$0
+program=$(dirname -- "$self")/../nexteditor
+if [ -f "$program.exe" ]; then
+    "$program.exe" "$@" >/dev/null 2>&1 &
+elif command -v setsid >/dev/null 2>&1; then
+    # A session of its own, so that it goes on when the terminal closes.
+    setsid -f "$program" "$@" </dev/null >/dev/null 2>&1
+else
+    nohup "$program" "$@" </dev/null >/dev/null 2>&1 &
+fi

@@ -6,9 +6,10 @@ import textwrap
 import time
 import unittest
 
-from editor import FolderTest, nexteditor, wait_until
+from editor import FolderTest, nexteditor, on_windows, wait_until
 
 
+@on_windows
 class ModTest(FolderTest):
     """What the classes here share. It has no test of its own."""
 

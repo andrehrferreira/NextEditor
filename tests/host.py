@@ -15,7 +15,15 @@ from pathlib import Path
 import signal
 import subprocess
 
-from editor import HIDDEN, PROGRAM, FolderTest, connect, nexteditor, wait_until
+from editor import (
+    HIDDEN,
+    PROGRAM,
+    FolderTest,
+    connect,
+    nexteditor,
+    on_windows,
+    wait_until,
+)
 
 HOST = PROGRAM.parent / "nexthost.exe"
 ON = ("--set", "host.enabled=true")
@@ -72,6 +80,7 @@ class HostLine:
         self.pipe.close()
 
 
+@on_windows
 class HostTest(FolderTest):
     """A test with a store of its own, and so with a host of its own. Nothing of it meets the host of the person."""
 

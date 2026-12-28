@@ -8,7 +8,11 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode") orelse .ReleaseFast;
-    if (target.result.os.tag != .windows) @panic("the editor runs only on Windows for now");
+    switch (target.result.os.tag) {
+        .windows => {},
+        .linux => return buildForLinux(b, target, optimize),
+        else => @panic("the editor runs only on Windows and Linux for now"),
+    }
 
     const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     for ([_][]const u8{ "imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann" }) |path|
@@ -20,7 +24,7 @@ pub fn build(b: *std.Build) void {
 
     // Includes name the folder: #include "code/code_view.h"
     module.addIncludePath(b.path("src"));
-    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, "nexthost/", "nextvoice/" }), .flags = &flags });
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, "nexthost/", "nextvoice/" }, .windows), .flags = &flags });
     for ([_][]const u8{ "d3d11", "dxgi", "d3dcompiler_47", "dwmapi", "imm32", "gdi32", "user32", "shell32", "ole32", "psapi", "winhttp", "comdlg32", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi", "version" }) |library|
         module.linkSystemLibrary(library, .{});
     module.addWin32ResourceFile(.{ .file = b.path("assets/nexteditor.rc") });
@@ -57,14 +61,39 @@ pub fn build(b: *std.Build) void {
     const host = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     host.addIncludePath(b.path("src"));
     for ([_][]const u8{ "stb", "nlohmann" }) |path| host.addSystemIncludePath(b.path(b.fmt("thirdparty/{s}", .{path})));
-    host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "nexthost/", &.{}), .flags = &flags });
-    host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "platform/", &draws), .flags = &flags });
+    host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "nexthost/", &.{}, .windows), .flags = &flags });
+    host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "platform/", &draws, .windows), .flags = &flags });
     host.addCSourceFiles(.{ .root = b.path("src"), .files = &shared_with_host, .flags = &flags });
     for ([_][]const u8{ "user32", "shell32", "ole32", "psapi", "winhttp", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi" }) |library| host.linkSystemLibrary(library, .{});
     host.addWin32ResourceFile(.{ .file = b.path("assets/nexteditor.rc") });
     const host_exe = b.addExecutable(.{ .name = "nexthost", .root_module = host, .win32_manifest = b.path("src/platform/utf8.manifest") });
     host_exe.subsystem = .Windows;
     b.installArtifact(host_exe);
+
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run.addArgs(args);
+    b.step("run", "Build and open the editor").dependOn(&run.step);
+}
+
+/// The editor alone, for the computer that builds it. nextupdate, nextaskpass and nexthost are of Windows for now, and so is the
+/// Python for the mods. What it needs of the system: docs/linux.md.
+fn buildForLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    for ([_][]const u8{ "imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann" }) |path|
+        module.addSystemIncludePath(b.path(b.fmt("thirdparty/{s}", .{path})));
+    module.addCSourceFiles(.{ .root = b.path("thirdparty/imgui"), .files = &.{
+        "imgui.cpp",                    "imgui_draw.cpp",                   "imgui_tables.cpp", "imgui_widgets.cpp",
+        "backends/imgui_impl_glfw.cpp", "backends/imgui_impl_opengl3.cpp", "misc/cpp/imgui_stdlib.cpp",
+    }, .flags = &.{ "-std=c++23", "-DIMGUI_ENABLE_TEST_ENGINE" } });
+    module.addIncludePath(b.path("src"));
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, "nexthost/", "nextvoice/", "platform/screen_beat.cpp" }, .linux), .flags = &flags });
+    for ([_][]const u8{ "glfw3", "gl", "x11", "libcurl" }) |library| module.linkSystemLibrary(library, .{ .use_pkg_config = .force });
+
+    const exe = b.addExecutable(.{ .name = "nexteditor", .root_module = module });
+    b.installArtifact(exe);
+    for ([_][]const u8{ "assets", "bin", "settings", "python", "plugin_template" }) |folder|
+        b.installDirectory(.{ .source_dir = b.path(folder), .install_dir = .bin, .install_subdir = folder, .exclude_extensions = &.{ ".pyc", ".rc", ".cmd" } });
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
@@ -80,11 +109,13 @@ const asker = "git/askpass_main.cpp";
 const draws = [_][]const u8{ "platform/host.cpp", "platform/ico.cpp", "platform/live_texture.cpp", "platform/screen_beat.cpp" };
 /// What the host uses of the other folders of the editor.
 const shared_with_host = [_][]const u8{ "agent/claude_link.cpp", "remote/channel.cpp", "remote/parameters.cpp", "settings/settings.cpp" };
+const of_linux = "_linux.cpp";
 const flags = [_][]const u8{ "-std=c++23", "-Wall", "-Wextra", "-Werror", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DIMGUI_ENABLE_TEST_ENGINE" };
 
 /// Every .cpp of a folder whose path in it begins with `start` and with none of `others`, in the same order each time so that the
-/// cache is of use.
-fn sources(b: *std.Build, folder: []const u8, start: []const u8, others: []const []const u8) []const []const u8 {
+/// cache is of use. What Linux does in another way is in a file beside the one of Windows: process_linux.cpp takes the place of
+/// process.cpp.
+fn sources(b: *std.Build, folder: []const u8, start: []const u8, others: []const []const u8, system: std.Target.Os.Tag) []const []const u8 {
     var files: std.ArrayList([]const u8) = .empty;
     var root = b.build_root.handle.openDir(folder, .{ .iterate = true }) catch @panic("no folder of sources");
     defer root.close();
@@ -95,6 +126,12 @@ fn sources(b: *std.Build, folder: []const u8, start: []const u8, others: []const
         std.mem.replaceScalar(u8, path, '\\', '/');
         if (!std.mem.startsWith(u8, path, start)) continue;
         for (others) |other| if (std.mem.startsWith(u8, path, other)) continue :next;
+        if (std.mem.endsWith(u8, path, of_linux)) {
+            if (system != .linux) continue;
+        } else if (system == .linux) {
+            const other = b.fmt("{s}{s}", .{ path[0 .. path.len - ".cpp".len], of_linux });
+            if (root.access(other, .{})) |_| continue else |_| {}
+        }
         files.append(b.allocator, path) catch @panic("out of memory");
     }
     std.mem.sort([]const u8, files.items, {}, struct {

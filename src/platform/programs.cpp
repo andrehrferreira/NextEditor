@@ -74,18 +74,6 @@ std::string Utf8(std::wstring_view text) {
     return result;
 }
 
-std::string OneLine(std::string text) {
-    for (const std::string_view mark : {"\u200e", "\u200f"})
-        for (std::size_t at = 0; (at = text.find(mark, at)) != std::string::npos;) text.erase(at, mark.size());
-    std::string line;
-    for (const char letter : text) {
-        const bool isSpace = letter == '\n' || letter == '\r' || letter == '\t' || letter == ' ';
-        if (!isSpace) line += letter;
-        else if (!line.empty() && line.back() != ' ') line += ' ';
-    }
-    return line;
-}
-
 std::vector<Program> ReadPrograms() {
     std::vector<unsigned char> memory(kFirstSize);
     ULONG needed = 0;

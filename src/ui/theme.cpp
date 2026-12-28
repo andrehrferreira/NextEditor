@@ -1,8 +1,8 @@
 #include "ui/theme.h"
+#include "platform/fonts.h"
 #include "settings/settings.h"
 #include <filesystem>
 #include <string>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -17,25 +17,25 @@ float g_scale = 1;
 int g_version = -1;
 ImFont* g_faces[2] = {};
 
-/// Loads a font of Windows and merges the icons into it. Returns nullptr when the file does not exist. `height` is what
-/// the face takes above and below the line of the letters, for a letter of 1.
-ImFont* LoadFace(const char* file, float height, const char* iconFont) {
-    wchar_t windows[MAX_PATH] = {};
-    GetWindowsDirectoryW(windows, MAX_PATH);
-    const std::filesystem::path path = std::filesystem::path(windows) / "Fonts" / file;
-    if (!std::filesystem::exists(path)) return nullptr;
-    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+/// Puts the icons into the face that was loaded last.
+void MergeIcons(const char* iconFont) {
+    if (!std::filesystem::exists(iconFont)) return;
+    ImFontConfig icons;
+    icons.MergeMode = true;
+    icons.ExtraSizeScale = metric::kIcon / metric::kLine;
+    icons.GlyphOffset = {0, kIconDrop};
+    icons.GlyphMinAdvanceX = metric::kIcon;
+    ImGui::GetIO().Fonts->AddFontFromFileTTF(iconFont, metric::kLine, &icons);
+}
+
+/// Loads a font of the system and merges the icons into it. Returns nullptr when the computer does not have it.
+ImFont* LoadFace(Face face, const char* iconFont) {
+    const FontFile file = FindFont(face);
+    if (!std::filesystem::exists(file.path)) return nullptr;
     ImFontConfig letters;
-    letters.ExtraSizeScale = height / kLineOfLetter;
-    ImFont* font = atlas->AddFontFromFileTTF(reinterpret_cast<const char*>(path.u8string().c_str()), metric::kLine, &letters);
-    if (font && std::filesystem::exists(iconFont)) {
-        ImFontConfig icons;
-        icons.MergeMode = true;
-        icons.ExtraSizeScale = metric::kIcon / metric::kLine;
-        icons.GlyphOffset = {0, kIconDrop};
-        icons.GlyphMinAdvanceX = metric::kIcon;
-        atlas->AddFontFromFileTTF(iconFont, metric::kLine, &icons);
-    }
+    letters.ExtraSizeScale = file.line / kLineOfLetter;
+    ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &letters);
+    if (font) MergeIcons(iconFont);
     return font;
 }
 
@@ -96,16 +96,16 @@ void SetColors(ImVec4* colors) {
 const Fonts& GetFonts() { return g_fonts; }
 
 void LoadFonts(const char* iconFont) {
-    constexpr float kSegoe = 1.33f, kOne = 1; // ascent and descent in the file of each face
-    ImFont* fallback = LoadFace("segoeui.ttf", kSegoe, iconFont);
-    const auto load = [&](const char* file, float height) {
-        ImFont* font = LoadFace(file, height, iconFont);
+    ImFont* fallback = LoadFace(Face::Text, iconFont);
+    if (!fallback) fallback = ImGui::GetIO().Fonts->AddFontDefault(), MergeIcons(iconFont); // a computer without any of them
+    const auto load = [&](Face face) {
+        ImFont* font = LoadFace(face, iconFont);
         return font ? font : fallback;
     };
     g_faces[0] = fallback;
-    g_faces[1] = load("bahnschrift.ttf", kOne);
-    g_fonts.bold = load("seguisb.ttf", kSegoe);
-    g_fonts.mono = load("consola.ttf", kOne);
+    g_faces[1] = load(Face::Narrow);
+    g_fonts.bold = load(Face::Bold);
+    g_fonts.mono = load(Face::Mono);
 }
 
 void ApplyTheme(float scale) {

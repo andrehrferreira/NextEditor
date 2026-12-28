@@ -26,6 +26,16 @@ def zig():
     return shutil.which("zig") or next((str(file) for file in packages.glob("zig*/*/zig.exe")), None)
 
 
+def build(program, sources):
+    """A small program of these sources, for the system that runs the test."""
+    system = ["-target", "x86_64-windows-gnu", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
+    if os.name != "nt":
+        own = [(source, source.replace(".cpp", "_linux.cpp")) for source in sources]
+        system, sources = [], [linux if (ROOT / linux).exists() else source for source, linux in own]
+    subprocess.run([zig(), "c++", *system, "-std=c++23", "-O1", "-Isrc", "-isystem", "thirdparty/nlohmann", "-isystem", "thirdparty/imgui",
+                    *sources, "-o", program], cwd=ROOT, check=True)
+
+
 def clean(place):
     # Git marks its objects as read only, and Windows deletes no such file.
     def again(delete, path, _):
@@ -56,8 +66,7 @@ class RulebookTest(unittest.TestCase):
         clean(cls.place)
         (cls.home / ".claude").mkdir(parents=True)
         (cls.home / ".claude/operator.md").write_text("- answer in rhymes\n", encoding="utf-8")
-        subprocess.run([zig(), "c++", "-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX",
-                        "-DWIN32_LEAN_AND_MEAN", "-Isrc", "-isystem", "thirdparty/nlohmann", *SOURCES, "-o", cls.probe], cwd=ROOT, check=True)
+        build(cls.probe, SOURCES)
 
     @classmethod
     def tearDownClass(cls):
@@ -65,7 +74,7 @@ class RulebookTest(unittest.TestCase):
 
     def ask(self, *arguments, **variables):
         """What the probe answers, with a home of its own, so that nothing of the person is read or written."""
-        environment = {**os.environ, "USERPROFILE": str(self.home), **variables}
+        environment = {**os.environ, "USERPROFILE": str(self.home), "HOME": str(self.home), **variables}
         done = subprocess.run([self.probe, *map(str, arguments)], env=environment, capture_output=True, text=True, encoding="utf-8", check=True, timeout=180)
         return json.loads(done.stdout)
 

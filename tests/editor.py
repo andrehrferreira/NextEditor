@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 import nexteditor  # noqa: E402 - it is found through the line above
 
-PROGRAM = Path(os.environ.get("NEXTEDITOR_PROGRAM", ROOT / "zig-out/bin/nexteditor.exe"))
+PROGRAM = Path(os.environ.get("NEXTEDITOR_PROGRAM", ROOT / "zig-out/bin" / ("nexteditor.exe" if os.name == "nt" else "nexteditor")))
 FOLDERS = ROOT / "zig-out/tests"
 # The hook runs the tests inside of git push, whose GIT_DIR and GIT_SSH_COMMAND lead to the repository and the key of the person.
 for name in [each for each in os.environ if each.startswith("GIT_")]:
@@ -24,6 +24,8 @@ for name in [each for each in os.environ if each.startswith("GIT_")]:
 os.environ["GIT_CEILING_DIRECTORIES"] = str(FOLDERS)  # the folder of a test is not in the repository around it
 # Nothing here reaches the person: no window, no accounts, no GitHub, and no rulebook in the folders of the tests.
 HIDDEN = ["--hidden", "--scale", "1", "--size", "1600x1000", "--github", "off", "--set", "rulebook.install=Never"]
+# For what only Windows has, or what the editor does not have on Linux yet: docs/linux.md lists it.
+on_windows = unittest.skipUnless(os.name == "nt", "only on Windows")
 LOST = ("nothing on the window", "never saw", "unknown step", "there is no key", "command not available")
 
 

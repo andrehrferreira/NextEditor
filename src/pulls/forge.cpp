@@ -1,15 +1,16 @@
 #include "pulls/forge.h"
 #include "agent/claude_link.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <format>
 #include <iomanip>
 #include <sstream>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -32,13 +33,17 @@ constexpr const char* kGitLabFields = "iid title webUrl draft author{username} s
 
 /// Where the installer puts a program, also when the editor was opened by a program that does not know the new PATH.
 fs::path FindProgram(bool isGitLab) {
-    wchar_t path[MAX_PATH] = {};
-    if (SearchPathW(nullptr, isGitLab ? L"glab.exe" : L"gh.exe", nullptr, MAX_PATH, path, nullptr)) return path;
+    const std::string command = isGitLab ? "glab" : "gh";
+    if (const fs::path found = FindInPath(command); !found.empty()) return found;
     std::error_code problem;
-    for (const wchar_t* name : {L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"})
-        if (const wchar_t* folder = _wgetenv(name))
-            for (const wchar_t* inside : {isGitLab ? L"glab/glab.exe" : L"GitHub CLI/gh.exe", isGitLab ? L"Programs/glab/glab.exe" : L"Programs/GitHub CLI/gh.exe"})
-                if (const fs::path program = fs::path(folder) / inside; fs::is_regular_file(program, problem)) return program;
+    for (const char* name : {"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"})
+        if (const fs::path folder = PathFrom(Variable(name)); !folder.empty())
+            for (const char* inside : {isGitLab ? "glab/glab.exe" : "GitHub CLI/gh.exe", isGitLab ? "Programs/glab/glab.exe" : "Programs/GitHub CLI/gh.exe"})
+                if (const fs::path program = folder / inside; fs::is_regular_file(program, problem)) return program;
+    // The folders of Linux, where programs have no ending in their names.
+    if (!*kProgramEnding)
+        for (const fs::path& folder : {HomeFolder() / ".local/bin", fs::path("/usr/local/bin"), fs::path("/snap/bin")})
+            if (const fs::path program = folder / command; folder.is_absolute() && fs::is_regular_file(program, problem)) return program;
     return {};
 }
 
@@ -90,6 +95,13 @@ std::string Encoded(std::string_view path) {
 }
 
 // ─── What they answer ───────────────────────────────────────────────────────
+
+/// Seconds since 1970 of a time of UTC. The function of the C library for it has another name on each system.
+int64_t SecondsOfUtc(const std::tm& time) {
+    using namespace std::chrono;
+    const sys_days day = year(time.tm_year + 1900) / month(static_cast<unsigned>(time.tm_mon + 1)) / std::chrono::day(static_cast<unsigned>(time.tm_mday));
+    return duration_cast<seconds>(day.time_since_epoch() + hours(time.tm_hour) + minutes(time.tm_min) + seconds(time.tm_sec)).count();
+}
 
 /// A word that is not known yet counts as running, so that nothing is merged because of it.
 PullChecks ChecksOf(const std::string& state) {
@@ -151,7 +163,7 @@ void ReadSome(const ForgePrograms& programs, const std::vector<ForgeRepository>&
     const Json& limit = PartOf(data, "rateLimit");
     if (!limit.is_object() || NumberOf(limit, "remaining") >= NumberOf(limit, "limit") * kLeftForThePerson) return;
     std::tm until = {};
-    if (std::istringstream when(TextOf(limit, "resetAt")); when >> std::get_time(&until, "%Y-%m-%dT%H:%M:%S")) news.restsUntil = std::max(news.restsUntil, static_cast<int64_t>(_mkgmtime(&until)));
+    if (std::istringstream when(TextOf(limit, "resetAt")); when >> std::get_time(&until, "%Y-%m-%dT%H:%M:%S")) news.restsUntil = std::max(news.restsUntil, SecondsOfUtc(until));
 }
 
 /// The servers where the person is logged in, without their repositories, and what is wrong with the others.

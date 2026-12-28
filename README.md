@@ -5,6 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-1f51fb.svg" alt="Apache License 2.0"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Windows-10%2F11_x64-1f51fb.svg" alt="Windows 10/11 x64"></a>
+  <a href="docs/linux.md"><img src="https://img.shields.io/badge/Ubuntu-24.04_x64-1f51fb.svg" alt="Ubuntu 24.04 x64"></a>
   <a href="src/"><img src="https://img.shields.io/badge/C%2B%2B-23-1f51fb.svg" alt="C++23"></a>
   <a href="https://ziglang.org/download/0.15.2/release-notes.html"><img src="https://img.shields.io/badge/Zig-0.15.2-1f51fb.svg" alt="Zig 0.15.2"></a>
   <a href="#connect-an-ai-agent"><img src="https://img.shields.io/badge/MCP-server-1f51fb.svg" alt="MCP server"></a>
@@ -19,7 +20,7 @@
   <a href="docs/">Documentation</a>
 </p>
 
-NextEditor is a code editor for Windows that looks and works like VS Code. It is one C++ program drawn on the GPU, with no Electron and no browser inside. The editor, the terminal, git and the panel of the AI agent are native code in the same process.
+NextEditor is a code editor for Windows and Linux that looks and works like VS Code. It is one C++ program drawn on the GPU, with no Electron and no browser inside. The editor, the terminal, git and the panel of the AI agent are native code in the same process.
 
 VS Code slows down when several AI agent tabs are open at once. We wrote NextEditor to keep its layout, colors and shortcuts, and to rebuild the part that hurts. It is not a full VS Code clone. It covers the basics and grows as real needs appear.
 
@@ -96,7 +97,7 @@ editor.panel("High water today", draw)
 
 ## Install
 
-There is no release yet: for now you build it from the source. A ready zip and an installer (MSI) are planned.
+There is no release yet: for now you build it from the source. A ready zip and an installer (MSI) are planned. For Ubuntu, see [NextEditor on Linux](docs/linux.md).
 
 You need:
 
@@ -149,7 +150,7 @@ NextEditor is in **early development**. Formats and settings can change at any t
 
 | Area | Today |
 |---|---|
-| **Platform** | Windows 10/11 x64 with Direct3D 11. Linux and macOS are not started |
+| **Platform** | Windows 10/11 x64 with Direct3D 11. Ubuntu 24.04 x64 with OpenGL, where [some parts are missing](docs/linux.md#what-is-not-there-yet). macOS is not started |
 | **Window and workbench** | Works: activity bar, side bar, tabs, editor groups, panels |
 | **Text editor** | A basic version works. Monaco-class features are planned |
 | **Terminal** (ConPTY, WSL): several with names, search, links to files, programs with a mouse | Works |
@@ -259,7 +260,7 @@ The design, and what survives a restart in each phase, is in [`docs/specs/update
 Workbench     activity bar · side bar · tabs · panels · status bar · palette
 Features      code · agent · terminal · git · mods · plugins · settings
 Control       remote (Python, MCP, tests)
-Foundation    platform (window, files, processes) · Dear ImGui · Direct3D 11
+Foundation    platform (window, files, processes) · Dear ImGui · Direct3D 11 or OpenGL
 ```
 
 - **One process for the interface.** Text, agents, terminal and git are drawn by the same native code, with no web view and no message passing between them.
@@ -343,6 +344,7 @@ The repository is set up so AI agents can work on it end to end:
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON | MIT |
 | [stb](https://github.com/nothings/stb) | Images and fonts | MIT / public domain |
 | [CPython](https://www.python.org/) 3.13 | Mods | PSF |
+| [GLFW](https://www.glfw.org/), [libcurl](https://curl.se/libcurl/) | Window and requests on Linux, from the system | zlib, curl |
 | [Lucide](https://lucide.dev/) | Icons | ISC |
 
 Much of the base (agent client, terminal, window, theme) started in the editor of UzEngine, by the same author, also under Apache 2.0.
@@ -358,6 +360,7 @@ Much of the base (agent client, terminal, window, theme) started in the editor o
 | [Decisions](docs/decisions/) | Architecture decision records |
 | [Specs](docs/specs/) | Design of each feature |
 | [Roadmap](docs/roadmap.md) | Phases and tasks |
+| [Linux](docs/linux.md) | Install on Ubuntu, and what is missing there |
 | [Changelog](CHANGELOG.md) | What changed for the people who use it |
 
 ## Contributing

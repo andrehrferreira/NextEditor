@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import unittest
 
-from test_rulebook import ROOT, zig
+from test_rulebook import ROOT, build
 
 PLACE = ROOT / f"zig-out/tests/code-{os.getpid()}"  # each class runs in a process of its own, at the same time as the others
 PROBE = PLACE / "probe.exe"
@@ -20,8 +20,7 @@ KINDS = ["text", "keyword", "constant", "function", "number", "string", "comment
 
 def setUpModule():
     PLACE.mkdir(parents=True, exist_ok=True)
-    subprocess.run([zig(), "c++", "-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-Isrc",
-                    "-isystem", "thirdparty/nlohmann", "-isystem", "thirdparty/imgui", *SOURCES, "-o", PROBE], cwd=ROOT, check=True)
+    build(PROBE, SOURCES)
 
 
 def tearDownModule():

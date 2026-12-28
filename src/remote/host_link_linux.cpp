@@ -1,0 +1,24 @@
+#include "remote/host_link.h"
+#include "platform/places.h"
+
+namespace next {
+
+/// There is no nexthost on Linux yet. A window has none, as when the person does not want one, so nothing shows a problem.
+
+HostLink::HostLink() = default;
+HostLink::~HostLink() = default;
+
+void HostLink::Open(const App&, Places) {
+    SetVariable("NEXTHOST", "none"); // the scripts and agents of this window look for none
+}
+
+void HostLink::Update(App&) {}
+void HostLink::Close() {}
+HostLink::State HostLink::Now() const { return State::Off; }
+std::string HostLink::Problem() const { return ""; }
+void HostLink::StartAgain() {}
+unsigned long HostLink::Process() const { return 0; }
+
+void HostLink::Ask(std::string, Json, std::function<void(Json answer, std::string problem)> reply) { reply(nullptr, "The host is not running"); }
+
+} // namespace next

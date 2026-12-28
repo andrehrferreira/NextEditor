@@ -65,6 +65,8 @@ private:
 void ForgetWindow(const std::filesystem::path& store, unsigned long process);
 /// Brings the window of this process to the front. False when nobody can see it, or Windows does not let it come.
 bool ShowOwnWindow();
+/// Process of the window that the person is using, 0 when there is none or the system does not say it.
+unsigned long ProcessInFront();
 
 /// Looks for a newer build, and restarts the editor into it.
 class Updates {

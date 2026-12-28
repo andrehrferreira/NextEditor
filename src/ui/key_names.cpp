@@ -1,9 +1,9 @@
 #include "ui/key_names.h"
+#include "ui/key_letter.h"
 #include <algorithm>
 #include <cctype>
 #include <utility>
 #include <imgui_internal.h>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -16,7 +16,7 @@ struct Sign {
 constexpr Sign kSigns[] = {{ImGuiKey_GraveAccent, "`"}, {ImGuiKey_Comma, ","},        {ImGuiKey_Period, "."},     {ImGuiKey_Slash, "/"},      {ImGuiKey_Backslash, "\\"}, {ImGuiKey_Semicolon, ";"},
                            {ImGuiKey_Apostrophe, "'"},  {ImGuiKey_LeftBracket, "["}, {ImGuiKey_RightBracket, "]"}, {ImGuiKey_Minus, "-"}, {ImGuiKey_Equal, "="}};
 /// Where the keys are that ImGui knows by their place. The others it knows by their letter.
-constexpr std::pair<ImGuiKey, UINT> kPlaces[] = {{ImGuiKey_GraveAccent, 0x29}, {ImGuiKey_Minus, 0x0C}, {ImGuiKey_Equal, 0x0D}, {ImGuiKey_LeftBracket, 0x1A}, {ImGuiKey_RightBracket, 0x1B},
+constexpr std::pair<ImGuiKey, unsigned int> kPlaces[] = {{ImGuiKey_GraveAccent, 0x29}, {ImGuiKey_Minus, 0x0C}, {ImGuiKey_Equal, 0x0D}, {ImGuiKey_LeftBracket, 0x1A}, {ImGuiKey_RightBracket, 0x1B},
                                                  {ImGuiKey_Backslash, 0x2B}, {ImGuiKey_Semicolon, 0x27}, {ImGuiKey_Apostrophe, 0x28}, {ImGuiKey_Slash, 0x35}};
 constexpr Sign kModifiers[] = {{ImGuiMod_Ctrl, "Ctrl"}, {ImGuiMod_Shift, "Shift"}, {ImGuiMod_Alt, "Alt"}, {ImGuiMod_Super, "Super"}};
 
@@ -36,10 +36,10 @@ std::string NameOfKeys(ImGuiKeyChord keys) {
 
 std::string LabelOfKeys(ImGuiKeyChord keys) {
     std::string text = NameOfKeys(keys);
-    const auto place = std::ranges::find(kPlaces, static_cast<ImGuiKey>(keys & ~ImGuiMod_Mask_), &std::pair<ImGuiKey, UINT>::first);
+    const auto place = std::ranges::find(kPlaces, static_cast<ImGuiKey>(keys & ~ImGuiMod_Mask_), &std::pair<ImGuiKey, unsigned int>::first);
     if (place == std::end(kPlaces)) return text;
-    constexpr UINT kIsDead = 0x80000000, kLastWithPicture = 0x24F; // what the font of the editor has
-    const UINT letter = MapVirtualKeyW(MapVirtualKeyW(place->second, MAPVK_VSC_TO_VK), MAPVK_VK_TO_CHAR) & ~kIsDead;
+    constexpr unsigned int kLastWithPicture = 0x24F; // what the font of the editor has
+    const unsigned int letter = LetterAtPlace(place->second);
     if (letter <= ' ' || letter > kLastWithPicture) return text;
     char sign[5] = {};
     ImTextCharToUtf8(sign, letter);

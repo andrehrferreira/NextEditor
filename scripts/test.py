@@ -13,6 +13,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -38,7 +39,7 @@ def family(process):
     """Gives what ends this process with everything that it started, such as a hidden editor and its ssh. A job of Windows knows
     them exactly, also those whose parent ended before."""
     if os.name != "nt":
-        yield process.kill
+        yield lambda: os.killpg(process.pid, signal.SIGKILL)  # the process leads a group of its own
         return
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateJobObjectW.restype = wintypes.HANDLE
@@ -55,7 +56,7 @@ def family(process):
 def run(name):
     start = time.monotonic()
     line = [sys.executable, "-X", "utf8", "-B", "-m", "unittest", name]
-    with subprocess.Popen(line, cwd=TESTS, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace") as process, family(process) as end:
+    with subprocess.Popen(line, cwd=TESTS, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=os.name != "nt") as process, family(process) as end:
         try:
             said = "".join(process.communicate(timeout=LONGEST))
             code = process.returncode

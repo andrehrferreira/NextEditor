@@ -7,21 +7,26 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import shlex
 import shutil
 import struct
 import unittest
 from unittest import mock
 
-from editor import FolderTest
+from editor import FolderTest, on_windows
 
 BRAZIL = 0x0416
 WINDOWS = os.environ.get("SystemRoot", "C:/Windows")
-# The prompt of cmd is the same on every computer, and it starts at once.
-CMD = ("--set", "terminal.shell=Command Prompt")
+# A shell that starts at once, and whose prompt is the same on every computer: that of cmd ends with a > and sh is told to.
+SHELL, JOIN, CLEAR = ("Command Prompt", "&", "cls") if os.name == "nt" else ("sh", ";", "clear")
+PLAIN = ("--set", f"terminal.shell={SHELL}")
+os.environ["PS1"] = "> "
 MENU = 'click "##title/Terminal"', "wait 5"
 
 
 def has_keyboard(language):
+    if os.name != "nt":
+        return False
     keyboards = (ctypes.c_void_p * 32)()
     return language in [(each or 0) & 0xFFFF for each in keyboards[:ctypes.windll.user32.GetKeyboardLayoutList(32, keyboards)]]
 
@@ -32,16 +37,16 @@ class FindTest(FolderTest):
     def test_menu_opens_ends_and_hides_terminals(self):
         opened, two, hidden, one, none = self.play(
             *MENU, 'click "New Terminal"', 'until "shells":1', "state",
-            *MENU, 'click "New Terminal With"', "wait 10", 'click "Command Prompt"', 'until "shells":2', "state",
+            *MENU, 'click "New Terminal With"', "wait 10", f'click "{SHELL}"', 'until "shells":2', "state",
             *MENU, 'click "Show or Hide Terminal"', "state",
             *MENU, 'click "Show or Hide Terminal"', *MENU, 'click "Kill Terminal"', 'until "shells":1', "state",
-            *MENU, 'click "Kill Terminal"', "wait 5", "state", extra=CMD)
-        self.assertEqual((opened["bottom"], opened["shellNames"], opened["shellHasKeys"]), ("terminal", ["Command Prompt"], True))
-        self.assertEqual(two["shellNames"], ["Command Prompt"] * 2)
+            *MENU, 'click "Kill Terminal"', "wait 5", "state", extra=PLAIN)
+        self.assertEqual((opened["bottom"], opened["shellNames"], opened["shellHasKeys"]), ("terminal", [SHELL], True))
+        self.assertEqual(two["shellNames"], [SHELL] * 2)
         self.assertEqual((hidden["bottom"], one["bottom"], none["bottom"]), ("none", "terminal", "none"))
 
     def test_button_of_the_left_bar_shows_and_hides_it(self):
-        states = self.play('click "activity/Terminal"', "state", 'click "activity/Terminal"', "state", extra=CMD)
+        states = self.play('click "activity/Terminal"', "state", 'click "activity/Terminal"', "state", extra=PLAIN)
         self.assertEqual([state["bottom"] for state in states], ["terminal", "none"])
 
     def test_keys_go_by_the_place_of_the_key(self):
@@ -53,7 +58,7 @@ class FindTest(FolderTest):
         self.assertEqual(self.play("keyboard 0416", "state")[0]["terminalKeys"], "Ctrl+'")  # the menus show the sign of that key
 
     def keys_of_the_place(self, *before):
-        opened, hidden, again = self.play(*before, "scan 29", "wait 5", "state", "scan 29", "wait 5", "state", "key ctrl+j", "wait 5", "state", extra=CMD)
+        opened, hidden, again = self.play(*before, "scan 29", "wait 5", "state", "scan 29", "wait 5", "state", "key ctrl+j", "wait 5", "state", extra=PLAIN)
         self.assertEqual((opened["bottom"], hidden["bottom"], again["bottom"]), ("terminal", "none", "terminal"))
 
 
@@ -61,11 +66,11 @@ class UseTest(FolderTest):
     """What a person does in it each day."""
 
     def shell(self, *steps, **options):
-        return self.play("run terminal.new", "until >", *steps, extra=CMD, **options)
+        return self.play("run terminal.new", "until >", *steps, extra=PLAIN, **options)
 
     def test_search_goes_from_the_last_place_up(self):
         last, before, none, closed = self.shell(
-            "type echo Maçã& echo pear& echo maçã", "key enter", r"until \nmaçã\n", "key ctrl+f", "wait 5", "type maçã", "wait 5", "state", "key enter", "wait 5", "state",
+            f"type echo Maçã{JOIN} echo pear{JOIN} echo maçã", "key enter", r"until \nmaçã\n", "key ctrl+f", "wait 5", "type maçã", "wait 5", "state", "key enter", "wait 5", "state",
             "type zzz", "wait 5", "state", "key escape", "wait 5", "state")
         self.assertEqual((last["shellFound"], last["shellSelected"]), ([4, 4], "maçã"))
         self.assertEqual((before["shellFound"], before["shellSelected"]), ([3, 4], "Maçã"))
@@ -82,30 +87,32 @@ class UseTest(FolderTest):
         self.write("with space/a b.py", "one\ntwo\nthree\n")
         self.write("a.txt", "one\n")
         place = self.first_row()
-        # Of a compiler, of Python, of the compiler of Microsoft, of Git Bash, of a search, and of git.
-        whole = str(self.folder / "src/main.cpp").replace("\\", "/")
-        for text, document, line in (("src/main.cpp:3:5: error", "src/main.cpp", 3), ('"with space/a b.py", line 2', "with space/a b.py", 2), ("src\\main.cpp(4,1): error", "src/main.cpp", 4),
-                                     (f"/{whole[0].lower()}{whole[2:]}:2", "src/main.cpp", 2), ("src/main.cpp:3:three", "src/main.cpp", 3), ("b/src/main.cpp", "src/main.cpp", 1)):
+        # Of a compiler, of Python, of the compiler of Microsoft, a whole path (of Git Bash on Windows), of a search, and of git.
+        whole = (self.folder / "src/main.cpp").as_posix()
+        whole, microsoft = (f"/{whole[0].lower()}{whole[2:]}", "src\\main.cpp") if os.name == "nt" else (whole, "src/main.cpp")
+        for text, document, line in (("src/main.cpp:3:5: error", "src/main.cpp", 3), ('"with space/a b.py", line 2', "with space/a b.py", 2), (f"{microsoft}(4,1): error", "src/main.cpp", 4),
+                                     (f"{whole}:2", "src/main.cpp", 2), ("src/main.cpp:3:three", "src/main.cpp", 3), ("b/src/main.cpp", "src/main.cpp", 1)):
             with self.subTest(text=text):
-                write = f"type cls& echo {text}", "key enter", f"until \"shell\":{json.dumps(text)[:-1]}", "wait 5"
+                write = f"type {CLEAR}{JOIN} echo {text if os.name == 'nt' else shlex.quote(text)}", "key enter", f"until \"shell\":{json.dumps(text)[:-1]}", "wait 5"
                 plain, opened = self.shell(*write, f"click {place}", "wait 5", "state", "hold ctrl", f"click {place}", "release ctrl", "wait 5", "state")
                 self.assertEqual((plain["document"], opened["document"], opened["line"]), (None, document, line))
 
     def test_a_selection_is_copied_and_pasted(self):
         place = self.first_row()
-        copied = self.shell("type cls& echo palavra-ação outra", "key enter", 'until "shell":"palavra', "wait 5", f"double {place}", "wait 5", "state", "key ctrl+c", "type echo [", "key ctrl+v", "type ]", "key enter", r"until \n[palavra-ação]", "state")[0]
+        copied = self.shell(f"type {CLEAR}{JOIN} echo palavra-ação outra", "key enter", 'until "shell":"palavra', "wait 5", f"double {place}", "wait 5", "state", "key ctrl+c", "type echo [", "key ctrl+v", "type ]", "key enter", r"until \n[palavra-ação]", "state")[0]
         self.assertEqual(copied["shellSelected"], "palavra-ação")
 
     def test_lines_of_before_stay_on_the_screen_until_the_person_goes_back(self):
-        up, more, end = self.shell("type for /L %i in (1,1,200) do @echo line %i", "key enter", r"until \nline 200\n", "wait 5", "key shift+pageup", "wait 5", "state",
+        count = "for /L %i in (1,1,200) do @echo line %i" if os.name == "nt" else "for i in $(seq 200); do echo line $i; done"
+        up, more, end = self.shell(f"type {count}", "key enter", r"until \nline 200\n", "wait 5", "key shift+pageup", "wait 5", "state",
                                    "key shift+pageup", "wait 5", "state", "type x", "wait 5", "state")
         self.assertEqual((up["shellAtEnd"], more["shellAtEnd"], end["shellAtEnd"]), (False, False, True))
 
     def test_name_of_a_terminal_comes_back_after_a_restart(self):
-        rename = 'right "bottom/Command Prompt:2"', "wait 5", "key ctrl+a", "type server", "key enter", "wait 5"
-        named = self.play_remembering("run terminal.new", "run terminal.new", "wait 5", *rename, "state", extra=CMD)[0]
-        self.assertEqual(named["shellNames"], ["Command Prompt", "server"])
-        self.assertEqual(self.play_remembering("run panel.terminal", "run panel.terminal", "wait 5", "state", extra=CMD)[0]["shellNames"], ["Command Prompt", "server"])
+        rename = f'right "bottom/{SHELL}:2"', "wait 5", "key ctrl+a", "type server", "key enter", "wait 5"
+        named = self.play_remembering("run terminal.new", "run terminal.new", "wait 5", *rename, "state", extra=PLAIN)[0]
+        self.assertEqual(named["shellNames"], [SHELL, "server"])
+        self.assertEqual(self.play_remembering("run panel.terminal", "run panel.terminal", "wait 5", "state", extra=PLAIN)[0]["shellNames"], [SHELL, "server"])
 
     def test_clear_leaves_an_empty_screen(self):
         before, after = self.shell("type echo first-line", "key enter", r"until \nfirst-line", "state", "run terminal.clear", r'until "shell":"\n', "until >", "state")
@@ -132,6 +139,7 @@ def make_store_link(file, target):
         raise ctypes.WinError(problem)
 
 
+@on_windows
 class PowerShellTest(FolderTest):
     """Which one opens, in folders of programs that are not those of this computer. Each program is a copy of cmd."""
 

@@ -13,7 +13,15 @@ import sys
 import time
 import unittest
 
-from editor import HIDDEN, PROGRAM, FolderTest, connect, nexteditor, wait_until
+from editor import (
+    HIDDEN,
+    PROGRAM,
+    FolderTest,
+    connect,
+    nexteditor,
+    on_windows,
+    wait_until,
+)
 from fake_claude import GO_ON
 from test_agent import SEND, AgentTest, agent
 
@@ -59,6 +67,7 @@ def program_of(process):
     return path.value
 
 
+@on_windows
 class InstalledTest(FolderTest):
     """An editor in app/current, and the folder of the builds as `zig build` leaves it."""
 
@@ -582,7 +591,7 @@ class ReturnTest(InstalledTest):
 
 class StartMenuTest(InstalledTest):
     """The search of Windows finds the editor by its shortcut. The one of the person is only looked at."""
-    OF_PERSON = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/NextEditor.lnk"
+    OF_PERSON = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/NextEditor.lnk"
     READ = """$file = Get-Item $env:SHORTCUT; $link = (New-Object -ComObject WScript.Shell).CreateShortcut($file.FullName)
         $id = (New-Object -ComObject Shell.Application).Namespace($file.DirectoryName).ParseName($file.Name).ExtendedProperty('System.AppUserModel.ID')
         ConvertTo-Json @($link.TargetPath, $link.WorkingDirectory, $link.IconLocation, "$id", $link.Arguments)"""

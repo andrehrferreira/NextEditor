@@ -18,9 +18,13 @@ for stream in (sys.stdout, sys.stderr):
 
 
 def find_zig():
-    """The variable ZIG, the one of PATH, or the one that WinGet installed."""
+    """The variable ZIG, the one of PATH, or the one that WinGet installed, on Linux the one that scripts/install_linux.sh took."""
     if found := os.environ.get("ZIG") or shutil.which("zig"):
         return found
+    if os.name != "nt":
+        if (own := ROOT / f".tools/zig-x86_64-linux-{ZIG}/zig").is_file():
+            return str(own)
+        sys.exit(f"Zig {ZIG} was not found. Put it in PATH, or run scripts/install_linux.sh, which takes it into .tools")
     packages = Path(os.environ.get("LOCALAPPDATA", ROOT)) / "Microsoft/WinGet/Packages"
     for found in packages.glob(f"zig.zig*/zig-*-{ZIG}/zig.exe"):
         return str(found)

@@ -1,0 +1,49 @@
+# NextEditor on Linux
+
+The first target is Ubuntu 24.04 on x86_64, in a session of X11, or of Wayland through XWayland. Other distributions with GLFW 3.3, OpenGL 3.3 and libcurl should work, and nobody has tried them yet.
+
+## Install
+
+```sh
+sudo apt install git
+git clone https://github.com/andrehrferreira/nexteditor.git
+cd nexteditor
+scripts/install_linux.sh
+```
+
+The script shows the packages of the system that are missing and asks before it installs them with `sudo apt-get`. Without a Zig 0.15.2 in the PATH, it downloads that one into `.tools` of the clone and checks it. The editor itself stays inside of your home, and `scripts/install_linux.sh --uninstall` takes it back, without your settings.
+
+| What | Where |
+|---|---|
+| Editor | `~/.local/share/nexteditor` |
+| Entry in the menu of applications | `~/.local/share/applications/nexteditor.desktop` |
+| Command `next` | `~/.local/bin/next` |
+| Settings, sessions and plugins | `$XDG_CONFIG_HOME/NextEditor`, or `~/.config/NextEditor` |
+
+To update, run `git pull` and the script again. The editor that is open goes on with the old build until you close it.
+
+## What is not there yet
+
+| On Windows | On Linux |
+|---|---|
+| Mods | Not loaded. Plugins, which run in their own process, work |
+| Vault for the passphrases of SSH keys | The agent of the desktop, such as the one of GNOME, keeps them |
+| Restart to update | Run `scripts/install_linux.sh` again |
+| Ceilings of processor, memory and programs for the agents | The agents have no ceiling |
+| Restart Editor for every window | Only the window where you ask |
+| Import of the terminal from the settings of VS Code | The other settings come, the profile of the terminal does not |
+| nexthost | Not built |
+| A ready zip and an installer | Not made yet |
+
+## For who changes the code
+
+`src/x_linux.cpp` takes the place of `src/x.cpp` in the build for Linux, behind the same header, and `sources` in [`build.zig`](../build.zig) chooses it. A source for both systems has no `#ifdef`: what differs is a function of `src/platform/`, and the smallest of those are in `places.h`.
+
+To build by hand, install the packages at the top of [`scripts/install_linux.sh`](../scripts/install_linux.sh) and run `zig build`. The tests need a screen. Without one, `xvfb-run` makes it:
+
+```sh
+zig build
+xvfb-run -a python3 scripts/test.py
+```
+
+What only Windows has is skipped there, through `on_windows` of `tests/editor.py`.

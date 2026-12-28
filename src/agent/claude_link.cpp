@@ -1,13 +1,13 @@
 #include "agent/claude_link.h"
 #include "platform/agent_ceiling.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <cwctype>
 #include <format>
 #include <random>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -25,19 +25,19 @@ constexpr const char* kRole =
 constexpr std::wstring_view kOthers[] = {L"CLAUDE", L"ANTHROPIC"};
 
 bool StartsWith(std::wstring_view text, std::wstring_view start) {
-    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](wchar_t a, wchar_t b) { return std::towupper(a) == b; });
+    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](wchar_t a, wchar_t b) { return std::towupper(a) == static_cast<std::wint_t>(b); });
 }
 
 /// Without a folder, Claude Code also looks for its general file beside its folder and not inside, so that one is left out.
 std::wstring VariablesOf(const fs::path& account) {
-    std::wstring all;
-    wchar_t* const own = GetEnvironmentStringsW();
-    for (const wchar_t* each = own; *each; each += std::wcslen(each) + 1)
-        if (std::ranges::none_of(kOthers, [&](std::wstring_view start) { return StartsWith(each, start); })) all.append(each).push_back(L'\0');
-    FreeEnvironmentStringsW(own);
-    if (!account.empty()) all.append(L"CLAUDE_CONFIG_DIR=" + fs::path(account).make_preferred().wstring()).push_back(L'\0');
-    all.append(L"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true").push_back(L'\0');
-    return all;
+    std::vector<std::wstring> without, more;
+    for (const std::string& each : AllVariables()) {
+        const std::wstring line = PathFrom(each).wstring();
+        if (std::ranges::any_of(kOthers, [&](std::wstring_view start) { return StartsWith(line, start); })) without.push_back(line.substr(0, line.find(L'=', 1)));
+    }
+    if (!account.empty()) more.push_back(L"CLAUDE_CONFIG_DIR=" + fs::path(account).make_preferred().wstring());
+    more.emplace_back(L"CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true");
+    return VariablesWith(without, more);
 }
 
 /// The program and its arguments. The one of a check is a script.
@@ -132,23 +132,23 @@ std::string OneLine(const Json& json) { return json.dump(-1, ' ', false, Json::e
 fs::path ClaudeLink::Find() {
     std::vector<std::pair<fs::path, ProgramVersion>> found;
     std::error_code problem;
-    wchar_t path[MAX_PATH] = {}, home[MAX_PATH] = {};
-    const fs::path user = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH) ? fs::path(home) : fs::path();
+    const fs::path user = HomeFolder();
     // Where its installer puts it, also when the editor was opened by a program that does not know the new PATH. The
     // installer keeps each version that it took in a folder named after it, and the program is a copy of the newest.
-    const fs::path own = user.empty() ? fs::path() : user / ".local/bin/claude.exe";
+    const fs::path own = user.empty() ? fs::path() : user / (std::string(".local/bin/claude") + kProgramEnding);
     ProgramVersion installed;
     if (!user.empty())
         for (const fs::directory_entry& entry : fs::directory_iterator(user / ".local/share/claude/versions", problem)) installed = std::max(installed, VersionOf(PathText(entry.path().filename())));
     const auto add = [&](const fs::path& program, ProgramVersion version) {
         if (fs::is_regular_file(program, problem) && std::ranges::none_of(found, [&](const auto& other) { return fs::equivalent(other.first, program, problem); })) found.emplace_back(program, std::move(version));
     };
-    if (SearchPathW(nullptr, L"claude.exe", nullptr, MAX_PATH, path, nullptr)) add(path, fs::equivalent(path, own, problem) ? installed : ProgramVersion());
+    // On Linux the one of the installer is a link to the file of its version, so two names of a program are compared as files.
+    if (const fs::path path = FindInPath("claude"); !path.empty()) add(path, fs::equivalent(path, own, problem) ? installed : ProgramVersion());
     if (!own.empty()) add(own, installed);
     // The extension for VS Code brings its own copy, which is often newer than the one of the terminal.
     if (!user.empty())
         for (const fs::directory_entry& entry : fs::directory_iterator(user / ".vscode/extensions", problem))
-            if (const std::string name = PathText(entry.path().filename()); name.starts_with(kExtension)) add(entry.path() / "resources/native-binary/claude.exe", VersionOf(name.substr(std::strlen(kExtension))));
+            if (const std::string name = PathText(entry.path().filename()); name.starts_with(kExtension)) add(entry.path() / (std::string("resources/native-binary/claude") + kProgramEnding), VersionOf(name.substr(std::strlen(kExtension))));
     const auto newest = std::ranges::max_element(found, [](const auto& a, const auto& b) { return a.second < b.second; }); // the first of the same version
     return newest == found.end() ? fs::path() : newest->first;
 }

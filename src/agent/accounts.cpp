@@ -1,5 +1,6 @@
 #include "agent/accounts.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -27,8 +28,7 @@ bool IsSame(const fs::path& a, const fs::path& b) {
 
 /// The folder that the program that opened the editor uses.
 fs::path GivenFolder() {
-    const wchar_t* given = _wgetenv(L"CLAUDE_CONFIG_DIR");
-    return given ? fs::path(given) : fs::path();
+    return PathFrom(Variable("CLAUDE_CONFIG_DIR"));
 }
 
 /// Letters that a folder can have.
@@ -47,11 +47,12 @@ std::string Joined(std::initializer_list<std::string> parts) {
     return text;
 }
 
+/// Of the standard library: the safe one of Windows and the one of Linux take their arguments in another order. Only the thread of the
+/// interface asks.
 tm LocalTime(int64_t time) {
-    tm local{};
     const time_t value = time;
-    localtime_s(&local, &value);
-    return local;
+    const tm* const local = std::localtime(&value);
+    return local ? *local : tm{};
 }
 
 } // namespace

@@ -14,7 +14,7 @@ import subprocess
 import unittest
 import zlib
 
-from editor import PROGRAM, ROOT, FolderTest, command, play, wait_until
+from editor import PROGRAM, ROOT, FolderTest, command, on_windows, play, wait_until
 
 # The repositories of these tests know nothing of the person.
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -608,6 +608,7 @@ class FileTest(FolderTest):
         self.assertEqual(len(windows), 1)
         self.assertTrue(user.PostMessageW(windows[0], 0x233, memory, None))
 
+    @on_windows
     def test_dropped_files_open_in_tabs(self):
         inside, outside = self.write("a.txt", "a\n"), self.place / "outside.txt"
         outside.write_text("b\n", encoding="utf-8")
@@ -683,11 +684,14 @@ class CrashTest(FolderTest):
     def test_report_says_what_broke_and_what_the_person_did(self):
         folder, text = self.break_with('click "activity/Search"', "run view.bottom", "break memory")
         self.assertIn("What:    Wrote to memory that is not there", text)
-        self.assertRegex(text, r"Where:   next::CrashOnPurpose  \(crash_report.cpp:\d+\)")
-        self.assertRegex(text, r"next::Driver::\w+  \(driver.cpp:\d+\)")
+        # Windows knows the lines of the source. Linux gives the address in the program, for addr2line.
+        place = r"\({}:\d+\)" if os.name == "nt" else r"\(nexteditor \+ 0x[0-9A-F]+\)"
+        self.assertRegex(text, r"Where:   next::CrashOnPurpose  " + place.format("crash_report.cpp"))
+        self.assertRegex(text, r"next::Driver::\w+  " + place.format("driver.cpp"))
         self.assertRegex(text, r"button 0 at \d+ \d+ in ##workbench/##activity")
         self.assertIn("view.bottom", (folder / "editor.log").read_text(encoding="utf-8"))
-        self.assertEqual((folder / "crash.dmp").read_bytes()[:4], b"MDMP")
+        if os.name == "nt":
+            self.assertEqual((folder / "crash.dmp").read_bytes()[:4], b"MDMP")
 
     def test_other_ways_to_break_leave_a_report_too(self):
         for kind, expected in {"exception": "nobody caught: exception on purpose", "stack": "stack overflow", "abort": "(abort)"}.items():

@@ -14,7 +14,7 @@ import subprocess
 import time
 import unittest
 
-from editor import command, connect, nexteditor, wait_until
+from editor import command, connect, nexteditor, on_windows, wait_until
 from test_agent import ENDS, OPEN, AgentTest, say
 
 RUNNING, BELOW_NORMAL = 259, 0x4000
@@ -161,6 +161,7 @@ class Job:
         return bool(answer)
 
 
+@on_windows
 class WindowsTest(AgentTest):
     """Two windows of two folders, which remember in the same one, as those of a person do."""
 

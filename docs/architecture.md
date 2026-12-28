@@ -6,11 +6,11 @@ This is the target design. What already works is in the [README](../README.md#pr
 
 | Folder | Does | Depends on |
 |--------|------|------------|
-| `platform/` | Window, Direct3D 11, files, processes, clipboard, crash reports | Windows |
+| `platform/` | Window, Direct3D 11 or OpenGL, files, processes, clipboard, crash reports. On Linux `x_linux.cpp` takes the place of `x.cpp` ([Linux](linux.md)) | Windows or Linux |
 | `ui/` | Theme, widgets, workbench, command palette | platform, Dear ImGui |
 | `settings/` | Settings files (default, user, folder) and their page | platform |
 | `code/` | Text buffer, text view, highlighting, preview of Markdown | ui, settings |
-| `terminal/` | Terminal emulator over ConPTY, the shells of this computer, search and links in their text | platform, ui, settings |
+| `terminal/` | Terminal emulator over ConPTY or a pty, the shells of this computer, search and links in their text | platform, ui, settings |
 | `git/` | State of the repository, stage, commit, diff, push with the submodules ([spec](specs/push-all.md)), passphrases of SSH keys ([spec](specs/ssh-keys.md)) | platform |
 | `pulls/` | Pull requests of GitHub and merge requests of GitLab, through `gh` and `glab`: reader, list, page, notices ([spec](specs/pull-requests.md)) | platform, ui, agent |
 | `agent/` | Link to each AI, accounts, conversations, timeline | platform, ui, settings |

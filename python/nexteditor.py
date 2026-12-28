@@ -15,9 +15,11 @@ import base64
 import json
 import os
 from pathlib import Path
+import socket
+import stat
 import time
 
-PIPES = r"\\.\pipe"
+PIPES = r"\\.\pipe"  # of Windows. Linux has sockets in a folder of the person
 PREFIX = "NextEditor-"
 BUSY = 231  # code of Windows for a pipe whose next place is not ready yet
 ALL_LINES = 1 << 30
@@ -31,9 +33,42 @@ class EditorGone(EditorError):
     """The editor closed, or broke, before it answered."""
 
 
+def socket_folder():
+    """Folder of the sockets of Linux, by the rule of the editor. None when it is not there, or is not only of this person: in /tmp
+    anybody can make a folder with that name first."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    folder = Path(runtime, "nexteditor") if os.path.isabs(runtime) else Path(f"/tmp/nexteditor-{os.getuid()}")
+    try:
+        found = folder.lstat()
+    except OSError:
+        return None
+    is_own = stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and stat.S_IMODE(found.st_mode) == 0o700
+    return folder if is_own else None
+
+
+def channels():
+    """Names of what takes requests: the pipes of Windows, or the sockets of Linux."""
+    if os.name == "nt":
+        return os.listdir(PIPES)
+    folder = socket_folder()
+    return os.listdir(folder) if folder else []
+
+
+def open_channel(name):
+    """The channel with this name, as a file that is read and written. Raises OSError."""
+    if os.name == "nt":
+        return open(f"{PIPES}\\{name}", "r+b", buffering=0)
+    folder = socket_folder()
+    if not folder:
+        raise FileNotFoundError(name)
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(str(folder / name))
+        return connection.makefile("rwb", buffering=0)  # which keeps the socket open until it is closed
+
+
 def processes():
     """Processes of the editors that are open."""
-    return sorted(int(name[len(PREFIX):]) for name in os.listdir(PIPES) if name.startswith(PREFIX) and name[len(PREFIX):].isdigit())
+    return sorted(int(name[len(PREFIX):]) for name in channels() if name.startswith(PREFIX) and name[len(PREFIX):].isdigit())
 
 
 def is_same(one, other):
@@ -78,7 +113,7 @@ class Editor:
     def _open(self):
         for _ in range(100):
             try:
-                return open(f"{PIPES}\\{PREFIX}{self.process}", "r+b", buffering=0)
+                return open_channel(f"{PREFIX}{self.process}")
             except OSError as problem:
                 if getattr(problem, "winerror", None) != BUSY and problem.errno != 22:  # 22 is how Python shows a busy pipe
                     raise EditorGone(f"No editor runs in process {self.process}") from None

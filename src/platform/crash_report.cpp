@@ -8,7 +8,6 @@
 #include <cwchar>
 #include <exception>
 #include <format>
-#include <fstream>
 #include <stdexcept>
 #include <vector>
 #include <windows.h>
@@ -108,15 +107,6 @@ void OpenAgainAfterCrash(const std::filesystem::path& folder, const std::vector<
     wcsncpy(g_opened, (all.size() < kOpenedSize ? all : CommandLineOf(opened, {})).c_str(), kOpenedSize - 1);
 }
 
-void KeepNewestLogs(const std::filesystem::path& folder, int count) {
-    std::error_code ignored;
-    std::vector<std::filesystem::path> logs;
-    for (const auto& entry : std::filesystem::directory_iterator(folder / "logs", ignored))
-        if (entry.path().extension() == ".log" && entry.path().filename().wstring().starts_with(L"editor_")) logs.push_back(entry.path());
-    std::ranges::sort(logs, std::greater{});
-    for (std::size_t i = static_cast<std::size_t>(count); i < logs.size(); ++i) std::filesystem::remove(logs[i], ignored);
-}
-
 void WriteLog(std::string_view level, std::string_view source, std::string_view text) {
     if (g_log == INVALID_HANDLE_VALUE) return;
     SYSTEMTIME now;
@@ -132,20 +122,6 @@ void CrashOnPurpose(std::string_view kind) {
     if (kind == "stack") CallForever(0);
     volatile int* volatile nowhere = nullptr;
     *nowhere = 1;
-}
-
-std::optional<CrashSummary> ReadCrashSummary(const std::filesystem::path& folder) {
-    std::ifstream file(folder / "crash.txt");
-    if (!file) return std::nullopt;
-    CrashSummary summary{folder, "", ""};
-    for (std::string line; std::getline(file, line);) {
-        if (line.starts_with(kWhat)) summary.what = line.substr(kWhat.size());
-        if (line.starts_with(kWhere)) {
-            summary.where = line.substr(kWhere.size());
-            break;
-        }
-    }
-    return summary;
 }
 
 } // namespace next
