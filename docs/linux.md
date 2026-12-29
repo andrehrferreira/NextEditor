@@ -1,6 +1,6 @@
 # NextEditor on Linux
 
-The first target is Ubuntu 24.04 on x86_64, in a session of X11, or of Wayland through XWayland. Other distributions with GLFW 3.3, OpenGL 3.3 and libcurl should work, and nobody has tried them yet.
+The first target is Ubuntu 24.04 on x86_64, in a session of X11, or of Wayland through XWayland. Other distributions with GLFW 3.3, OpenGL 3.3, xcb and libcurl should work, and nobody has tried them yet.
 
 ## Install
 
@@ -33,7 +33,10 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 | All that an agent started ends with the editor | What it put in a session of its own, as with `setsid`, goes on. When the editor is killed, only the agent itself is told to end |
 | Restart Editor for every window | Only the window where you ask |
 | Import of the terminal from the settings of VS Code | The other settings come, the profile of the terminal does not |
-| nexthost | Not built |
+| Pictures of WebP, TIFF and SVG | The tab says that they are not shown. PNG, JPEG, GIF, BMP and ICO are |
+| Guard of the computer | Not there, and not shown in the settings |
+| Report of a window that hangs, and the recorder that tells what ran before | The desktop asks about such a window. An editor that breaks still writes its report |
+| Tools for the agents in Chrome, other models of OpenRouter, AI Services | Not there, as they need the programs nextbrowser and nexthost, which are not built |
 | A ready zip and an installer | Not made yet |
 
 ## For who changes the code

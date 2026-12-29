@@ -162,6 +162,8 @@ void PseudoConsole::Resize(int columns, int rows) {
     if (m_state) ResizePseudoConsole(m_state->console, SizeOf(columns, rows));
 }
 
+bool PseudoConsole::DrawsAgain() { return true; }
+
 bool PseudoConsole::IsRunning() const { return m_state && WaitForSingleObject(m_state->process, 0) == WAIT_TIMEOUT; }
 
 unsigned long PseudoConsole::ExitCode() const {

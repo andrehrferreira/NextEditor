@@ -23,6 +23,8 @@ public:
     /// What came since the last call. Never waits.
     std::string Read();
     void Resize(int columns, int rows);
+    /// If the system draws the whole screen again after a new size, as Windows does. On Linux the program does what it wants with it.
+    static bool DrawsAgain();
     bool IsRunning() const;
     unsigned long ExitCode() const;
     unsigned long Id() const;

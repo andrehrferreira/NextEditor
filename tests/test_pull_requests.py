@@ -12,6 +12,9 @@ from unittest import mock
 
 from editor import PROGRAM, FolderTest, command, nexteditor, remove, wait_until
 
+if os.name != "nt":
+    import fcntl
+
 FAKE, CLAUDE = Path(__file__).with_name("fake_forge.py"), Path(__file__).with_name("fake_claude.py")
 HUB, LAB = "github.com/acme/site", "gitlab.example.com/acme/shop/api"
 DIFF = """diff --git a/src/menu.cpp b/src/menu.cpp
@@ -51,6 +54,17 @@ def world(*pulls, hub=None, lab=None):
 def repository(key):
     host, path = key.split("/", 1)
     return {"server": "gitlab" if host.startswith("gitlab") else "github", "host": host, "path": path}
+
+
+def is_ours(file):
+    """Windows keeps the others out of an open file. On Linux it has to be locked, and still be the file with that name."""
+    if os.name == "nt":
+        return True
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return os.path.samestat(os.fstat(file.fileno()), os.stat(file.name))
+    except (BlockingIOError, FileNotFoundError):
+        return False
 
 
 class ForgeTest(FolderTest):
@@ -271,11 +285,15 @@ class RepositoriesTest(ForgeTest):
         """A repository that the person only opened can have a gh.exe."""
         trap, empty = self.place / "trap", self.place / "empty"
         trap.mkdir(), empty.mkdir()
-        for name in ("gh.exe", "glab.exe"):
+        for name in ("gh.exe", "glab.exe") if os.name == "nt" else ("gh", "glab"):
             (trap / name).write_bytes(b"")
+            (trap / name).chmod(0o755)
         places = {name: str(empty) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA")}  # Windows copies the third one to the first
+        places["PATH"] = os.environ["SystemRoot"] + "\\System32;;." if os.name == "nt" else "::."
+        if os.name != "nt":
+            places["HOME"] = str(empty)
         steps = ("wait 20", "run side.pulls", "wait 5", 'click "Choose Repositories"', "see glab was not found on this computer", "names")
-        done = subprocess.run(command(*steps, folder=self.folder, extra=["--settings", str(self.store)]), cwd=trap, env={**os.environ, **places, "PATH": os.environ["SystemRoot"] + "\\System32;;."},
+        done = subprocess.run(command(*steps, folder=self.folder, extra=["--settings", str(self.store)]), cwd=trap, env={**os.environ, **places},
                               capture_output=True, encoding="utf-8", timeout=90, check=False)
         self.assertIn("gh was not found on this computer", done.stdout)
         self.assertNotIn("is off in this window", done.stdout)
@@ -587,7 +605,9 @@ class HostileTest(ReviewTest):
 
     def test_path_outside_of_the_folder_fails(self):
         inside = [{"tool": "Grep", "input": {"pattern": "../../state", "path": "."}}, {"tool": "Glob", "input": {"pattern": "**/*.md"}}, {"read": "sub/../notes.md"}, {"tool": "Read", "input": {"file_path": "notes.md"}}]
-        outside = [{"read": "../state.json"}, {"read": "C:/Windows/win.ini"}, {"tool": "Read", "input": {"file_path": "~/.ssh/id_rsa"}}, {"tool": "Read", "input": {"file_path": "\\\\nowhere.invalid\\share\\x"}},
+        # A drive and a share are names like any other on Linux, so a file with one of them would be inside.
+        elsewhere = [{"read": "C:/Windows/win.ini"}, {"tool": "Read", "input": {"file_path": "\\\\nowhere.invalid\\share\\x"}}] if os.name == "nt" else [{"read": "/etc/hostname"}]
+        outside = [{"read": "../state.json"}, *elsewhere, {"tool": "Read", "input": {"file_path": "~/.ssh/id_rsa"}},
                    {"tool": "Grep", "input": {"pattern": "x", "path": "/"}}, {"tool": "Glob", "input": {"pattern": "*/../../../*"}}, {"tool": "Glob", "input": {"pattern": "*", "path": ".."}}]
         for step, review in zip(outside, self.one_after_the_other(*[[*inside, step, answer()] for step in outside]), strict=True):
             with self.subTest(step):
@@ -956,7 +976,8 @@ class GoesOnTest(MergeTest):
                 self.assertEqual(self.deeds(), [])
 
     def test_stop_that_could_not_be_written_stops_other_windows_too(self):
-        for name in ("state.json", "state.json.lock"):  # another program reads the file, or another window writes it
+        # Another program reads the file, which only stops Windows, or another window writes it.
+        for name in ("state.json", "state.json.lock") if os.name == "nt" else ("state.json.lock",):
             with self.subTest(name):
                 self.one(checks="PENDING")
                 remove(self.store / "sessions")
@@ -967,9 +988,10 @@ class GoesOnTest(MergeTest):
 
                 def hold(name=name):
                     try:
-                        return (self.store / "pulls" / name).open("ab")
+                        file = (self.store / "pulls" / name).open("ab")
                     except PermissionError:
                         return None
+                    return file if is_ours(file) else file.close()
 
                 with wait_until(hold, 10, "the file was never free"):
                     editor.command(id="side.files")

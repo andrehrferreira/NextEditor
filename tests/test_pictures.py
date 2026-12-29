@@ -235,6 +235,9 @@ NEXT, BEFORE, PAUSE, PLAY, COPY = (f'click "{name}"' for name in ("Next picture"
 class FolderOrderTest(PictureTest):
     """The arrows, from one picture of a folder to the next."""
 
+    # Linux does not draw an .svg yet, so nothing there counts as shown.
+    fourth, fourth_tab = ("art/d.svg", "preview:art/d.svg") if os.name == "nt" else ("art/d.bmp", "art/d.bmp")
+
     def walk(self, *steps, first="art/b.png"):
         """The names in the tab at the start and after each step."""
         turned = [each for i, step in enumerate(steps) for each in (step, f'until "versions":{i + 2}', "state")]
@@ -246,18 +249,18 @@ class FolderOrderTest(PictureTest):
         """In the order of the explorer: b, C, d and e. The others are no pictures, or in another folder."""
         for name in ("art/C.png", "art/e.png", "art/b.png", "art/a.txt", "art/deep/bb.png"):
             self.put(name, png(30, 20) if name.endswith("png") else "a")
-        self.put("art/d.svg", SVG)
+        self.put(self.fourth, SVG if os.name == "nt" else png(30, 20))
         (self.folder / "art/cc.png").mkdir()
 
     def test_keys_go_on_and_back_and_round_the_end(self):
         self.put_folder()
-        self.assertEqual(self.walk(*["key rightarrow"] * 4), ["art/b.png", "art/C.png", "preview:art/d.svg", "art/e.png", "art/b.png"])
-        self.assertEqual(self.walk(*["key leftarrow"] * 2, "key rightarrow"), ["art/b.png", "art/e.png", "preview:art/d.svg", "art/e.png"])
+        self.assertEqual(self.walk(*["key rightarrow"] * 4), ["art/b.png", "art/C.png", self.fourth_tab, "art/e.png", "art/b.png"])
+        self.assertEqual(self.walk(*["key leftarrow"] * 2, "key rightarrow"), ["art/b.png", "art/e.png", self.fourth_tab, "art/e.png"])
 
     def test_buttons_do_the_same_while_the_mouse_is_there(self):
         self.put_folder()
         states = self.play("open art/b.png", READY, 'move "Picture"', "wait 5", NEXT, 'until "versions":2', "state", NEXT, 'until "versions":3', "state", BEFORE, 'until "versions":4', "state", "key rightarrow", 'until "versions":5', "state")
-        self.assertEqual([state["document"] for state in states], ["art/C.png", "preview:art/d.svg", "art/C.png", "preview:art/d.svg"])
+        self.assertEqual([state["document"] for state in states], ["art/C.png", self.fourth_tab, "art/C.png", self.fourth_tab])
         self.assertTrue(all(state["fits"] for state in states))  # a press on a button is none on the picture
         over, beside = self.play("open art/b.png", READY, 'move "Picture"', "wait 5", "names", "move 100 990", "wait 5", "names")
         self.assertEqual([[name[1] for name in state["names"] if name[1] == "Next picture"] for state in (over, beside)], [["Next picture"], []])
@@ -286,6 +289,13 @@ class FolderOrderTest(PictureTest):
         self.addCleanup(gone.join)
         state = self.play("open a.png", READY, 'until "pictureProblem":"This file is not there', "key leftarrow", 'until "versions":2', "state")[0]
         self.assertEqual(state["document"], "c.png")
+
+    def test_a_drawing_is_never_the_end(self):
+        self.put("a.png", png(30, 20))
+        self.put("b.svg", SVG)
+        self.put("c.png", png(40, 20))
+        drawing, after = self.play("open a.png", READY, "key rightarrow", 'until "document":"preview:b.svg"', "wait 20", "state", "key rightarrow", 'until "pictureSize":[40,20]', "state")
+        self.assertEqual((drawing["document"], after["document"]), ("preview:b.svg", "c.png"))
 
     def test_the_only_one_stays(self):
         self.put("a.png", png(30, 20))

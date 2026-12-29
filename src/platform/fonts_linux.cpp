@@ -102,10 +102,10 @@ FontFile FindFont(Face face) {
 
 std::vector<fs::path> FindSignFonts(Signs signs) {
     // The fonts of ImGui have no colors, so the one with the pictures of Ubuntu is of no use here.
-    static constexpr const char* kUsual[] = {"DejaVuSans.ttf", "NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf", "FreeSans.ttf", "FreeSerif.ttf"};
+    static constexpr const char* kUsual[] = {"DejaVuSans.ttf", "NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf", "FreeSans.ttf", "FreeSerif.ttf", "Symbola.ttf", "unifont_upper.otf"};
     static constexpr const char* kAsia[] = {"NotoSansCJK-Regular.ttc", "NotoSansCJKjp-Regular.otf", "wqy-microhei.ttc", "wqy-zenhei.ttc", "DroidSansFallbackFull.ttf"};
     std::vector<fs::path> files;
-    for (const char* name : signs == Signs::Usual ? kUsual : kAsia)
+    for (const char* name : signs == Signs::Usual ? std::span<const char* const>(kUsual) : std::span<const char* const>(kAsia))
         if (const fs::path path = PathOf(name); !path.empty()) files.push_back(path);
     return files;
 }

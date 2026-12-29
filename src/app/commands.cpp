@@ -1,4 +1,5 @@
 #include "app/commands.h"
+#include "agent/model_service.h"
 #include "app/app.h"
 #include "app/panels.h"
 #include "browser/browser.h"
@@ -183,7 +184,12 @@ std::vector<Command> BuildCommands() {
 } // namespace
 
 const std::vector<Command>& Commands() {
-    static const std::vector<Command> commands = BuildCommands();
+    static const std::vector<Command> commands = [] {
+        std::vector<Command> all = BuildCommands();
+        // nexthost and the bridge to Chrome are only of Windows for now, so nothing opens what they do.
+        if (!kHasOtherModels) std::erase_if(all, [](const Command& each) { return std::string_view(each.id) == "tools.services" || std::string_view(each.id) == "browser.connect"; });
+        return all;
+    }();
     return commands;
 }
 

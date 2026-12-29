@@ -117,6 +117,8 @@ void PseudoConsole::Resize(int columns, int rows) {
     ioctl(m_state->terminal, TIOCSWINSZ, &size);
 }
 
+bool PseudoConsole::DrawsAgain() { return false; }
+
 bool PseudoConsole::IsRunning() const { return m_state && m_state->IsRunning(); }
 
 unsigned long PseudoConsole::ExitCode() const { return m_state && !m_state->IsRunning() ? m_state->code : 0; }

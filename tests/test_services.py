@@ -36,7 +36,7 @@ class ProbeTest(unittest.TestCase):
         cls.place.mkdir(parents=True)
         cls.probe = cls.place / "probe.exe"
         subprocess.run([zig(), "c++", "-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-Isrc", "-isystem", "thirdparty/nlohmann",
-                        *SOURCES, "-lwinhttp", "-lcrypt32", "-o", cls.probe], cwd=ROOT, check=True)
+                        *SOURCES, "-lwinhttp", "-lcrypt32", "-lbcrypt", "-o", cls.probe], cwd=ROOT, check=True)
 
     @classmethod
     def tearDownClass(cls):

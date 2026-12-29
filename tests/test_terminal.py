@@ -112,11 +112,12 @@ class UseTest(FolderTest):
         self.write("two.txt", "echo first\necho second\n")
         place = self.first_row()
         x, y = (int(each) for each in place.split())
-        copy = "type cls& type two.txt", "key enter", 'until "shell":"echo first', "wait 5", f"drag {x - 30} {y} {x + 300} {y + 34}", "wait 5", "key ctrl+c", "wait 5", "key ctrl+v", "wait 10", "state"
-        asked, cancelled, pasted = self.shell(*copy, "key escape", "wait 10", "state", "key ctrl+v", "wait 10", "key enter", r"until \nsecond", "state")
+        show, first, second = ("type", "\nfirst", r"\nsecond") if os.name == "nt" else ("cat", ">first", "> second")  # sh writes behind its prompt
+        copy = f"type {CLEAR}{JOIN} {show} two.txt", "key enter", 'until "shell":"echo first', "wait 5", f"drag {x - 30} {y} {x + 300} {y + 34}", "wait 5", "key ctrl+c", "wait 5", "key ctrl+v", "wait 10", "state"
+        asked, cancelled, pasted = self.shell(*copy, "key escape", "wait 10", "state", "key ctrl+v", "wait 10", "key enter", f"until {second}", "state")
         for state in (asked, cancelled):
-            self.assertNotIn("\nfirst", state["shell"])
-        self.assertIn("\nfirst", pasted["shell"])
+            self.assertNotIn(first, state["shell"])
+        self.assertIn(first, pasted["shell"])
         self.assertTrue(pasted["shellHasKeys"] or cancelled["shellHasKeys"])
 
     def test_lines_of_before_stay_on_the_screen_until_the_person_goes_back(self):
@@ -139,8 +140,10 @@ class UseTest(FolderTest):
 
 
 # The edge of the side bar is what makes the panel narrow and wide again.
-NARROW = 'drag 332 300 1300 300', "wait 5", "later 1", 'until "shellColumns":31', "wait 20"
-WIDE = 'drag 1300 300 332 300', "wait 5", "later 1", 'until "shellColumns":158', "wait 20"
+# How many columns that gives depends on the font, which is not the same on every Linux: 3 is of 31, and 1 is of 156.
+COLUMNS_NARROW, COLUMNS_WIDE, WIDTHS = ("31", "158", "[45,93]") if os.name == "nt" else ("3", "1", "[4")
+NARROW = 'drag 332 300 1300 300', "wait 5", "later 1", f'until "shellColumns":{COLUMNS_NARROW}', "wait 20"
+WIDE = 'drag 1300 300 332 300', "wait 5", "later 1", f'until "shellColumns":{COLUMNS_WIDE}', "wait 20"
 LONG = "".join(f"{i:03}-" for i in range(1, 27))
 
 
@@ -164,9 +167,10 @@ class WidthTest(FolderTest):
         # A line of which the top of the screen showed only the end is whole again once all of it left the screen.
         self.assertEqual(self.rows(later).count(LONG), 1, later["shell"])
 
-    def test_long_lines_in_command_prompt(self):
-        self.check_width("Command Prompt", ">")
+    def test_long_lines_in_the_plain_shell(self):
+        self.check_width(SHELL, ">")
 
+    @on_windows
     def test_long_lines_in_powershell(self):
         self.check_width("PowerShell", ">")
 
@@ -174,18 +178,23 @@ class WidthTest(FolderTest):
     def test_long_lines_in_git_bash(self):
         self.check_width("Git Bash", "$")
 
+    def count(self, last):
+        """Types a loop that writes this many long lines with their numbers."""
+        line = f"%i-{'a' * 60}-{'b' * 60}"
+        return f"type for /L %i in (1,1,{last}) do @echo ^<{line}^>" if os.name == "nt" else f'type for i in $(seq {last}); do echo "<{line.replace("%", "$")}>"; done', "key enter"
+
     def numbers(self, *steps):
         """The numbers of the lines that are there after the steps, each line whole."""
-        text = self.play("run terminal.new", "until >", *steps, "state", extra=(*CMD, "--set", "terminal.kept-lines=100000"))[0]["shell"].replace("\n", "")
+        text = self.play("run terminal.new", "until >", *steps, "state", extra=(*PLAIN, "--set", "terminal.kept-lines=100000"))[0]["shell"].replace("\n", "")
         return [int(number) for number in re.findall(r"<(\d+)-a{60}-b{60}>", text)]
 
     def test_lines_that_left_the_screen_are_wrapped_too(self):
-        lines = f"type for /L %i in (1,1,200) do @echo ^<%i-{'a' * 60}-{'b' * 60}^>", "key enter", f"until <200-{'a' * 60}", "wait 5"
+        lines = *self.count(200), f"until <200-{'a' * 60}", "wait 5"
         self.assertEqual(self.numbers(*lines, *NARROW), [*range(1, 201)])
         self.assertEqual(self.numbers(*lines, *NARROW, *WIDE), [*range(1, 201)])
 
     def test_nothing_is_lost_or_twice_when_the_width_changes_while_text_comes(self):
-        lines = f"type for /L %i in (1,1,3000) do @echo ^<%i-{'a' * 60}-{'b' * 60}^>", "key enter", "until <100-"
+        lines = *self.count(3000), "until <100-"
         self.assertEqual(self.numbers(*lines, *(*NARROW, *WIDE) * 3, "until <3000-", "wait 5"), [*range(1, 3001)])
 
     def test_text_that_comes_with_the_new_width_moves_the_lines_before_it(self):
@@ -195,16 +204,17 @@ class WidthTest(FolderTest):
         self.assertEqual(self.numbers(*run, *(*NARROW, *WIDE) * 3, "until <3000-", "wait 5"), [*range(1, 3001)])
 
     def test_selection_and_search_stay_at_their_text(self):
-        states = self.play("run terminal.new", "until >", f"type echo {LONG}", "key enter", f"until \\n{LONG}", "wait 5", "key ctrl+f", "wait 5", "type 023-024", "wait 5", "state", *NARROW, "state", *WIDE, "state", extra=CMD)
+        states = self.play("run terminal.new", "until >", f"type echo {LONG}", "key enter", f"until \\n{LONG}", "wait 5", "key ctrl+f", "wait 5", "type 023-024", "wait 5", "state", *NARROW, "state", *WIDE, "state", extra=PLAIN)
         self.assertEqual([state["shellSelected"] for state in states], ["023-024"] * 3)
         self.assertEqual([state["shellFound"] for state in states], [[2, 2]] * 3)
 
     def test_a_line_comes_back_whole_after_a_restart(self):
-        self.play_remembering(NARROW[0], "run terminal.new", "until >", "wait 20", f"type echo {LONG}", "key enter", r"until \n001-002", "wait 20", WIDE[0], "wait 5", extra=CMD)
-        again = self.play_remembering("wait 20", "later 1", "wait 20", "state", extra=CMD)[0]
+        self.play_remembering(NARROW[0], "run terminal.new", "until >", "wait 20", f"type echo {LONG}", "key enter", r"until \n001-002", "wait 20", WIDE[0], "wait 5", extra=PLAIN)
+        again = self.play_remembering("wait 20", "later 1", "wait 20", "state", extra=PLAIN)[0]
         self.assertIn(LONG, self.rows(again))
 
 
+@on_windows
 class StreamTest(unittest.TestCase):
     """What the terminal of Windows sends around a new size, byte for byte, as it was recorded. No program and no clock are part of
     it, so a line that gets lost here gets lost each time. It builds only the screen of the terminal, not the editor."""
@@ -271,15 +281,16 @@ class SignTest(FolderTest):
     """Signs that the font of the terminal does not have."""
 
     def test_signs_of_usual_tools_have_a_font(self):
-        state = self.play("run terminal.new", "until >", "type echo ✓ ✔ ✗ ❯ ➜ ⠋ ✅ ⚡ ✨ 🚀 ⚠️", "until 🚀 ⚠", "wait 30", "state", extra=CMD)[0]
+        state = self.play("run terminal.new", "until >", "type echo ✓ ✔ ✗ ❯ ➜ ⠋ ✅ ⚡ ✨ 🚀 ⚠️", "until 🚀 ⚠", "wait 30", "state", extra=PLAIN)[0]
         self.assertIn("✓ ✔ ✗ ❯ ➜ ⠋ ✅ ⚡ ✨ 🚀", state["shell"])
-        self.assertEqual(state["shellMissingSigns"], 0)
+        self.assertLessEqual(state["shellMissingSigns"], 0 if os.name == "nt" else 1)  # Ubuntu has the rocket only in colors, which the editor cannot draw
 
+    @on_windows
     def test_the_cursor_goes_over_signs_of_two_cells(self):
         """The terminal of Windows says where the cursor goes, so both have to give a sign the same width."""
         for sign in ("日本", "⚡", "✨🚀", "✓"):
             with self.subTest(sign=sign):
-                state = self.play("run terminal.new", "until >", f"type echo {sign}xz", f"until >echo {sign}xz", "wait 5", "key leftarrow", "wait 5", "type y", "until xyz", "wait 5", "state", extra=CMD)[0]
+                state = self.play("run terminal.new", "until >", f"type echo {sign}xz", f"until >echo {sign}xz", "wait 5", "key leftarrow", "wait 5", "type y", "until xyz", "wait 5", "state", extra=PLAIN)[0]
                 self.assertTrue(state["shell"].endswith(f">echo {sign}xyz"), state["shell"])
 
 
@@ -290,8 +301,8 @@ class SplitTest(FolderTest):
         two, left, narrow, one = self.play(
             "run terminal.new", "until >", "type echo left-one", "key enter", r"until \nleft-one", "key ctrl+shift+5", "wait 20", "until >", "wait 5", "later 1", "wait 10", "state",
             "key alt+leftarrow", "wait 10", "type echo again-left", "key enter", r"until \nagain-left", "state",
-            'drag "Edge between terminals" 700 900', "wait 5", "later 1", 'until "shellWidths":[45,93]', "state",
-            "run terminal.kill", "wait 10", "state", extra=CMD)
+            'drag "Edge between terminals" 700 900', "wait 5", "later 1", f'until "shellWidths":{WIDTHS}', "state",
+            "run terminal.kill", "wait 10", "state", extra=PLAIN)
         self.assertEqual((two["shells"], len(two["shellWidths"]), two["shellHasKeys"]), (2, 2, True))
         self.assertNotIn("left-one", two["shell"])
         self.assertLess(abs(two["shellWidths"][0] - two["shellWidths"][1]), 4)
@@ -301,12 +312,12 @@ class SplitTest(FolderTest):
         self.assertNotIn("left-one", one["shell"])
 
     def test_menu_and_button_split_and_a_new_one_is_alone(self):
-        split, more, alone = self.play("run terminal.new", "until >", *MENU, 'click "Split Terminal"', "wait 10", "state", 'click "bottom/Split Terminal"', "wait 10", "state", "run terminal.new", "wait 10", "state", extra=CMD)
+        split, more, alone = self.play("run terminal.new", "until >", *MENU, 'click "Split Terminal"', "wait 10", "state", 'click "bottom/Split Terminal"', "wait 10", "state", "run terminal.new", "wait 10", "state", extra=PLAIN)
         self.assertEqual([len(state["shellWidths"]) for state in (split, more, alone)], [2, 3, 1])
 
     def test_split_comes_back_after_a_restart(self):
-        before = self.play_remembering("run terminal.new", "wait 10", "run terminal.new", "wait 10", "run terminal.split", "wait 20", 'drag "Edge between terminals" 700 900', "wait 5", "later 1", 'until "shellWidths":[45,93]', "state", extra=CMD)[0]
-        after = self.play_remembering("wait 10", "later 1", 'until "shellWidths":[45,93]', "state", extra=CMD)[0]
+        before = self.play_remembering("run terminal.new", "wait 10", "run terminal.new", "wait 10", "run terminal.split", "wait 20", 'drag "Edge between terminals" 700 900', "wait 5", "later 1", f'until "shellWidths":{WIDTHS}', "state", extra=PLAIN)[0]
+        after = self.play_remembering("wait 10", "later 1", f'until "shellWidths":{WIDTHS}', "state", extra=PLAIN)[0]
         self.assertEqual((after["shells"], after["shellWidths"]), (3, before["shellWidths"]))
 
 
@@ -318,6 +329,10 @@ class PlaceTest(FolderTest):
         where = f'until "shellFolder":{json.dumps(self.place_of(folder), ensure_ascii=False)}'
         self.play_remembering("run terminal.new", *steps, f'type cd "{folder}"', "key enter", where, "wait 5", extra=("--set", f"terminal.shell={shell}"))
         return self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", extra=("--set", f"terminal.shell={shell}"))[0]
+
+    def there(self, folder):
+        """The shell is in this folder. The prompt of cmd says so, and that of sh does not."""
+        return f"until {folder}>" if os.name == "nt" else f'until "shellFolder":{json.dumps(self.place_of(folder), ensure_ascii=False)}'
 
     def place_of(self, folder):
         return str(self.folder / folder).replace("\\", "/")
@@ -332,11 +347,17 @@ class PlaceTest(FolderTest):
         ready = self.play_remembering("run panel.output", "run panel.terminal", "run terminal.clear", "wait 20", f"until {end}", "state", extra=("--set", f"terminal.shell={shell}"))[0]
         self.assertIn(end.replace(r"\n", "\n"), ready["shell"])
 
+    @on_windows
     def test_command_prompt(self):
         self.check("Command Prompt", ">", "secret ação 日本>")
 
+    @on_windows
     def test_powershell(self):
         self.check("PowerShell", ">", "secret ação 日本>")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no sh")
+    def test_sh(self):
+        self.check("sh", ">", ">")
 
     @unittest.skipUnless(shutil.which("bash", path="C:/Program Files/Git/bin"), "There is no Git Bash")
     def test_git_bash(self):
@@ -345,27 +366,28 @@ class PlaceTest(FolderTest):
     def test_each_one_side_by_side_has_its_own(self):
         for name in ("left", "right"):
             (self.folder / name).mkdir()
-        self.play_remembering("run terminal.new", "until >", "type cd left", "key enter", "until left>", "run terminal.split", "wait 20", "until >", "type cd right", "key enter", "until right>", "wait 5", extra=CMD)
-        right, left = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "key alt+leftarrow", "wait 5", "state", extra=CMD)
+        self.play_remembering("run terminal.new", "until >", "type cd left", "key enter", self.there("left"), "run terminal.split", "wait 20", "until >", "type cd right", "key enter", self.there("right"), "wait 5", extra=PLAIN)
+        right, left = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "key alt+leftarrow", "wait 5", "state", extra=PLAIN)
         self.assertEqual([right["shellFolder"], left["shellFolder"]], [self.place_of("right"), self.place_of("left")])
 
     def test_a_folder_that_is_gone_says_so_until_the_person_types(self):
         (self.folder / "gone").mkdir()
-        self.play_remembering("run terminal.new", "until >", "type cd gone", "key enter", "until gone>", "wait 5", extra=CMD)
+        self.play_remembering("run terminal.new", "until >", "type cd gone", "key enter", self.there("gone"), "wait 5", extra=PLAIN)
         remove(self.folder / "gone")
-        said, typed = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "type x", "wait 5", "state", extra=CMD)
+        said, typed = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "type x", "wait 5", "state", extra=PLAIN)
         self.assertEqual((said["shellFolder"], said["shellProblem"]), (str(self.folder).replace("\\", "/"), ""))
         self.assertIn("gone is gone, so this terminal opened in", said["shellNotice"])
         self.assertEqual(typed["shellNotice"], "")
 
+    @on_windows
     def test_a_drive_of_the_network_that_does_not_answer_does_not_hold_the_window(self):
-        self.play_remembering("run terminal.new", "until >", "wait 5", extra=CMD)
+        self.play_remembering("run terminal.new", "until >", "wait 5", extra=PLAIN)
         away = "//192.0.2.1/share/folder"  # an address that is only for documents, so nobody is there
         kept = next(file for file in self.store.rglob("*.json") if '"terminals"' in file.read_text(encoding="utf-8"))
         session = json.loads(kept.read_text(encoding="utf-8"))
         session["terminals"]["list"][0]["folder"] = away
         kept.write_text(json.dumps(session), encoding="utf-8")
-        opened, said = self.play_remembering("state", f'until "shellNotice":"{away}', "until >", "state", extra=CMD)
+        opened, said = self.play_remembering("state", f'until "shellNotice":"{away}', "until >", "state", extra=PLAIN)
         self.assertEqual((opened["shells"], opened["shellFolder"], opened["shellNotice"]), (1, away, ""))
         self.assertEqual((said["shellFolder"], said["shellProblem"]), (str(self.folder).replace("\\", "/"), ""))
 

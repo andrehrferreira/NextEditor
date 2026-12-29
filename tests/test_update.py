@@ -16,7 +16,16 @@ import threading
 import time
 import unittest
 
-from editor import HIDDEN, PROGRAM, FolderTest, connect, nexteditor, on_windows, remove, wait_until
+from editor import (
+    HIDDEN,
+    PROGRAM,
+    FolderTest,
+    connect,
+    nexteditor,
+    on_windows,
+    remove,
+    wait_until,
+)
 from fake_claude import GO_ON
 from test_agent import SEND, AgentTest, agent
 

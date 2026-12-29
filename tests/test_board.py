@@ -6,7 +6,7 @@ import json
 import subprocess
 import unittest
 
-from editor import PROGRAM, nexteditor, wait_until
+from editor import PROGRAM, nexteditor, on_windows, wait_until
 from test_agent import CLAUDE, ENDS, SPIN, AgentTest, own, say
 
 COLOUR = {"id": "colour", "text": "Which colour for the boat?", "detail": "Both are ready.", "options": ["Red", "Blue"]}
@@ -120,6 +120,7 @@ class BoardTest(BoardBase):
         again = self.play(*OPEN_CHAT, *say("do more"), 'until "agentLast":"more"', "run tools.learning", "wait 5", *AWAY, "state", extra=self.options())[-1]
         self.assertEqual(again["document"], "Learning")
 
+    @on_windows
     def test_button_of_a_mod(self):
         self.mod("import editor\neditor.command('boat.open', 'Open the boat', lambda: editor.log('the boat is open'), board=True)\neditor.command('boat.hide', 'Hide the boat', print)\n")
         names, done = self.board("names", 'click "Open the boat"', "wait 5", waiting=[COLOUR])
@@ -164,6 +165,7 @@ class OnlyThePersonTest(BoardBase):
         self.assertIn(REFUSED, str([part for file in self.transcripts() for part in self.parts(file.stem) if part["type"] == "tool_result"]))
         self.assertEqual(self.answers(), [""])
 
+    @on_windows
     def test_a_mod_presses_nothing_there(self):
         (self.store / "mods").mkdir(parents=True)
         (self.store / "mods" / "presser.py").write_text("import editor\neditor.command('press', 'Press', lambda: editor.call('window_input', steps=['click \"Red\"']))\n", encoding="utf-8")

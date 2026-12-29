@@ -31,7 +31,6 @@
 #include <utility>
 #include <windows.h>
 
-#include <bcrypt.h>
 #include <imgui_internal.h>
 #include <sddl.h>
 #include <shlobj.h>
@@ -96,14 +95,6 @@ struct Asked {
     bool isRetry = false;
     std::string key;
 };
-
-std::string RandomHex(size_t bytes) {
-    std::vector<unsigned char> random(bytes);
-    BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    std::string text;
-    for (const unsigned char each : random) text += std::format("{:02x}", each);
-    return text;
-}
 
 /// The next line of a text, which goes on after it.
 std::string_view TakeLine(std::string_view& text) {
@@ -675,6 +666,7 @@ void SshVault::Open(App& app) {
     shared.keygen = KeygenOf(shared.sshPrograms);
     shared.sid = UserSid();
     shared.token = RandomHex(32);
+    if (shared.token.empty()) return fail("Windows gives no random numbers");
     shared.pipe = std::format(L"\\\\.\\pipe\\nexteditor-ssh-{}-{}", OwnId(), Wide(RandomHex(8)));
     const HANDLE first = NewInstance(shared.pipe, shared.sid, true);
     if (first == INVALID_HANDLE_VALUE) {
@@ -851,6 +843,7 @@ bool SshVault::Send() {
     if (!question.isPassphrase || m_shared->keygen.empty() || !file.is_absolute() || !fs::is_regular_file(file, problem)) return Answer(true), true;
     // ssh-keygen opens the key with it, through nextaskpass and a secret of its own, before it is kept.
     const std::string token = RandomHex(32);
+    if (token.empty()) return m_problem = "Windows gives no random numbers", false;
     {
         const std::scoped_lock lock(m_shared->mutex);
         m_shared->checkToken = token;

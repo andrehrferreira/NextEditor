@@ -1057,6 +1057,7 @@ class EndTest(BrowserTest):
         self.refuses("Chrome is not connected", self.use, "browser_tabs")
 
 
+@on_windows
 class BridgeTest(unittest.TestCase):
     def test_only_for_its_own_extension(self):
         done = subprocess.run([str(PROGRAM.parent / "nextbrowser.exe"), "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"], timeout=20, check=False)

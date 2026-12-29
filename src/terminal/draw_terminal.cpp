@@ -225,7 +225,7 @@ void Take(Shell& shell, std::string_view text) {
     const size_t before = shell.top - std::min(shell.top, screen.Forgotten());
     screen.marks = {{shell.top, 0}, shell.from.value_or(Place{}), shell.to};
     screen.Write(text);
-    if (screen.IsResizing() && ImGui::GetTime() - shell.sizeAsked > kLongestRedraw) screen.FinishResize();
+    if (screen.IsResizing() && (!PseudoConsole::DrawsAgain() || ImGui::GetTime() - shell.sizeAsked > kLongestRedraw)) screen.FinishResize();
     shell.top = std::max(screen.marks[0].row, screen.Forgotten());
     if (shell.from) shell.from = screen.marks[1], shell.to = screen.marks[2];
     if (shell.from && std::min(*shell.from, shell.to).row < screen.Forgotten()) shell.from.reset();
@@ -613,6 +613,7 @@ void FollowSize(Shell& shell, int columns, int rows) {
     shell.columns = columns, shell.rows = rows, shell.sizeAsked = now;
     shell.screen.ResizeAtRedraw(columns, rows);
     if (!std::exchange(shell.isFitted, true) || !shell.problem.empty()) Take(shell, ""), shell.screen.FinishResize(); // there is nothing to draw again
+    else if (!PseudoConsole::DrawsAgain()) Take(shell, "");
     shell.console.Resize(columns, rows);
 }
 

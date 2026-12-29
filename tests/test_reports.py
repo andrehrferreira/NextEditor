@@ -11,7 +11,16 @@ import subprocess
 import sys
 import time
 
-from editor import PROGRAM, FolderTest, command, connect, nexteditor, on_windows, play, wait_until
+from editor import (
+    PROGRAM,
+    FolderTest,
+    command,
+    connect,
+    nexteditor,
+    on_windows,
+    play,
+    wait_until,
+)
 from test_agent import AgentTest, say
 
 SIZE = 2 << 20
@@ -238,7 +247,7 @@ class SecretTest(ReportTest):
 
     def assert_hidden(self):
         files = [file for file in self.reports.rglob("*") if file.is_file()]
-        self.assertTrue({"crash.txt", "crash.dmp", "editor.log"} <= {file.name for file in files})
+        self.assertTrue({"crash.txt", "editor.log", *(["crash.dmp"] if os.name == "nt" else [])} <= {file.name for file in files})
         for file in files:
             data = file.read_bytes()
             for name, (_, secret) in SECRETS.items():
@@ -259,6 +268,7 @@ class SecretTest(ReportTest):
         self.assertEqual(log.count("was not understood"), len(SECRETS))
         self.assertGreaterEqual(log.count("***"), len(SECRETS))
 
+    @on_windows  # nothing looks after the window on Linux yet
     def test_a_window_that_hangs(self):
         self.hang([*self.give(), *(part for step in self.HANGS for part in ("--step", step))])
         self.assert_hidden()

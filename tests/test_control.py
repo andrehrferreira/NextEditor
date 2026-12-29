@@ -13,7 +13,15 @@ import subprocess
 import sys
 import unittest
 
-from editor import HIDDEN, PROGRAM, FolderTest, nexteditor, on_windows, remove, wait_until
+from editor import (
+    HIDDEN,
+    PROGRAM,
+    FolderTest,
+    nexteditor,
+    on_windows,
+    remove,
+    wait_until,
+)
 
 SCRIPT = "import nexteditor\ned = nexteditor.connect()\n"
 
@@ -514,7 +522,7 @@ class McpTest(ControlTest):
 
     def test_server_says_what_the_report_of_the_editor_says(self):
         process = self.open_hidden()["process"]
-        subprocess.run(["taskkill", "/f", "/pid", str(process)], capture_output=True, check=True)
+        os.kill(process, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)  # both end it at once
         own = PROGRAM.parent / f"reports-of-checks/crashes/2026-01-01_00-00-00_{process}"
         own.mkdir(parents=True)
         self.addCleanup(remove, own)
