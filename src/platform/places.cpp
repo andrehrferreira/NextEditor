@@ -1,8 +1,8 @@
 #include "platform/places.h"
 #include "platform/files.h"
+#include "platform/process.h"
 #include "platform/programs.h"
 #include <cwchar>
-#include <ranges>
 #include <windows.h>
 
 namespace next {
@@ -38,15 +38,7 @@ bool IsPlain(const std::filesystem::path& path, bool isFolder) {
 
 bool IsSameName(const std::filesystem::path& one, const std::filesystem::path& other) { return _wcsicmp(one.c_str(), other.c_str()) == 0; }
 
-std::filesystem::path FindInPath(const std::string& name) {
-    // Windows also takes an empty folder in PATH, or one without a drive, for a place in the current folder.
-    const std::wstring folders = PathFrom(Variable("PATH")).wstring();
-    std::wstring whole;
-    for (const auto each : std::views::split(folders, L';'))
-        if (const std::filesystem::path folder(std::wstring(each.begin(), each.end())); folder.is_absolute()) whole += folder.wstring() + L";";
-    wchar_t found[MAX_PATH] = {};
-    const DWORD size = whole.empty() ? 0 : SearchPathW(whole.c_str(), PathFrom(name + kProgramEnding).c_str(), nullptr, MAX_PATH, found, nullptr);
-    return size && size < MAX_PATH ? std::filesystem::path(found) : std::filesystem::path();
-}
+std::filesystem::path FindFileInPath(const std::string& name) { return FindProgram(PathFrom(name).c_str()); }
+std::filesystem::path FindInPath(const std::string& name) { return FindFileInPath(name + kProgramEnding); }
 
 } // namespace next

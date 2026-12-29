@@ -45,6 +45,11 @@ std::string FileIn(const std::string& answer, const std::string& task) {
     return to == std::string::npos || answer.substr(from, to - from).contains('\n') ? "" : answer.substr(from, to - from) + end;
 }
 
+/// "ambient" is for one that only watches, and nobody waits for it.
+void TakeOwner(BackgroundTask& task, const Json& told) {
+    if (const std::string owner = TextOf(told, "parent_task_id"); !owner.empty() && !FlagOf(told, "ambient")) task.owner = owner;
+}
+
 } // namespace
 
 const BackgroundTask* BackgroundTasks::Find(const std::string& id) const {
@@ -91,6 +96,7 @@ void BackgroundTasks::Take(const Json& message, const FindTool& find, int64_t no
             BackgroundTask& task = Get(id, now);
             task.isBackground = true;
             if (task.about.empty()) task.about = TextOf(each, "description");
+            TakeOwner(task, each);
         }
         for (BackgroundTask& task : m_tasks)
             if (task.isBackground && !task.ended && std::ranges::none_of(tasks, [&](const Json& each) { return TextOf(each, "task_id") == task.id; })) End(task, "", now);
@@ -109,6 +115,7 @@ void BackgroundTasks::Take(const Json& message, const FindTool& find, int64_t no
         task.tool = caller;
         const std::string about = tool ? TextOf(tool->input, "description") : "";
         task.about = about.empty() ? TextOf(message, "description") : about;
+        TakeOwner(task, message);
         task.isBackground |= FlagOf(message, "is_backgrounded") || (tool && FlagOf(tool->input, "run_in_background"));
     }
     if (!Find(id)) return; // an agent
@@ -153,6 +160,11 @@ std::vector<const BackgroundTask*> BackgroundTasks::Shown() const {
 
 size_t BackgroundTasks::Working() const {
     return static_cast<size_t>(std::ranges::count_if(m_tasks, [](const BackgroundTask& task) { return task.isBackground && !task.ended; }));
+}
+
+const BackgroundTask* BackgroundTasks::WorkOf(const std::string& agent) const {
+    const auto found = std::ranges::find_if(m_tasks, [&](const BackgroundTask& task) { return task.isBackground && !task.ended && !agent.empty() && task.owner == agent; });
+    return found == m_tasks.end() ? nullptr : &*found;
 }
 
 int64_t TaskClock() { return static_cast<int64_t>(ImGui::GetTime()); }

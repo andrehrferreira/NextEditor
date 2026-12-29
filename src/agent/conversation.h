@@ -1,12 +1,17 @@
 #pragma once
 #include "agent/accounts.h"
+#include "agent/agent_link.h"
+#include "agent/agy_link.h"
 #include "agent/claude_link.h"
 #include "agent/model_service.h"
+#include "agent/provider_accounts.h"
 #include "agent/thrift.h"
 #include "agent/timeline.h"
 #include "agent/transcripts.h"
 #include "platform/later.h"
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,16 +45,68 @@ struct AgentShared {
     ModelService others;
     /// Claude Code, empty on a computer without it.
     std::filesystem::path program;
+    /// Antigravity CLI (agy), empty on a computer without it.
+    std::filesystem::path agyProgram;
+    /// All built-in and custom configured providers (some may have empty `program` if not installed).
+    std::vector<ProviderSpec> providers;
     Accounts accounts;
+    ProviderAccounts providerAccounts;
     /// What the conversations say about the last change of the account.
     std::string accountNews;
     /// What the newest process said that it can do.
     std::vector<SlashCommand> commands;
+    std::vector<SlashCommand> agyCommands;
     std::vector<ModelChoice> models;
+    std::vector<ModelChoice> agyModels;
+    std::vector<AgyModeInfo> agyModes;
+    /// Per-provider caches keyed by ProviderSpec::id for all non-Claude providers.
+    std::map<std::string, std::vector<ModelChoice>, std::less<>> providerModels;
+    std::map<std::string, std::vector<ProviderModeInfo>, std::less<>> providerModes;
+    std::map<std::string, std::vector<SlashCommand>, std::less<>> providerCommands;
+    std::vector<AgyUsageLimit> agyLimits;
+    int64_t agyUsageRead = 0;
     /// The conversations that this editor wrote to. Another program can be in the middle of any of the rest.
     std::set<std::string> written;
     /// Something that the file of the editor keeps has changed.
     bool hasChanged = false;
+    /// Antigravity reported that authentication is required.
+    bool agyNeedsLogin = false;
+    /// If the person trusts a folder. An agent of another maker starts only there: which files make it run programs is not known.
+    std::function<bool(const std::filesystem::path&)> isTrusted;
+
+    /// The modes of an agent of another maker that the person may choose now. One that never asks is there only with its setting.
+    std::vector<ProviderModeInfo> ModesOf(const std::string& providerId) const;
+
+    const ProviderSpec* FindProvider(std::string_view id) const {
+        for (const ProviderSpec& spec : providers)
+            if (spec.id == id) return &spec;
+        return nullptr;
+    }
+    const ProviderSpec* FindProviderByName(std::string_view name) const {
+        for (const ProviderSpec& spec : providers)
+            if (spec.name == name) return &spec;
+        return nullptr;
+    }
+    std::vector<const ProviderSpec*> InstalledProviders() const {
+        std::vector<const ProviderSpec*> out;
+        for (const ProviderSpec& spec : providers)
+            if (!spec.program.empty()) out.push_back(&spec);
+        return out;
+    }
+    const std::vector<ModelChoice>& ModelsOf(std::string_view providerId) const {
+        if (providerId == "claude") return models;
+        if (const auto it = providerModels.find(providerId); it != providerModels.end() && !it->second.empty()) return it->second;
+        if (providerId == "antigravity") return agyModels;
+        static const std::vector<ModelChoice> kEmpty;
+        return kEmpty;
+    }
+    const std::vector<SlashCommand>& CommandsOf(std::string_view providerId) const {
+        if (providerId == "claude") return commands;
+        if (const auto it = providerCommands.find(providerId); it != providerCommands.end() && !it->second.empty()) return it->second;
+        if (providerId == "antigravity") return agyCommands;
+        static const std::vector<SlashCommand> kEmpty;
+        return kEmpty;
+    }
 };
 
 /// A message that is being written, or was not sent yet.
@@ -167,14 +224,21 @@ public:
     void Refuse(size_t index, const std::string& message);
 
     // ─── What can be changed in the middle ───────────────────────────────
+    AgentProvider Provider() const;
+    const std::string& ProviderId() const { return m_providerId; }
+    std::string ProviderName() const;
+    void SetProvider(AgentProvider provider);
+    void SetProvider(const std::string& providerId);
     /// Name of Claude Code, such as "acceptEdits".
     const std::string& Mode() const { return m_mode; }
+    /// The one that it goes to when its answer ends, or else the one of now.
+    const std::string& ModeToCome() const { return m_nextMode.empty() ? m_mode : m_nextMode; }
     void SetMode(const std::string& mode);
     /// Empty is what Claude Code chooses.
     const std::string& Model() const { return m_model; }
     const std::string& ModelInUse() const { return m_modelInUse; }
     /// A model of another company answers it.
-    bool HasOtherModel() const { return !GoesOnWith().service.empty(); }
+    bool HasOtherModel() const { return m_providerId == "claude" && !GoesOnWith().service.empty(); }
     /// Which one, as its service names it.
     std::string ModelOfOthers() const { return m_otherModel.empty() ? GoesOnWith().model : m_otherModel; }
     /// The next answer comes from this one, and the answer of now ends first.
@@ -194,6 +258,8 @@ public:
     Draft RewindTo(size_t index);
     /// Another conversation that has only what came before this message.
     std::unique_ptr<Conversation> ForkAt(size_t index) const;
+    /// Starts a new conversation on `targetProviderId` carrying a structured handoff from this timeline up to `index`.
+    std::unique_ptr<Conversation> HandOffAt(size_t index, const std::string& targetProviderId) const;
 
     // ─── The rest of what Claude Code tells ──────────────────────────────
     Timeline& Lines() { return m_timeline; }
@@ -208,6 +274,12 @@ public:
         std::string from = {};
     };
     const std::vector<Queued>& Queue() const { return m_queue; }
+    /// Removes a queued message from the queue and timeline (cancelling async delivery on Claude when needed).
+    void RemoveQueued(const std::string& id);
+    /// Removes a queued message and restores its draft to the composer for editing.
+    void EditQueued(const std::string& id);
+    /// Moves a queued message to the front, stops the current turn, and sends it next.
+    void SendQueuedNow(App& app, const std::string& id);
     const ContextUse& Context() const { return m_context; }
     const std::string& Suggestion() const { return m_suggestion; }
     /// What it does besides writing, such as "compacting".
@@ -229,6 +301,10 @@ private:
     /// Starts the process if there is none. Returns if there is one.
     bool Start(App& app);
     void AskAbilities();
+    /// Agents of other makers tell the mode that they are truly in, and some change it only with a new process.
+    void SetModeOfOther(std::string mode);
+    /// If an agent of another maker asks nothing in this mode.
+    bool IsFree(const std::string& mode) const;
     void Send(App& app, std::vector<Queued> messages);
     void Take(App& app, const Json& message);
     void TakePast(const ReadConversation& read);
@@ -261,7 +337,8 @@ private:
 
     AgentShared& m_shared;
     std::filesystem::path m_folder;
-    ClaudeLink m_process;
+    std::string m_providerId = "claude";
+    std::unique_ptr<AgentLink> m_link;
     Timeline m_timeline;
     AgentFiles m_agentFiles;
     Later<ReadConversation> m_reading;
@@ -296,6 +373,8 @@ private:
     std::vector<LostAgent> m_lostAgents;
     /// Where the process of now writes, with its agents beside it. Empty for a conversation that began with it.
     std::filesystem::path m_nextFile;
+    /// Compact context from the previous provider to prepend on the next message after switching providers.
+    std::string m_handoff;
     /// The editor ended in the middle of its work, so it goes on when its messages are read.
     bool m_goesOnAfterStart = false;
     bool m_wasCutOff = false;
@@ -315,6 +394,8 @@ private:
     double m_stopBy = 0;
 
     std::string m_mode;
+    /// For an agent of another maker, when its answer ends.
+    std::string m_nextMode;
     std::string m_model;
     std::string m_modelInUse;
     std::string m_otherModel;
@@ -327,6 +408,19 @@ private:
     ContextUse m_context;
     Thrift m_thrift;
     std::vector<ServerState> m_servers;
+    ChildProcess m_agyServers;
+    ChildProcess m_agyServerOp;
+    std::string m_agyServersBuffer;
+    std::string m_agyReconnectAfter;
+    bool m_isAskingAgyServers = false;
+    bool m_isRunningAgyServerOp = false;
+    ChildProcess m_agyAside;
+    std::string m_agyAsideBuffer;
+    bool m_isAskingAgyAside = false;
+    ChildProcess m_agyTitle;
+    std::string m_agyTitleBuffer;
+    bool m_isAskingAgyTitle = false;
+    bool m_needsAgyLoad = false;
 };
 
 /// The way in which the permissions work, for people.

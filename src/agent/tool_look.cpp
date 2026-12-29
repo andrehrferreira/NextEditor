@@ -135,6 +135,7 @@ ToolLook LookOf(const App& app, const ToolUse& tool, const Json& input) {
 
 std::string DoingOf(const App& app, const RunningAgent& agent, const ChatEntry* entry, bool isForPerson) {
     if (agent.isStopping) return "Stopping...";
+    if (agent.isWaiting) return agent.doing;
     if (entry)
         for (const ChatEntry& step : entry->tool.steps | std::views::reverse) {
             if (step.kind != ChatEntry::Kind::Tool) continue;

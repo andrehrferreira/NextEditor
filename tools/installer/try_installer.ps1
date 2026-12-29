@@ -20,16 +20,18 @@ $passed = 'Everything was as it should be'
 if (-not $Report -and $env:GITHUB_ACTIONS -ne 'true') { throw 'Only for the runner of the release: it installs and removes NextEditor on this computer' }
 if ($Report -and [Environment]::UserName -ne $person) { throw "Only for the account $person" }
 
-# A program that starts as another account can have the variables of the first one.
-$local = [Environment]::GetFolderPath('LocalApplicationData')
+# A program that starts as another account can have the variables and the usual folders of the first one: seen on the runner. So from its own profile.
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$profileFolder = [string](Get-ItemProperty "HKLM:\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+$local = "$profileFolder\AppData\Local"
+$env:USERPROFILE = $profileFolder
 $env:LOCALAPPDATA = $local
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+$env:APPDATA = "$profileFolder\AppData\Roaming"
 $env:TEMP = $env:TMP = "$local\Temp"
 $log = "$env:TEMP\msi.log"
 $folder = "$local\Programs\NextEditor"
 $program = "$folder\app\current\nexteditor.exe"
-$menu = [Environment]::GetFolderPath('Programs')
+$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 $store = "$env:APPDATA\NextEditor"
 $work = "$env:TEMP\work"
 $words = 'written and not saved'

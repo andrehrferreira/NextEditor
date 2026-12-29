@@ -21,7 +21,9 @@ What the person writes is the script of the turn, with | between the steps:
                           picture of the file "picture"
     agent <json>          starts an agent behind the answer: {"name": ..., "seconds": 2, "tool": "Read", "input": {}}. It uses the tool for
                           that long, and when it ends Claude goes on by itself with "<name> ended". With "front" the answer waits for it,
-                          and it ends at once. With "fails" it ends without having done its work. "context" is how many tokens it has read
+                          and it ends at once. With "fails" it ends without having done its work. "context" is how many tokens it has read.
+                          With "job", the same as after "background", it starts that command itself and ends its turn, and goes on when the
+                          command ends, or never with "unheard" in the job
     resume <json>         sends a message to an agent that ended, which goes on: {"name": ..., "seconds": 2}. With "own" its steps belong to
                           the message, and not to the use of the tool that began the agent
     background <json>     starts a command that the answer does not wait for: {"description": ..., "seconds": 2, "code": 3}. It writes a line all
@@ -230,10 +232,10 @@ class Agent(threading.Thread):
     def compact(self):
         send({"type": "user", "uuid": str(uuid.uuid4()), "parent_tool_use_id": self.id, "session_id": self.claude.transcript.session, "message": {"role": "user", "content": SUMMARY}, "isSynthetic": True})
 
-    def message(self, kind, content, id=None, **use):
+    def message(self, kind, content, id=None, details=None, **use):
         """With an id and its tokens the stream has the start of the output only, and the file of the agent the whole of it, as with Claude Code."""
         more = {"id": id, "usage": {**use, "output_tokens": 1}} if id else {}
-        send({"type": kind, "uuid": str(uuid.uuid4()), "parent_tool_use_id": self.id, "session_id": self.claude.transcript.session, "message": {"role": kind, "content": content, **more}})
+        send({"type": kind, "uuid": str(uuid.uuid4()), "parent_tool_use_id": self.id, "session_id": self.claude.transcript.session, "message": {"role": kind, "content": content, **more}, **({"tool_use_result": details} if details else {})})
         if id and not self.order.get("unwritten"):
             file = self.claude.transcript.agent(self.task)
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -252,21 +254,53 @@ class Agent(threading.Thread):
         if not is_stopped:
             self.message("user", [{"type": "tool_result", "tool_use_id": inner, "is_error": False, "content": "12 passed"}])
             self.message("assistant", [{"type": "text", "text": "All is well."}], id=f"msg_{self.task}_2", input_tokens=2, cache_creation_input_tokens=1000, cache_read_input_tokens=34954, output_tokens=70)
-        end = "failed" if order.get("fails") else "completed"
-        self.tell("task_updated", patch={"status": "killed" if is_stopped else end})
-        self.tell("task_notification", status="stopped" if is_stopped else end, summary="All is well.")
+        job = self.start_job(order["job"]) if "job" in order and not is_stopped else None
+        self.end("stopped" if is_stopped else "failed" if order.get("fails") else "completed")
+        if not job:
+            return
+        job.join()
+        if job.order.get("unheard"):
+            return
+        time.sleep(0.1)
+        self.claude.agents[self.task] = self
+        self.tell("task_started", description="Checks the " + order["name"], task_type="local_agent", subagent_type="Explore", prompt="The command ended.", is_backgrounded=True)
+        self.tell("task_progress", description="Reading the result", last_tool_name="Read", usage={"total_tokens": 1300, "tool_uses": 2, "duration_ms": 20})
+        is_stopped = self.is_stopped.wait(order.get("seconds", 1))
+        self.message("assistant", [{"type": "text", "text": "The job is done."}])
+        self.end("stopped" if is_stopped else "completed")
+
+    def start_job(self, order):
+        """A command of its own, which goes on after its turn."""
+        job = Command(self.claude, order, self)
+        self.message("assistant", [{"type": "tool_use", "id": job.id, "name": "Bash", "input": job.told}])
+        self.claude.agents[job.task] = job
+        job.tell("task_started", description=order["description"], task_type="local_bash", **job.parent)
+        self.claude.list_tasks()
+        self.message("user", [{"type": "tool_result", "tool_use_id": job.id, "is_error": False, "content": job.begun}], details=job.details)
+        job.start()
+        return job
+
+    def end(self, status):
+        self.tell("task_updated", patch={"status": "killed" if status == "stopped" else status})
+        if "job" in self.order:
+            self.claude.list_tasks(self.task)
+        self.tell("task_notification", status=status, summary="All is well.")
         self.claude.lines.put({"type": "ended", "agent": self})
 
 
 class Command(threading.Thread):
     """A command in the background. It tells its state as Claude Code 2.1.358 does."""
-    def __init__(self, claude, order):
+    def __init__(self, claude, order, owner=None):
         super().__init__(daemon=True)
         self.claude, self.order, self.id, self.task = claude, {"name": order["description"], **order}, f"toolu_{time.time_ns()}", f"b{time.time_ns():x}"
         self.file = CONFIG / "tasks" / f"{self.task}.output"
         self.file.parent.mkdir(exist_ok=True)
         self.file.write_text("", encoding="utf-8")
         self.is_stopped = threading.Event()
+        self.owner, self.parent = owner, {"parent_task_id": owner.task} if owner else {}
+        self.told = {"command": "npm run check", "description": order["description"], "run_in_background": True}
+        self.begun = f"Command running in background with ID: {self.task}. Output is being written to: {self.file}. You will be notified when it completes."
+        self.details = {"stdout": "", "stderr": "", "backgroundTaskId": self.task}
 
     def tell(self, subtype, **more):
         send({"type": "system", "subtype": subtype, "task_id": self.task, "tool_use_id": self.id, **more})
@@ -287,7 +321,10 @@ class Command(threading.Thread):
         self.tell("task_updated", patch={"status": "killed" if status == "stopped" else status})
         self.claude.list_tasks(self.task)
         self.tell("task_notification", status=status, output_file=str(self.file), summary=f'Background command "{self.order["name"]}" {end}')
-        self.claude.lines.put({"type": "ended", "agent": self})
+        if self.owner:  # the conversation hears nothing of it
+            self.claude.agents.pop(self.task)
+        else:
+            self.claude.lines.put({"type": "ended", "agent": self})
 
 
 class Claude:
@@ -525,16 +562,15 @@ class Claude:
 
     def list_tasks(self, *without):
         kinds = {Agent: "local_agent", Command: "local_bash"}
-        send({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": task, "task_type": kinds[type(each)], "description": each.order["name"]} for task, each in list(self.agents.items()) if task not in without]})
+        send({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": task, "task_type": kinds[type(each)], "description": each.order["name"], **getattr(each, "parent", {})} for task, each in list(self.agents.items()) if task not in without]})
 
     def start_command(self, order):
         command = Command(self, order)
-        told = {"command": "npm run check", "description": order["description"], "run_in_background": True}
-        self.answer([{"type": "tool_use", "id": command.id, "name": "Bash", "input": told}])
+        self.answer([{"type": "tool_use", "id": command.id, "name": "Bash", "input": command.told}])
         self.agents[command.task] = command
         command.tell("task_started", description=order["description"], task_type="local_bash")
         self.list_tasks()
-        self.tell_result(command.id, f"Command running in background with ID: {command.task}. Output is being written to: {command.file}. You will be notified when it completes.", {"stdout": "", "stderr": "", "backgroundTaskId": command.task})
+        self.tell_result(command.id, command.begun, command.details)
         command.start()
 
     def tell_result(self, id, text, details):

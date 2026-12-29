@@ -22,6 +22,7 @@ constexpr const char* kUpdater = "nextupdate.exe";
 constexpr const char* kBuildFolder = "zig-out/bin";
 constexpr ULONGLONG kLongestStart = 10000; // milliseconds
 constexpr DWORD kLongestTurn = 5000, kBetweenLooks = 20; // milliseconds
+constexpr ULONGLONG kLongestRead = 2000; // milliseconds that somebody reads an entry, which is short, but not on a full computer
 /// Clocks of Windows for files and for processes can differ by a moment. In its unit, 100 nanoseconds.
 constexpr uint64_t kClocksDiffer = 20'000'000;
 
@@ -66,6 +67,13 @@ std::vector<Entry> EntriesOf(const fs::path& folder) {
     }
     std::ranges::sort(entries, std::greater(), &Entry::written);
     return entries;
+}
+
+/// Windows does not delete a file while somebody reads it, such as another window that opens or an antivirus. An entry that stayed
+/// would open a window again that the person closed.
+void RemoveEntry(const fs::path& file) {
+    std::error_code problem;
+    for (const ULONGLONG giveUp = GetTickCount64() + kLongestRead; fs::remove(file, problem), problem && GetTickCount64() < giveUp;) Sleep(kBetweenLooks);
 }
 
 /// Returns if the window that wrote the entry is still there. Windows gives the number of a process that ended to another program,
@@ -173,8 +181,7 @@ void LeaveCurrentFolder() {
 }
 
 WindowEntry::~WindowEntry() {
-    std::error_code problem;
-    if (!m_file.empty() && !m_isKept) fs::remove(m_file, problem);
+    if (!m_file.empty() && !m_isKept) RemoveEntry(m_file);
 }
 
 bool WindowEntry::Take(fs::path& folder, const Start& start) {
@@ -216,7 +223,7 @@ bool WindowEntry::Take(fs::path& folder, const Start& start) {
                     WriteWhole(file, PathText(entry.folder));
                     open.push_back({file, process, entry.folder, 0});
                 }
-                if (std::ranges::none_of(open, [&](const Entry& other) { return other.file == entry.file; })) fs::remove(entry.file, problem); // Windows may give its number again just now
+                if (std::ranges::none_of(open, [&](const Entry& other) { return other.file == entry.file; })) RemoveEntry(entry.file); // Windows may give its number again just now
             }
         }
         returning.Wait();
@@ -227,8 +234,7 @@ bool WindowEntry::Take(fs::path& folder, const Start& start) {
 }
 
 void ForgetWindow(const fs::path& store, unsigned long process) {
-    std::error_code problem;
-    fs::remove(store / kWindowsFolder / std::to_string(process), problem);
+    RemoveEntry(store / kWindowsFolder / std::to_string(process));
 }
 
 bool ShowOwnWindow() { return BringForward(WindowOf(OwnId())); }

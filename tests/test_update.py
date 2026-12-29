@@ -450,15 +450,29 @@ class ReturnTest(InstalledTest):
             running = set(nexteditor.processes())
             entries = self.entries()
             return set(entries) <= running and sorted(entries.values()) == wanted
-        wait_until(look, 40, "not open as expected")
+        try:
+            wait_until(look, 40)
+        except AssertionError:
+            self.fail(f"not open as expected. {self.seen(wanted)}")
         time.sleep(1)  # one more would come now
-        self.assertTrue(look(), self.entries())
+        self.assertTrue(look(), self.seen(wanted))
         editors = {}
         for process in self.entries():
             editor = connect(process, self)
             editors[editor.status()["folder"] or ""] = editor
         self.assertEqual(sorted(Path(each).resolve().as_posix() if each else "" for each in editors), wanted)
         return {folder: next(editor for name, editor in editors.items() if nexteditor.is_same(name, folder) or (not name and not folder)) for folder in folders}
+
+    def seen(self, wanted):
+        """Which windows there are and which there should be, for the message of a check that failed."""
+        running, entries = set(nexteditor.processes()), self.entries()
+        lines = [f"Wanted: {wanted}"]
+        for process in sorted(set(entries) | {each for each in running if Path(program_of(each)).is_relative_to(self.place)}):
+            says = repr(entries[process]) if process in entries else "no entry"
+            lines.append(f"{process}: {says}, {'answers' if process in running else 'has no pipe'}, {program_of(process) or 'no such process'}")
+        for log in sorted(self.store.glob("reports/**/*.txt")):
+            lines.append(f"{log.relative_to(self.store)}: {log.read_text(encoding='utf-8', errors='replace').strip()[-300:]!r}")
+        return "\n".join(lines)
 
     def is_gone(self, process):
         """Waits for the end of the process itself. Its pipe can be gone before that, and Windows holds its files and its folder until then."""
@@ -625,6 +639,26 @@ class ReturnTest(InstalledTest):
         with held_at_its_end(editor.process, lambda process: threading.Thread(target=send, args=(process, CLOSE), daemon=True).start()):
             self.person(self.folder)
             self.are_open(self.folder)
+
+    def test_entry_that_a_program_reads_goes_away_after_it(self):
+        """Windows does not delete a file that somebody reads, such as another window, a check or an antivirus."""
+        killed = self.window(self.folder)
+        end(killed.process)
+        self.is_gone(killed.process)
+        with (self.store / "windows" / str(killed.process)).open("rb"):
+            self.person(self.folder)
+            wait_until(lambda: len(self.entries()) == 2, 40, "the next window did not open")
+            time.sleep(0.3)
+        self.are_open(self.folder)
+
+    def test_window_that_closes_while_a_program_reads_its_entry_stays_closed(self):
+        closed = self.window(self.folders["closed"])
+        with (self.store / "windows" / str(closed.process)).open("rb"):
+            send(closed.process, CLOSE)
+            time.sleep(1)  # the window is gone at once, and its process waits for the file
+        self.is_gone(closed.process)
+        self.person(self.folder)
+        self.are_open(self.folder)
 
     def test_text_that_was_not_saved_comes_back_after_a_shutdown(self):
         editor = self.window(self.folder)

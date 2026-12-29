@@ -27,7 +27,7 @@ public:
     bool Advance();
     /// The next Advance presses a button here.
     bool WillPress() const { return !m_moves.empty() && m_moves.front().down == 1; }
-    ImVec2 Next() const { return m_moves.empty() ? ImVec2() : ImVec2(m_moves.front().x, m_moves.front().y); }
+    ImVec2 Next() const;
     /// Releases everything that is still down.
     void LetGo();
 
@@ -42,6 +42,8 @@ private:
         int button = 0;
     };
     std::vector<Move> m_moves;
+    /// The item that the mouse goes to, until a button is pressed on it: something else can push it aside meanwhile. Empty for a place in numbers.
+    std::string m_item;
     std::vector<ImGuiKey> m_held;
     int m_button = 0;
     /// The button that is down, -1 for none.

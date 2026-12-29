@@ -6,6 +6,7 @@ import base64
 import ctypes
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -102,6 +103,13 @@ Pages.pages = {
     "/late-frame": """<title>Late frame</title><iframe src="http://inner.example:PORT/late" style="width:400px;height:200px"></iframe>""",
     "/cookies": """<title>Cookies</title><p>News</p><div style="position:fixed;bottom:60px;left:0;background:#fff"><p>We use cookies to improve this site. Read our Cookie policy.</p><button onclick="document.title = 'cookies'">Accept all</button></div>""",
     "/cookies-and-terms": """<title>Both</title><div style="position:fixed;bottom:60px;left:0;background:#fff"><p>The terms of this service. You pay each month.</p><div style="position:sticky;bottom:0">We use cookies. <button onclick="document.title = 'agreed'">Accept all</button></div></div>""",
+    "/listens": """<title>Listens</title><script>downs = [], ups = 0</script><input aria-label="Country" onkeydown="downs.push([event.key, event.keyCode, event.shiftKey].join(' '))" onkeyup="++ups; found.textContent = 'Found ' + value"><p id="found"></p>
+        <textarea aria-label="Words" onkeydown="if (event.key === 'Enter' || event.key === 'Tab') document.title = 'sent'" onkeyup="++ups"></textarea>""",
+    "/jumps": """<title>Jumps</title><input aria-label="One" oninput="if (value.length === 2) secret.focus()"><input id="secret" type="password"><input aria-label="Two" oninput="if (value.length === 2) buy.focus()"><button id="buy" onclick="document.title = 'bought'">Buy now</button>
+        <input aria-label="Area" oninput="if (value.length === 2) rest.focus()"><input id="rest" aria-label="Rest">""",
+    "/later": """<title>Later</title><style>div{position:relative;width:300px;height:60px;background:#ddd}div button{display:none;position:absolute;inset:0;width:300px}</style><script>moves = 0</script>
+        <div role="option" aria-label="A chair" onmousemove="if (++moves > 1) buy.style.display = 'block'"><button id="buy" onclick="document.title = 'bought'">Buy now</button></div><button>Card one</button>
+        <div role="option" aria-label="A shelf" onmousemove="if (event.buttons) bin.style.display = 'block'"><button id="bin" onmouseup="document.title = 'in the bin'">Move to trash</button></div>""",
     "/arrows": """<title>Arrows</title><button class="gallery-next" onclick="document.title = 'next'"><svg class="icon-arrow-right" width="20" height="20"></svg></button>""",
 }
 WRITTEN = dict(Pages.pages)  # with PORT in them, for each class anew
@@ -250,8 +258,51 @@ class UseTest(BrowserTest):
         part = self.use("browser_picture", tab=self.tab, region=region)
         width, height = (int(each) for each in part["text"].split(",")[0].split("x"))
         self.assertGreater(width, 1.5 * (region[2] - region[0]))
-        self.do({"do": "click", "x": width / 2, "y": height / 2})
+        # Points could be of this part or of the page, so they have to say it, and nothing is clicked beside.
+        middle = {"do": "click", "x": width / 2, "y": height / 2}
+        said = self.refuses("Of which picture are these points?", self.do, middle)
+        whole, last = (int(each) for each in re.search(r"picture: (\d+) for points of the whole page", part["text"]).groups() + re.search(r"picture: (\d+) for points of this part", part["text"]).groups())
+        self.assertIn(f"picture: {last} for the part", said)
+        self.assertIn(f"picture: {whole} for the whole page", said)
+        self.assertIn('"Press me"', self.read("controls"))
+        self.do({**middle, "picture": last})
         self.assertIn('"Pressed 1"', self.read("controls"))
+        on_page = {"do": "click", "x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+        self.do({**on_page, "picture": whole})
+        self.assertIn('"Pressed 2"', self.read("controls"))
+        # The same for a part of a part.
+        self.refuses("Of which picture", self.use, "browser_picture", tab=self.tab, region=[0, 0, width / 2, height])
+        self.assertIn(f"picture: {last + 1} for points of this part", self.use("browser_picture", tab=self.tab, region=[0, 0, width / 2, height], picture=last)["text"])
+        self.use("browser_picture", tab=self.tab)  # one of the whole page ends all of them
+        self.refuses("There is no picture", self.do, {**middle, "picture": last})
+        self.do(on_page)
+        self.assertIn('"Pressed 3"', self.read("controls"))
+
+    def test_a_page_hears_the_keys_of_what_is_typed(self):
+        self.go("/listens")
+        page = self.chrome.page("/listens")
+        self.do({"do": "click", "ref": self.ref("Country")}, {"do": "type", "text": "Pé. #1 😀 x"})
+        self.assertIn("Found Pé. #1 😀 x", self.read("text"))
+        self.assertEqual(self.chrome.run(page, "downs"), ["P 80 true", "é 0 false", ". 190 false", "  32 false", "# 51 true", "1 49 false", "  32 false", "  32 false", "x 88 false"])
+        self.do({"do": "fill", "ref": self.ref("Country"), "value": "Peru"})
+        self.assertIn("Found Peru", self.read("text"))
+        # Of a long text only the last letters are keys, and a new line is never the key Enter.
+        self.chrome.run(page, "ups = 0")
+        long = "word " * 60 + "end"
+        self.do({"do": "click", "ref": self.ref("Words")}, {"do": "type", "text": long})
+        self.assertEqual(self.chrome.run(page, "[document.querySelector('textarea').value, ups]"), [long, 20])
+        self.do({"do": "fill", "ref": self.ref("Words"), "value": "one\n\ttwo"})
+        self.assertEqual(self.chrome.run(page, "[document.querySelector('textarea').value, ups, document.title]"), ["one\n\ttwo", 23, "Listens"])
+
+    def test_typing_stops_where_the_page_moves_the_focus_to(self):
+        self.go("/jumps")
+        page = self.chrome.page("/jumps")
+        self.refuses("after 2 of 4 letters. It is a field for a password", self.do, {"do": "click", "ref": self.ref("One")}, {"do": "type", "text": "abcd"})
+        self.assertEqual(self.chrome.run(page, "secret.value"), "")
+        self.refuses("after 2 of 4 letters. No field has the focus", self.do, {"do": "click", "ref": self.ref("Two")}, {"do": "type", "text": "ab d"})
+        self.assertEqual(self.chrome.run(page, "document.title"), "Jumps")
+        self.do({"do": "click", "ref": self.ref("Area")}, {"do": "type", "text": "11987"})
+        self.assertEqual(self.chrome.run(page, "rest.value"), "987")
 
     def test_scrolls_drags_and_sees_through_frames(self):
         self.go("/plain")
@@ -484,6 +535,14 @@ class SafetyTest(BrowserTest):
         """What an expression gives with the functions of guard.js and kinds.js as g."""
         self.chrome.ask_page("state")
         return self.chrome.run(self.chrome.page("settings.html"), f"Promise.all(['guard.js', 'kinds.js'].map(name => import(chrome.runtime.getURL(name)))).then(all => Object.assign({{}}, ...all)).then(g => {code})")
+
+    def test_what_a_page_shows_right_before_the_click(self):
+        self.go("/later")
+        self.refuses("at the last moment", self.do, {"do": "click", "ref": self.ref("A chair")})
+        self.assertEqual(self.title("/later"), "Later")
+        self.asks("“Buy now”", {"do": "click", "ref": self.ref("Buy now")})
+        self.refuses("at the last moment", self.do, {"do": "drag", "ref": self.ref("Card one"), "to": self.ref("A shelf")})
+        self.assertEqual(self.title("/later"), "Later")
 
     def test_a_drag_is_no_way_around_a_question(self):
         self.go("/drag")
@@ -977,6 +1036,62 @@ class RestartTest(BrowserTest):
         self.chrome.load_new_files()
         os.environ["NEXTBROWSER"] = self.chrome.pipe
         self.assertTrue(self.chrome.run(self.chrome.worker, "!!globalThis.isNew"))
+        self.go("/plain")
+        self.assertIn("Press me", self.read())
+
+
+    def test_the_page_for_new_files_opens_by_itself_once(self):
+        def change():
+            file = self.chrome.watched / "guard.js"
+            file.write_text(file.read_text(encoding="utf-8") + "// changed\n", encoding="utf-8")
+
+        def pages():
+            return sum(each["type"] == "page" and each["url"].startswith(chrome.ORIGIN + "popup.html") for each in self.chrome.targets())
+
+        def stays(count):
+            time.sleep(3.5)  # the bridge looks every two seconds
+            self.assertEqual(pages(), count)
+
+        def loader():
+            wait_until(lambda: pages() == 1, 10, "the page did not open")
+            page = self.chrome.page("popup.html")
+            wait_until(lambda: self.chrome.run(page, "document.getElementById('state').textContent === 'Waiting for you.'"), 10, "the page is empty")
+            self.assertIn("Press “Load the new files”", self.chrome.run(page, "document.body.innerText"))
+            return page
+        self.chrome.load_again()  # so that Chrome loads it by itself after its end, as it does for a person
+        os.environ["NEXTBROWSER"] = self.chrome.pipe
+        self.go("/plain")
+        self.assertEqual(pages(), 0)
+        change()
+        page = loader()
+        said = self.chrome.run(page, "document.body.innerText")
+        for other in ("Give this tab", "Stop everything"):  # only what they have to press
+            self.assertNotIn(other, said)
+        self.assertTrue(self.chrome.run(page, "chrome.tabs.getCurrent().then(tab => tab.active)"))
+        said = self.refuses("Load the new files", self.read)
+        self.assertIn("icon of NextEditor", said)
+        self.assertIn(chrome.ORIGIN + "popup.html", said)
+        change()  # an update writes one file after the other
+        stays(1)
+        self.chrome.call("Target.closeTarget", targetId=next(each["targetId"] for each in self.chrome.targets() if "popup.html" in each["url"]))
+        stays(0)
+        self.chrome.restart()  # the person left it, so a new start of Chrome does not open it
+        os.environ["NEXTBROWSER"] = self.chrome.pipe
+        self.tab = None
+        stays(0)
+        self.refuses("Load the new files", self.use, "browser_tabs")
+        self.chrome.ask_page("stop")
+        change()
+        stays(0)
+        self.chrome.ask_page("goOn")
+        loader()
+        self.chrome.load_again()  # which closes the page, and is no yes
+        os.environ["NEXTBROWSER"] = self.chrome.pipe
+        page = loader()
+        self.refuses("Load the new files", self.use, "browser_tabs")
+        self.chrome.load_new_files(page)
+        os.environ["NEXTBROWSER"] = self.chrome.pipe
+        stays(0)
         self.go("/plain")
         self.assertIn("Press me", self.read())
 

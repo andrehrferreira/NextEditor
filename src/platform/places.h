@@ -40,5 +40,7 @@ bool IsSameName(const std::filesystem::path& one, const std::filesystem::path& o
 /// Looks for a program by its name without an ending, in the folders of the variable PATH. Never in the current folder, which can be one
 /// that the person only opened to read. Empty when there is none.
 std::filesystem::path FindInPath(const std::string& name);
+/// The same with the whole name of the file, for a program that is not an .exe on Windows, such as codex.cmd.
+std::filesystem::path FindFileInPath(const std::string& name);
 
 } // namespace next

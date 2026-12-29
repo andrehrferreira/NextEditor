@@ -1,5 +1,6 @@
 #include "terminal/shell_kinds.h"
 #include "platform/files.h"
+#include "platform/process.h"
 #include "settings/settings.h"
 #include <algorithm>
 #include <array>
@@ -20,12 +21,6 @@ namespace fs = std::filesystem;
 /// that is. @ref Microsoft "Tutorial: Open a new tab or pane in the same directory"
 constexpr const char* kSayFolder = "$NextEditorPrompt = $function:prompt; function prompt { $text = & $NextEditorPrompt; "
                                    "try { $Host.UI.Write([char]27 + ']9;9;' + $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath + [char]7) } catch {}; $text }";
-
-/// Looks for a program in the folders that Windows knows.
-fs::path FindProgram(const wchar_t* name) {
-    wchar_t found[MAX_PATH] = {};
-    return SearchPathW(nullptr, name, nullptr, MAX_PATH, found, nullptr) ? found : L"";
-}
 
 /// A text of the registry, empty when it is not there.
 std::wstring RegistryText(HKEY root, const std::wstring& key, const wchar_t* name) {

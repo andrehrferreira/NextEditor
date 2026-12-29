@@ -159,7 +159,7 @@ NextEditor is in **early development**. Formats and settings can change at any t
 | **Text editor** | A basic version works. Monaco-class features are planned |
 | **Terminal** (ConPTY, WSL): several with names, side by side, long lines that wrap at each width, search, links to files, programs with a mouse | Works |
 | **Explorer and search in files** | A basic version works |
-| **Git** | Changes, stage and commit work. Diff view and history are planned |
+| **Git** | Changes, stage, commit, branches, history, marks beside the lines and the diff, side by side or in one column, work |
 | **Pull requests** | The list, the page, the notices, the review by Claude and the draft of its comments work, for GitHub and GitLab. Approval and merge are planned |
 | **Claude, accounts, work of its agents** | Works |
 | **SSH key vault, settings import from VS Code** | Works |
@@ -234,7 +234,8 @@ NextEditor starts the official command-line program of each provider and talks t
 | Provider | Program | Protocol | Status |
 |---|---|---|---|
 | **Claude** | `claude` | stream-json | Works |
-| **Gemini** | `gemini --acp` | [Agent Client Protocol](https://agentclientprotocol.com/) | Planned |
+| **Antigravity** | `agy acp --stdio` | [Agent Client Protocol](https://agentclientprotocol.com/) | In the code, switched off until its permissions are checked |
+| **Gemini** | `gemini --acp` | Agent Client Protocol | Planned |
 | **OpenAI Codex** | `codex app-server` | JSON-RPC | Planned |
 | **Kimi** | `kimi acp` | Agent Client Protocol | Planned |
 | **opencode** | `opencode acp` | Agent Client Protocol | Planned |
@@ -244,7 +245,7 @@ Any other agent that speaks the Agent Client Protocol will be added with a few l
 - **Accounts.** Each account has its own folder, so logins never mix.
 - **One account for each project.** The account chosen in a window belongs to the folder of that window. It comes back with it, and no other window changes. A folder without a choice starts with the last account that was chosen.
 - **Changing account.** The same conversation goes on under the other account of that provider.
-- **Changing provider** (planned). The editor keeps the conversation in a neutral form and hands it to the next AI, with the files that were touched and the open task.
+- **Changing provider** (switched off for now, with the other agents). The editor keeps the conversation in a neutral form and hands it to the next AI (e.g. Claude Code ↔ Antigravity), with the files that were touched and the open task.
 
 </details>
 

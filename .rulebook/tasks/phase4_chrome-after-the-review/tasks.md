@@ -7,15 +7,15 @@
 - [x] 1.6 Point 9: watch() does not look at isStopped, so a tab that opened just before Stop gets the debugger after it. A test of f3098ce looks at a part of it (test_stop_while_the_debugger_is_on_its_way), so look first at what is left — test_a_tab_that_opened_before_stop_gets_no_debugger_after_it, passed 2026-12-28
 - [x] 1.7 A tab that goes to a closed site between check() and the debugger in Page.open() gets the debugger for one step. Look first at what f3098ce did about it — test_a_tab_that_goes_to_a_bank_while_the_debugger_is_on_its_way, passed 2026-12-28
 - [x] 1.8 Fewer questions without need: "Clear filters", notices about cookies, short links with post, book or call, and arrows without a name — tests/names_that_ask.js, 239 names, passed 2026-12-28
-- [ ] 1.9 What a page shows only more than 150 ms after the mouse came is not judged (HOVER in extension/tools.js)
+- [x] 1.9 What a page shows only more than 150 ms after the mouse came is not judged (HOVER in extension/tools.js) — looked at once more right before the press and before a drag lets go: test_what_a_page_shows_right_before_the_click, passed 2026-12-28, fails without it. Left: the few milliseconds between that look and the press
 - [x] 1.10 Only buying and deleting ask (owner, 2026-12-28) — SafetyTest, LimitTest and StopTest passed 2026-12-28
 - [x] 1.11 Uploads find hidden fields, fields made at the click and boxes to drop on, up to 100 MB — tests/test_browser_upload.py, 11 tests passed 2026-12-28, with files of 10 and 25 MB
-- [ ] 1.12 An upload on a real page such as the project editor of ArtStation, in the Chrome of the person
-- [ ] 1.13 type gives keys that the page hears, so that a field which searches at keyup finds something
-- [ ] 1.14 After a picture of a region nobody clicks beside: the points of the next steps are of the whole page, or the text says which
-- [ ] 1.15 New files of the extension: the page with "Load the new files" opens by itself in Chrome. On 2026-12-28 the person reloaded in chrome://extensions, which is no yes, and did not find the button
+- [x] 1.12 An upload on a real page such as the project editor of ArtStation, in the Chrome of the person — 2026-12-28 20:44: 20 pictures and the thumbnail, there after a reload, by the report of the window that did it; films are not tried yet
+- [x] 1.13 type gives keys that the page hears, so that a field which searches at keyup finds something — test_a_page_hears_the_keys_of_what_is_typed and test_typing_stops_where_the_page_moves_the_focus_to, passed 2026-12-28, fail without it
+- [x] 1.14 After a picture of a region nobody clicks beside: the points of the next steps are of the whole page, or the text says which — a step says the number of the picture, and without it nothing is clicked: test_a_picture_gives_the_points_of_the_next_steps, passed 2026-12-28, fails without it
+- [x] 1.15 New files of the extension: the page with "Load the new files" opens by itself in Chrome. On 2026-12-28 the person reloaded in chrome://extensions, which is no yes, and did not find the button — test_the_page_for_new_files_opens_by_itself_once, passed 2026-12-28 in the hidden Chrome, fails without it
 
 ## 2. Tail (docs + tests — check or waive with tailWaiver)
-- [ ] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits)
-- [ ] 2.2 Write tests covering the new behavior
-- [ ] 2.3 Run tests and confirm they pass
+- [x] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits) — docs/specs/browser.md, .rulebook/changes/chrome-says-where-the-button-is.md
+- [x] 2.2 Write tests covering the new behavior — five tests in tests/test_browser.py
+- [x] 2.3 Run tests and confirm they pass — RestartTest 3, and SafetyTest, LimitTest, StopTest, UseTest and UploadTest 79, all passed 2026-12-28

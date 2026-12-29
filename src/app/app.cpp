@@ -6,6 +6,7 @@
 #include "code/editor_code.h"
 #include "code/editor_picture.h"
 #include "code/editor_preview.h"
+#include "git/editor_diff.h"
 #include "mods/editor_panel.h"
 #include "platform/files.h"
 #include "platform/host.h"
@@ -68,6 +69,23 @@ std::optional<Document> OwnDocument(const App& app, std::string_view name) {
             if (IsSvg(path)) return std::make_shared<PictureEditor>(path);
             return std::make_shared<PreviewEditor>(path);
         }, nullptr, {}};
+    }
+    if (name.starts_with(kDiffDocument)) {
+        std::string_view rest = name.substr(kDiffDocument.size());
+        if (rest.starts_with(kDiffCommitPrefix)) {
+            rest.remove_prefix(kDiffCommitPrefix.size());
+            const size_t colon = rest.find(':');
+            if (colon != std::string_view::npos && colon > 0 && colon + 1 < rest.size()) {
+                const std::string commitHash(rest.substr(0, colon));
+                const std::string path(rest.substr(colon + 1));
+                return Document{std::string(name), icon::kGitBranch, "Diff", "", [path, commitHash](App& owner) -> std::shared_ptr<Editor> { return std::make_shared<DiffEditor>(owner, path, false, commitHash); }, nullptr, {}};
+            }
+        }
+        const bool isStaged = rest.starts_with(kDiffStagedPrefix);
+        if (isStaged) rest.remove_prefix(kDiffStagedPrefix.size());
+        const std::string path(rest);
+        if (!path.empty())
+            return Document{std::string(name), icon::kGitBranch, "Diff", "", [path, isStaged](App& owner) -> std::shared_ptr<Editor> { return std::make_shared<DiffEditor>(owner, path, isStaged); }, nullptr, {}};
     }
     return {};
 }

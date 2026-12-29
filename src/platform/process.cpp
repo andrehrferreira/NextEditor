@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cwchar>
 #include <iterator>
+#include <ranges>
+#include <string_view>
 #include <thread>
 #include <windows.h>
 
@@ -117,16 +119,19 @@ bool Drain(HANDLE pipe, std::string& text) {
     return hasMore;
 }
 
-/// A program of the variable PATH. The current folder is left out, because it can be one that the person only opened to read.
+} // namespace
+
 std::filesystem::path FindProgram(const wchar_t* name) {
-    std::wstring folders(32767, L'\0');
-    folders.resize(GetEnvironmentVariableW(L"PATH", folders.data(), static_cast<DWORD>(folders.size())));
+    std::wstring all(32767, L'\0'), folders;
+    all.resize(GetEnvironmentVariableW(L"PATH", all.data(), static_cast<DWORD>(all.size())));
+    for (const auto part : std::views::split(all, L';')) { // a folder such as "." is the current one again
+        const std::wstring_view folder(part.begin(), part.end());
+        if (std::filesystem::path(folder.starts_with(L'"') ? folder.substr(1) : folder).is_absolute()) folders.append(folder).push_back(L';');
+    }
     wchar_t path[MAX_PATH] = {};
     const DWORD size = folders.empty() ? 0 : SearchPathW(folders.c_str(), name, nullptr, MAX_PATH, path, nullptr);
     return size && size < MAX_PATH ? std::filesystem::path(path) : std::filesystem::path();
 }
-
-} // namespace
 
 std::wstring CommandLineOf(const std::filesystem::path& program, const std::vector<std::string>& arguments) {
     std::wstring command = L"\"" + program.wstring() + L"\"";
@@ -231,13 +236,13 @@ WaitingProgram CreateWaiting(const std::filesystem::path& program, const std::ve
     return made;
 }
 
-bool ChildProcess::StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables) {
+bool ChildProcess::StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables, const std::filesystem::path& folder) {
     m_state = std::make_unique<State>();
     std::wstring command = CommandLineOf(program, arguments);
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION information{};
-    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, VariablesFor(variables), nullptr, &startup, &information)) {
+    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, VariablesFor(variables), folder.empty() ? nullptr : folder.c_str(), &startup, &information)) {
         m_state.reset();
         return false;
     }

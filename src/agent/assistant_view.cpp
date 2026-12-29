@@ -104,6 +104,17 @@ struct AccountLook {
 
 AccountLook LookOf(const Assistant& assistant) {
     const Conversation& tab = assistant.Active();
+    if (tab.ProviderId() != "claude") {
+        const ProviderAccount& account = assistant.shared.providerAccounts.Active(tab.ProviderId());
+        double used = -1; // only Antigravity tells its limits
+        if (tab.ProviderId() == "antigravity")
+            for (const AgyUsageLimit& limit : assistant.shared.agyLimits)
+                if (!limit.disabled) used = std::max(used, limit.used);
+        const bool isOut = tab.ProviderId() == "antigravity" && assistant.shared.agyNeedsLogin;
+        const std::string note = isOut ? "not logged in" : used >= 1 ? "limit reached" : used >= 0 ? std::format("{:.0f}%", used * 100) : "";
+        const std::string name = tab.ProviderName() + (account.id.empty() ? "" : " (" + account.name + ")");
+        return {icon::kUser, name, note.empty() ? "" : " · " + note, name + (note.empty() ? "" : ", " + note) + "\nThe agent and account that this conversation uses. Click to go on with another one", isOut || used >= 0.8};
+    }
     if (tab.HasOtherModel()) {
         const std::string cost = CostText(tab.Cost());
         return {icon::kSparkles, NameOfOtherModel(tab.ModelOfOthers()), cost.empty() ? "" : " · " + cost, OtherModelTip(assistant, tab)};
@@ -177,6 +188,16 @@ void AssistantView::DrawMenu(App& app, Assistant& assistant) {
     if (MenuEntry("Copy all as Markdown", icon::kCopy, nullptr, false, !tab.IsNew())) Do(app, assistant, Composer::Asked{ChatCommand::Export, ""});
     if (MenuEntry("Copy the id", icon::kCopy, nullptr, false, !tab.Session().empty())) CopyId(app, tab);
     if (MenuEntry("Open the last closed one", icon::kHistory, "Ctrl+Shift+T", false, assistant.CanReopen())) assistant.Reopen();
+    if (!tab.IsNew()) {
+        const auto installed = assistant.shared.InstalledProviders();
+        if (installed.size() > 1) {
+            ImGui::SeparatorText("Hand off to");
+            for (const ProviderSpec* spec : installed) {
+                if (spec->id == tab.ProviderId()) continue;
+                if (MenuEntry(spec->name.c_str(), icon::kRepeat)) assistant.HandOff(tab.Lines().Entries().size(), spec->id);
+            }
+        }
+    }
     ImGui::Separator();
     if (MenuEntry("Accounts and limits", icon::kUsers)) OpenPage(app, assistant, Page::Accounts);
     if (MenuEntry("MCP servers", icon::kPlug)) OpenPage(app, assistant, Page::Servers);
@@ -190,23 +211,52 @@ void AssistantView::DrawMenu(App& app, Assistant& assistant) {
 
 void AssistantView::DrawAccountMenu(App& app, Assistant& assistant) {
     if (!BeginMenuPopup("##account")) return;
-    Accounts& accounts = assistant.shared.accounts;
-    ImGui::SeparatorText("Go on with");
-    const Account* chosen = nullptr;
-    for (const auto& account : accounts.All()) {
-        ImGui::PushID(account.get());
-        if (!account->service.empty()) {
-            ImGui::PopID();
-            continue; // its models are below
+    Conversation& tab = assistant.Active();
+    const auto installed = assistant.shared.InstalledProviders();
+    if (installed.size() > 1) {
+        ImGui::SeparatorText("Provider");
+        for (const ProviderSpec* spec : installed) {
+            if (MenuEntry(spec->name.c_str(), tab.ProviderId() == spec->id ? icon::kCheck : icon::kUser))
+                tab.SetProvider(spec->id), assistant.wantsFocus = true;
         }
-        const bool isUsed = account.get() == &assistant.Shown(), isOut = account->state == Account::State::Out;
-        const std::string note = isOut ? "not logged in" : RoomText(*account);
-        if (MenuEntry(account->name.c_str(), isUsed ? icon::kCheck : icon::kUser, note.c_str(), false, !isOut) && !isUsed) chosen = account.get();
-        if (!account->detail.empty()) Tooltip(account->detail.c_str());
-        ImGui::PopID();
+        ImGui::Separator();
     }
-    DrawOtherModels(app, assistant, m_otherModel);
-    ImGui::Separator();
+    const Account* chosen = nullptr;
+    if (tab.ProviderId() == "claude") {
+        Accounts& accounts = assistant.shared.accounts;
+        ImGui::SeparatorText("Go on with");
+        for (const auto& account : accounts.All()) {
+            ImGui::PushID(account.get());
+            if (!account->service.empty()) {
+                ImGui::PopID();
+                continue; // its models are below
+            }
+            const bool isUsed = account.get() == &assistant.Shown(), isOut = account->state == Account::State::Out;
+            const std::string note = isOut ? "not logged in" : RoomText(*account);
+            if (MenuEntry(account->name.c_str(), isUsed ? icon::kCheck : icon::kUser, note.c_str(), false, !isOut) && !isUsed) chosen = account.get();
+            if (!account->detail.empty()) Tooltip(account->detail.c_str());
+            ImGui::PopID();
+        }
+        DrawOtherModels(app, assistant, m_otherModel);
+        ImGui::Separator();
+    } else {
+        ProviderAccounts& provAccounts = assistant.shared.providerAccounts;
+        const auto& list = provAccounts.List(tab.ProviderId());
+        if (list.size() > 1) {
+            const std::string activeId = provAccounts.Active(tab.ProviderId()).id;
+            ImGui::SeparatorText("Account");
+            for (const ProviderAccount& acc : list) {
+                const bool isUsed = acc.id == activeId;
+                if (MenuEntry(acc.name.c_str(), isUsed ? icon::kCheck : icon::kUser) && !isUsed) {
+                    provAccounts.Use(tab.ProviderId(), acc.id);
+                    tab.Rest();
+                    assistant.shared.hasChanged = true;
+                    assistant.wantsFocus = true;
+                }
+            }
+            ImGui::Separator();
+        }
+    }
     if (MenuEntry("Accounts and limits...", icon::kUsers)) OpenPage(app, assistant, Page::Accounts);
     ImGui::EndPopup();
     if (chosen) assistant.UseAccount(app, *chosen, false), assistant.wantsFocus = true;
@@ -256,8 +306,10 @@ void AssistantView::DrawAccount(App& app, Assistant& assistant) {
     }
     if (std::exchange(m_opensAccount, false)) {
         ImGui::OpenPopup("##account");
-        for (const auto& each : assistant.shared.accounts.All())
-            if (each->state == Account::State::Unknown) assistant.shared.accounts.AskStatus(*each);
+        if (assistant.Active().ProviderId() == "claude") {
+            for (const auto& each : assistant.shared.accounts.All())
+                if (each->state == Account::State::Unknown) assistant.shared.accounts.AskStatus(*each);
+        }
     }
     ImGui::SetNextWindowPos({ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + Px(metric::kGap)}, ImGuiCond_Always, {1, 0});
     DrawAccountMenu(app, assistant);
@@ -313,9 +365,9 @@ void AssistantView::DrawWelcome(const App& app, Assistant& assistant, float widt
     ImGui::SetCursorPosX(left);
     ImGui::BeginChild("##welcome", {width, 0}, ImGuiChildFlags_AutoResizeY);
     if (!assistant.HasProgram()) {
-        Wrapped("The assistant is the Claude Code of this computer, and it was not found.", color::kGold);
+        Wrapped("No supported agent CLI (Claude Code, Antigravity, OpenCode, Gemini, Kimi, or Codex) was found on this computer.", color::kGold);
         ImGui::Spacing();
-        Wrapped("Install it and look again. The editor then uses the same program, with your accounts.", color::kText);
+        Wrapped("Install an agent CLI or configure a custom ACP agent in Settings > Agent, then look again.", color::kText);
         ImGui::TextLinkOpenURL("claude.com/claude-code", kSite);
         ImGui::Spacing();
         if (TextButton(icon::kRefreshCw, "Look again")) assistant.FindProgram();
@@ -326,8 +378,8 @@ void AssistantView::DrawWelcome(const App& app, Assistant& assistant, float widt
     ImGui::TextWrapped("What do we make?");
     ImGui::PopFont();
     ImGui::Dummy({0, Px(metric::kGap)});
-    Wrapped(app.HasFolder() ? "Claude reads and changes the files of this folder, runs commands and sees what is open in the editor."
-                            : "No folder is open, so Claude works in your own folder of this computer. Open one to work on a project.", color::kMuted);
+    Wrapped(app.HasFolder() ? "The agent reads and changes the files of this folder, runs commands and sees what is open in the editor."
+                            : "No folder is open, so the agent works in your own folder of this computer. Open one to work on a project.", color::kMuted);
     ImGui::Dummy({0, Px(metric::kMargin)});
     constexpr const char* kIdeas[] = {"Explain how this project is organized", "Run the tests and fix what fails", "Look for bugs in the file that is open"};
     for (const char* idea : kIdeas | std::views::take(app.HasFolder() ? std::ssize(kIdeas) : 0)) {
@@ -343,7 +395,11 @@ void AssistantView::DrawWelcome(const App& app, Assistant& assistant, float widt
         ImGui::PopID();
     }
     ImGui::Dummy({0, Px(metric::kMargin)});
-    Wrapped(assistant.Active().HasOtherModel() ? "What you write, and what the model reads to answer, goes to OpenRouter and to the company that runs the model. Nothing goes before the first message." : "What you write, and what Claude reads to answer, goes to Anthropic with your account. Nothing goes before the first message.", color::kFaint, metric::kSmallText);
+    const Conversation& tab = assistant.Active();
+    Wrapped(tab.ProviderId() != "claude" ? "What you write, and what the agent reads to answer, goes to the company of " + tab.ProviderName() + " with your account. Nothing goes before the first message."
+            : assistant.Active().HasOtherModel()
+                ? "What you write, and what the model reads to answer, goes to OpenRouter and to the company that runs the model. Nothing goes before the first message."
+                : "What you write, and what Claude reads to answer, goes to Anthropic with your account. Nothing goes before the first message.", color::kFaint, metric::kSmallText);
     ImGui::EndChild();
 }
 
@@ -458,6 +514,30 @@ void AssistantView::DrawMessages(App& app, Assistant& assistant, Place& place, f
 
 void AssistantView::DrawLimitCard(App& app, Assistant& assistant) {
     Conversation& tab = assistant.Active();
+    if (tab.ProviderId() != "claude") {
+        const Card card("##limit", ImGui::GetContentRegionAvail().x, color::kGold);
+        Wrapped(tab.ProviderName() + " reached its quota or rate limit.", color::kText);
+        const auto installed = assistant.shared.InstalledProviders();
+        const ProviderSpec* alt = nullptr;
+        for (const ProviderSpec* spec : installed)
+            if (spec->id != tab.ProviderId()) {
+                alt = spec;
+                break;
+            }
+        if (alt) {
+            Wrapped("Switch to " + alt->name + " with a handoff of this conversation, or wait for your quota to reset.", color::kMuted, metric::kSmallText);
+            ImGui::Dummy({0, Px(2)});
+            if (TextButton(icon::kRepeat, ("Switch to " + alt->name).c_str(), true)) tab.SetProvider(alt->id), tab.Continue(app), assistant.wantsFocus = true;
+            ImGui::SameLine();
+        } else {
+            Wrapped("Your message is kept here, and goes when you try again.", color::kMuted, metric::kSmallText);
+            ImGui::Dummy({0, Px(2)});
+        }
+        if (TextButton(icon::kRefreshCw, "Try again")) tab.Continue(app);
+        ImGui::SameLine();
+        if (TextButton(icon::kUsers, "Accounts")) OpenPage(app, assistant, Page::Accounts);
+        return;
+    }
     Accounts& accounts = assistant.shared.accounts;
     const Account& used = tab.GoesOnWith();
     if (const double now = ImGui::GetTime(); now >= m_askOthersAt) { // to offer only those that have room
@@ -495,6 +575,23 @@ void AssistantView::DrawLimitCard(App& app, Assistant& assistant) {
 }
 
 void AssistantView::DrawLoginCard(Assistant& assistant) {
+    Conversation& tab = assistant.Active();
+    if (tab.Provider() == AgentProvider::Antigravity) {
+        const Card card("##login", ImGui::GetContentRegionAvail().x, color::kGold);
+        Wrapped("Antigravity CLI is not logged in.", color::kText);
+        Wrapped("Log in with your Antigravity account in the terminal window that opens, or switch to Claude Code.", color::kMuted, metric::kSmallText);
+        if (TextButton(icon::kLogIn, "Log in", true)) {
+            static ChildProcess loginProcess;
+            if (AgyLink::OpenLogin(loginProcess, assistant.shared.agyProgram, true)) assistant.shared.agyNeedsLogin = false;
+        }
+        if (!assistant.shared.program.empty()) {
+            ImGui::SameLine();
+            if (TextButton(icon::kRepeat, "Switch to Claude Code")) tab.SetProvider(AgentProvider::Claude), assistant.wantsFocus = true;
+        }
+        ImGui::SameLine();
+        if (TextButton(icon::kUsers, "Accounts")) m_page = Page::Accounts, m_accounts.Open(assistant);
+        return;
+    }
     Accounts& accounts = assistant.shared.accounts;
     Account& used = assistant.Active().GoesOnWith();
     const Card card("##login", ImGui::GetContentRegionAvail().x, color::kGold);
@@ -512,7 +609,10 @@ void AssistantView::DrawTrustCard(Assistant& assistant) {
     const std::filesystem::path& folder = assistant.Active().Folder();
     const Card card("##trust", ImGui::GetContentRegionAvail().x, color::kGold);
     Wrapped("Do you trust the files of " + PathText(folder.filename()) + "?", color::kText);
-    Wrapped("It has settings of Claude Code, in .claude or .mcp.json, and those can start programs of this computer. Claude starts here only after your yes.", color::kMuted, metric::kSmallText);
+    const Conversation& tab = assistant.Active();
+    const std::string why = tab.ProviderId() == "claude" ? "It has settings of Claude Code, in .claude or .mcp.json, and those can start programs of this computer. Claude starts here only after your yes."
+                                                         : std::format("{0} reads the files of this folder, and those can start programs of this computer. {0} starts here only after your yes.", tab.ProviderName());
+    Wrapped(why, color::kMuted, metric::kSmallText);
     if (TextButton(icon::kCheck, "Yes, I trust it", true)) assistant.Trust(folder), assistant.wantsFocus = true;
 }
 
@@ -640,14 +740,46 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
         const Card card("##leaving", width);
         Wrapped("This one goes on with " + used.name + " when the answer and its agents end.", color::kMuted, metric::kSmallText);
         if (TextButton(icon::kRefreshCw, "Change now")) tab.FollowAccount(app, true);
-        Tooltip("Stops the answer, and Claude goes on from there with the other account");
+        Tooltip("Stops the answer, and the agent goes on from there with the other account");
     }
     if (!m_hasColumn) DrawTodos(tab, place, width), DrawAgents(app, tab, width);
     const bool isAsked = !tab.Questions().empty();
+    const bool isClaude = tab.Provider() == AgentProvider::Claude;
     if (!isAsked) {
+        if (!tab.Queue().empty()) {
+            const auto& queue = tab.Queue();
+            const Card card("##queue", width);
+            PushText(GetFonts().bold, metric::kTinyText);
+            Tinted(std::format("{} in queue", queue.size()).c_str(), color::kMuted);
+            ImGui::PopFont();
+            std::string removeId, editId, sendNowId;
+            for (size_t i = 0; i < queue.size(); ++i) {
+                const auto& queued = queue[i];
+                ImGui::PushID(queued.id.c_str());
+                std::string preview = queued.draft.text;
+                std::ranges::replace(preview, '\n', ' ');
+                std::ranges::replace(preview, '\r', ' ');
+                if (preview.empty()) preview = "(attachment)";
+                const float controls = Px(78);
+                ImGui::AlignTextToFramePadding();
+                ClippedText(std::format("#{}  {}", i + 1, preview).c_str(), std::max(Px(40), ImGui::GetContentRegionAvail().x - controls), color::kText);
+                ImGui::SameLine();
+                AlignRight(controls);
+                if (IconButton("edit", icon::kPencil, "Edit queued message")) editId = queued.id;
+                ImGui::SameLine(0, Px(2));
+                if (IconButton("now", icon::kArrowUp, "Stop current turn and send this now")) sendNowId = queued.id;
+                ImGui::SameLine(0, Px(2));
+                if (IconButton("drop", icon::kX, "Remove from queue")) removeId = queued.id;
+                ImGui::PopID();
+            }
+            if (!editId.empty()) tab.EditQueued(editId), assistant.wantsFocus = true;
+            else if (!sendNowId.empty()) tab.SendQueuedNow(app, sendNowId);
+            else if (!removeId.empty()) tab.RemoveQueued(removeId);
+        }
         if (assistant.HasProgram() && assistant.MustAskTrust(tab)) DrawTrustCard(assistant);
         else if (tab.IsBlocked() && tab.CanContinue()) DrawLimitCard(app, assistant);
-        else if (assistant.HasProgram() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
+        else if (isClaude && !assistant.shared.program.empty() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
+        else if (!isClaude && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
         else if (tab.CanContinue()) DrawAgainCard(app, tab);
         Do(app, assistant, m_composer.Draw(app, assistant, m_pictures, width));
     }
@@ -767,7 +899,7 @@ void AssistantView::DrawWork(App& app, Assistant& assistant, Place& place, float
     place.workPage.Begin();
     ImGui::SetCursorPos({left, above});
     if (isEmpty) {
-        Wrapped(tab.IsWorking() ? "Claude is starting." : "What Claude does for your messages shows here: the tools it uses and what it thinks.", color::kFaint, metric::kSmallText);
+        Wrapped(tab.IsWorking() ? "The agent is starting." : "What the agent does for your messages shows here: the tools it uses and what it thinks.", color::kFaint, metric::kSmallText);
         ImGui::SetCursorPosX(left);
     }
     const float top = ImGui::GetCursorPosY();
@@ -892,10 +1024,10 @@ void AssistantView::DrawServers(App& app, Assistant& assistant) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(metric::kMargin)));
     ImGui::BeginChild("##servers", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
-    Wrapped("Programs that give Claude more tools. The one of the editor is always there, with nothing to set up.", color::kMuted, metric::kSmallText);
+    Wrapped("Programs that give the agent more tools. The one of the editor is always there, with nothing to set up.", color::kMuted, metric::kSmallText);
     if (TextButton(icon::kRefreshCw, "Look again")) tab.AskServers(app);
     ImGui::Spacing();
-    if (tab.Servers().empty()) Muted("Asking Claude Code...");
+    if (tab.Servers().empty()) Muted("Loading MCP servers...");
     for (const ServerState& server : tab.Servers()) {
         const Card card(server.name.c_str(), ImGui::GetContentRegionAvail().x);
         const bool isOn = server.state != "disabled", isGood = server.state == "connected", isBad = server.state == "failed" || server.state == "needs-auth";
@@ -920,7 +1052,7 @@ void AssistantView::DrawContext(App& app, Assistant& assistant) {
     ImGui::BeginChild("##context", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     if (context.most <= 0) {
-        Wrapped("Claude Code tells this after the first answer.", color::kMuted);
+        Wrapped("Shown after the first answer.", color::kMuted);
     } else {
         Wrapped(std::format("{} of {} tokens, {:.0f}%", TokensText(context.used), TokensText(context.most), context.Share() * 100), color::kText);
         const float width = ImGui::GetContentRegionAvail().x;
@@ -936,7 +1068,7 @@ void AssistantView::DrawContext(App& app, Assistant& assistant) {
         }
     }
     ImGui::Spacing();
-    Wrapped("When it is full, Claude Code makes a summary of what was said and goes on with it. You can ask for that now.", color::kFaint, metric::kSmallText);
+    Wrapped("When it is full, the agent makes a summary of what was said and goes on with it. You can ask for that now.", color::kFaint, metric::kSmallText);
     ImGui::BeginDisabled(tab.IsWorking() || tab.IsNew());
     if (TextButton(icon::kLayers, "Make a summary now")) tab.Say(app, {"/compact", {}, ""}), m_page = Page::Chat;
     ImGui::EndDisabled();
@@ -948,7 +1080,7 @@ void AssistantView::DrawRewind(App& app, Assistant& assistant) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(metric::kMargin)));
     ImGui::BeginChild("##rewind", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
-    Wrapped("Choose the message to go back to. Files are those that Claude changed with its own tools.", color::kMuted, metric::kSmallText);
+    Wrapped("Choose the message to go back to. Files are those that the agent changed with its own tools.", color::kMuted, metric::kSmallText);
     EntryAction action;
     const std::vector<ChatEntry>& entries = tab.Lines().Entries();
     for (size_t i = entries.size(); i-- > 0;) {

@@ -42,7 +42,7 @@ public:
     /// The same, and what the program starts is ended together with it by Kill, such as the hooks of a git push.
     bool StartWithChildren(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder = {}, const std::wstring& variables = {});
     /// The program gets a window of a terminal, where the person types. Nothing of it can be read here.
-    bool StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables = {});
+    bool StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables = {}, const std::filesystem::path& folder = {});
     void Send(const std::vector<std::string>& fields);
     /// Sends one line of text as it is.
     void SendLine(const std::string& text);
@@ -78,6 +78,9 @@ std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::
 /// Runs a program without a window until it ends. Not on the thread of the interface. Its variables are those of the editor,
 /// or these when there are some, as Start takes them. One that says more than `mostOutput` bytes is ended, 0 is as much as it wants.
 ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input = {}, const std::wstring& variables = {}, size_t mostOutput = 0);
+
+/// Only on Windows: a program of the variable PATH. The current folder is left out, because it can be one that the person only opened to read.
+std::filesystem::path FindProgram(const wchar_t* name);
 
 /// The line that starts a program, as the programs of Windows take it apart.
 std::wstring CommandLineOf(const std::filesystem::path& program, const std::vector<std::string>& arguments);

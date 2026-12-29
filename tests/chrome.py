@@ -150,15 +150,29 @@ class Chrome:
         self._start()
         self.connect()
 
-    def load_new_files(self):
-        """Presses "Load the new files" in the window of the extension, and waits until the extension runs again by itself."""
-        settings = self.attach_new("chrome://extensions/")  # a person has this on, or Chrome does not load the folder
+    def develop(self):
+        """Turns the mode for developers on. A person has it on, or Chrome does not load the folder. Gives the page of the extensions."""
+        settings = self.attach_new("chrome://extensions/")
         self.run(settings, "chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})")
         self.is_developing = True
+        return settings
+
+    def load_again(self):
+        """Presses the round arrow of the extension in chrome://extensions."""
+        settings, old = self.develop(), {each["targetId"] for each in self.targets()}
+        self.run(settings, f"chrome.developerPrivate.reload('{ORIGIN.split('/')[2]}', {{failQuietly: true}})")
+        self._runs_again(old)
+
+    def load_new_files(self, popup=None):
+        """Presses "Load the new files" in the window of the extension, or in this page of it, and waits until the extension runs again by itself."""
+        self.develop()
         old = {each["targetId"] for each in self.targets()}
-        popup = self.attach_new(ORIGIN + "popup.html")
+        popup = popup or self.attach_new(ORIGIN + "popup.html")
         wait_until(lambda: self.run(popup, "document.getElementById('state').textContent === 'Waiting for you.' && !!document.getElementById('useFiles').getClientRects().length"), 10, "the window does not offer the new files")
         self.run(popup, "document.getElementById('useFiles').click()")
+        self._runs_again(old)
+
+    def _runs_again(self, old):
         self.worker = self.attach(lambda each: each["type"] == "service_worker" and each["url"].startswith(ORIGIN) and each["targetId"] not in old, 20)
         self._end_bridge()
         self.connect()

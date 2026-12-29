@@ -66,7 +66,7 @@ nextupdate.exe   waits until the editor has closed (limit: 30 s, then it stops a
 
 ## The other windows
 
-Each window is a process of its own, with a file in `windows/` that has its process id as the name and its folder as the text. The file goes away when the window closes.
+Each window is a process of its own, with a file in `windows/` that has its process id as the name and its folder as the text. The file goes away when the window closes. Windows does not delete a file while somebody reads it, such as another window that opens or an antivirus, so the editor tries again for up to 2 s (`RemoveEntry`). A file that stayed would open a window again that the person closed.
 
 | Case | What happens to the other windows |
 |------|-----------------------------------|

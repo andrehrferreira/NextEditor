@@ -248,6 +248,26 @@ class PanelTest(ModTest):
         ed.window_input(steps=["type two", "wait 5"])
         self.assertEqual(ed.read("a.txt").strip(), "onetwo")
 
+    def test_a_click_by_name_goes_where_the_name_is_now(self):
+        self.mod("board.py", """
+            import editor
+            from editor import ui
+            at_first, is_aside, was_pressed = None, False, False
+
+            def draw():
+                global at_first, is_aside, was_pressed
+                at_first = at_first or ui.mouse()
+                is_aside = is_aside or ui.mouse() != at_first
+                if is_aside:
+                    ui.space(0, 60)
+                was_pressed = ui.button("Here") or was_pressed
+                if was_pressed:
+                    ui.button("It was pressed")
+
+            editor.panel("Board", draw)
+            """)
+        self.play_remembering("see Board/Here", 'click "Board/Here"', "see Board/It was pressed")
+
     def test_narrow_window_gets_a_tab_behind(self):
         self.mod("board.py", self.BOARD)
         small = "--size", "1000x700", "--set", "appearance.scale=150"

@@ -18,12 +18,27 @@ class App;
 class AssistantView;
 struct Document;
 
+/// Agents of other makers show only when a test names their program, until their permissions are as safe as those of Claude Code. Until
+/// then the lists of settings leave their choice out.
+constexpr bool kOthersAreReady = false;
+constexpr std::string_view kProviderSetting = "agent.provider";
+
 /// Where the assistant finds what it needs. A check gives its own places and never sees those of the person.
 struct AssistantPlaces {
     /// Claude Code, or what stands for it. Empty looks for the one of this computer.
     std::filesystem::path program;
+    /// Antigravity CLI, or what stands for it. Empty looks for the one of this computer.
+    std::filesystem::path agyProgram;
+    /// OpenCode / generic ACP CLI, or what stands for it. Empty looks for the one of this computer.
+    std::filesystem::path acpProgram;
+    /// Codex CLI, or what stands for it. Empty looks for the one of this computer.
+    std::filesystem::path codexProgram;
     /// There is none, whatever this computer has.
     bool hasNone = false;
+    bool hasNoClaude = false;
+    bool hasNoAgy = false;
+    bool hasNoAcp = false;
+    bool hasNoCodex = false;
     /// Folder with the accounts. Empty is none.
     std::filesystem::path home;
     /// It is the real one of the person.
@@ -93,7 +108,7 @@ public:
     /// Files dropped on the panel go with the message. False when they were dropped somewhere else.
     bool TakeDropped(App& app, const std::vector<std::filesystem::path>& files);
 
-    bool HasProgram() const { return !shared.program.empty(); }
+    bool HasProgram() const { return !shared.InstalledProviders().empty(); }
     /// Looks for Claude Code again, after the person installed it.
     void FindProgram();
 
@@ -114,6 +129,8 @@ public:
     void Reopen();
     void Open(const PastConversation& past);
     void Fork(size_t entry);
+    /// Opens a new conversation tab on `targetProviderId` carrying a handoff from the active timeline.
+    void HandOff(size_t entry, const std::string& targetProviderId);
 
     // ─── The ones of before ──────────────────────────────────────────────
     struct Past {
@@ -134,7 +151,8 @@ public:
     std::string Seen(App& app) const;
     /// The code that is selected in the open file, to go with the message.
     std::optional<Attachment> Selection(App& app) const;
-    /// The folder has settings of Claude Code that run programs, and the person did not say yet that it may.
+    /// The person did not say yet that they trust the folder, and it has settings of Claude Code that run programs, or the agent is of
+    /// another maker: what those run by themselves is not known, so they start in no folder before a yes.
     bool MustAskTrust(const Conversation& conversation) const;
     void Trust(const std::filesystem::path& folder);
 
@@ -205,6 +223,8 @@ private:
     std::vector<std::string> Untrusted(const OtherWindow& other) const;
     /// The person said it in another window after this one read the file.
     bool IsTrustedElsewhere(const std::string& key) const;
+    /// The folder of the person needs no yes.
+    bool IsTrusted(const std::filesystem::path& folder) const;
     Note& NoteOf(const std::string& session);
     void UseAccountOf(const Json& project, const Json& store);
     void ReadStore();
@@ -264,6 +284,12 @@ private:
     std::map<std::string, int> m_inARow;
     double m_nextSave = 0;
     AccountChange m_change;
+    ChildProcess m_agyModels;
+    std::string m_agyModelsBuffer;
+    bool m_isAskingAgyModels = false;
+    ChildProcess m_agyHistory;
+    std::string m_agyHistoryBuffer;
+    bool m_isAskingAgyHistory = false;
     bool m_isOpen = false;
 };
 

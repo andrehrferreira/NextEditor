@@ -44,6 +44,8 @@ bool OpensBlock(std::string_view line) {
 
 } // namespace
 
+std::string AsShown(std::string_view text, int tab) { return JoinLines(SplitLines(text, tab)); }
+
 std::string WithTabsOf(const std::string& text, const std::string& original, int tab) {
     if (!original.contains('\t')) return text;
     std::unordered_map<std::string, std::string> known;

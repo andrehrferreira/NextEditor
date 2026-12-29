@@ -91,6 +91,13 @@ struct RunningAgent {
     /// As Claude Code tells it.
     std::string doing;
     int64_t started = 0;
+    /// The agent that started it, by its task. Empty for one of the conversation itself.
+    std::string owner;
+    /// It ended its turn, and a command or an agent that it started still works. Claude Code wakes it after that, and tells
+    /// until then that it ended.
+    bool isWaiting = false;
+    /// When what it waits for was last seen to work, by TaskClock.
+    int64_t waited = 0;
     /// It goes on after the answer ends.
     bool isBackground = false;
     bool isStopping = false;
@@ -206,8 +213,15 @@ public:
     std::vector<ChatEntry>& Entries() { return m_entries; }
     const std::vector<ChatEntry>& Entries() const { return m_entries; }
     const std::vector<TodoStep>& Todos() const { return m_todos; }
-    std::vector<RunningAgent>& Agents() { return m_agents; }
+    /// Each frame asks for this one, and so an agent that nothing wakes goes from it here: no message tells that.
+    std::vector<RunningAgent>& Agents() {
+        FollowWaiting();
+        return m_agents;
+    }
     const std::vector<RunningAgent>& Agents() const { return m_agents; }
+    /// An agent works itself. One that only waits is no reason to put off a change of account: a server that it left running
+    /// would put it off for ever.
+    bool HasAgentAtWork() const;
     /// In the order in which they ended. One that is called again is not here while it works.
     const std::vector<EndedAgent>& Ended() const { return m_ended; }
     /// The commands that work behind the answer, and nothing of them for a conversation that is only read.
@@ -241,6 +255,8 @@ public:
     void LeaveAgents();
     /// Takes away this entry and what comes after it.
     void CutFrom(size_t index);
+    /// Removes a user or relayed message by its id (used when cancelling or editing a queued message).
+    void Remove(const std::string& id);
     void Clear();
 
 private:
@@ -253,9 +269,13 @@ private:
     void TakeSystem(const Json& message, bool isPast);
     void TakeTask(const Json& message, const std::string& subtype);
     void TakeAgent(const Json& message, const std::string& subtype, bool isOver);
-    /// Ends the agents for which `endOf` has an end.
+    /// Ends the agents for which `endOf` has an end. One that is done and has work of its own behind it waits for that.
     template <typename EndOf>
     void EndAgents(EndOf endOf);
+    /// What this agent waits for, in words. Empty when nothing of its own works.
+    std::string WaitOf(const std::string& agent) const;
+    /// Ends those that waited, have nothing to wait for any more, and were not woken.
+    void FollowWaiting();
     void FollowTodos(const ToolUse& tool);
 
     std::vector<ChatEntry> m_entries;

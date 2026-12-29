@@ -16,6 +16,16 @@ struct CodeProblem {
     std::string source;
 };
 
+/// Git diff mark on a line in the editor gutter.
+enum class LineChange { None, Added, Modified };
+
+/// Per-line git diff marks for the code gutter.
+struct CodeDiffMarks {
+    std::vector<LineChange> lines;
+    /// 0-based line indices after which lines were deleted (-1 = top of file).
+    std::vector<int> deletedAfter;
+};
+
 /// Draws a TextBuffer and turns keys and mouse into changes of it: colors, line numbers, completion, find and minimap.
 class CodeView {
 public:
@@ -23,7 +33,7 @@ public:
 
     /// Fills the rest of the window. With a tooltip for `run`, a small button is over the text at the top right, and the
     /// answer is true when it was pressed.
-    bool Draw(const std::vector<CodeProblem>& problems, const char* run);
+    bool Draw(const std::vector<CodeProblem>& problems, const char* run, const CodeDiffMarks* diff = nullptr);
     /// Moves the cursor to a line, counted from 1, and brings it to the middle.
     void GoTo(int line);
     void OpenFind(bool replace);
@@ -79,7 +89,7 @@ private:
     // ─── Drawing ─────────────────────────────────────────────────────────
     void Scroll(const Layout& layout, float cursorX);
     int ColumnOf(Position place) const;
-    void DrawText(const Layout& layout, const std::vector<CodeProblem>& problems);
+    void DrawText(const Layout& layout, const std::vector<CodeProblem>& problems, const CodeDiffMarks* diff);
     void DrawSelection(const Layout& layout, Position from, Position to, ImU32 tint) const;
     void DrawLine(const Layout& layout, int line);
     void DrawProblem(const Layout& layout, const CodeProblem& problem) const;

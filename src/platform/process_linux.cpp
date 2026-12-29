@@ -197,7 +197,7 @@ bool ChildProcess::Begin(const fs::path& program, const std::vector<std::string>
     return true;
 }
 
-bool ChildProcess::StartInTerminal(const fs::path& program, const std::vector<std::string>& arguments, const std::wstring& variables) {
+bool ChildProcess::StartInTerminal(const fs::path& program, const std::vector<std::string>& arguments, const std::wstring& variables, const fs::path& folder) {
     fs::path terminal;
     std::vector<std::string> words;
     for (const char* name : {"x-terminal-emulator", "gnome-terminal", "konsole", "xterm"}) {
@@ -230,7 +230,7 @@ bool ChildProcess::StartInTerminal(const fs::path& program, const std::vector<st
     words.push_back(program.string());
     words.insert(words.end(), arguments.begin(), arguments.end());
     m_state = std::make_unique<State>();
-    m_state->process = StartChild({.program = terminal, .arguments = words, .folder = {}, .variables = wanted, .hold = {}});
+    m_state->process = StartChild({.program = terminal, .arguments = words, .folder = folder, .variables = wanted, .hold = {}});
     if (m_state->process > 0) return true;
     m_state.reset();
     return false;

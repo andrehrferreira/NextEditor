@@ -1,5 +1,7 @@
 #include "agent/assistant.h"
+#include "agent/acp_link.h"
 #include "agent/assistant_view.h"
+#include "agent/codex_link.h"
 #include "agent/draw_entries.h"
 #include "agent/mentions.h"
 #include "agent/model_menu.h"
@@ -58,14 +60,35 @@ Assistant::~Assistant() {
 void Assistant::Open(const App& app, const AssistantPlaces& places) {
     m_places = places;
     m_folder = app.HasFolder() ? app.folder : places.home;
+    shared.isTrusted = [this](const fs::path& folder) { return IsTrusted(folder); };
     FindProgram();
     ReadStore();
     m_isOpen = true;
 }
 
 void Assistant::FindProgram() {
-    shared.program = m_places.hasNone ? fs::path() : m_places.program.empty() ? ClaudeLink::Find() : m_places.program;
+    shared.program = m_places.hasNoClaude ? fs::path() : m_places.program.empty() ? ClaudeLink::Find() : m_places.program;
+    shared.agyProgram = m_places.hasNoAgy || (!kOthersAreReady && m_places.agyProgram.empty()) ? fs::path() : m_places.agyProgram.empty() ? AgyLink::Find() : m_places.agyProgram;
+    const fs::path opencodeProgram = m_places.hasNoAcp || (!kOthersAreReady && m_places.acpProgram.empty()) ? fs::path() : m_places.acpProgram.empty() ? AcpLink::FindOpenCode() : m_places.acpProgram;
+    const fs::path geminiProgram = m_places.hasNoAcp || !kOthersAreReady ? fs::path() : AcpLink::FindGemini();
+    const fs::path kimiProgram = m_places.hasNoAcp || !kOthersAreReady ? fs::path() : AcpLink::FindKimi();
+    const fs::path codexProgram = m_places.hasNoCodex || (!kOthersAreReady && m_places.codexProgram.empty()) ? fs::path() : m_places.codexProgram.empty() ? CodexLink::Find() : m_places.codexProgram;
+
+    shared.providers.clear();
+    shared.providers.push_back({"claude", "Claude Code", AgentProtocol::Claude, shared.program, {}, "CLAUDE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false});
+    shared.providers.push_back({"antigravity", "Antigravity", AgentProtocol::Acp, shared.agyProgram, {"acp", "--stdio"}, "", {"login"}, {"logout"}, false});
+    shared.providers.push_back({"opencode", "OpenCode", AgentProtocol::Acp, opencodeProgram, {"acp"}, "OPENCODE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false});
+    shared.providers.push_back({"gemini", "Gemini", AgentProtocol::Acp, geminiProgram, {"--acp"}, "GEMINI_CLI_HOME", {}, {}, false});
+    shared.providers.push_back({"kimi", "Kimi", AgentProtocol::Acp, kimiProgram, {"acp"}, "KIMI_HOME", {"login"}, {"logout"}, false});
+    shared.providers.push_back({"codex", "Codex", AgentProtocol::Codex, codexProgram, {"app-server"}, "CODEX_HOME", {"login"}, {"logout"}, false});
+    if (kOthersAreReady || !m_places.isOwnHome)
+        for (ProviderSpec& custom : ParseCustomAcpAgents(GetSettings().Text("agent.acp-agents"))) shared.providers.push_back(std::move(custom));
+
     shared.accounts.Update(shared.program);
+    if (!shared.agyProgram.empty() && !m_isAskingAgyModels && shared.agyModels.empty()) {
+        m_agyModelsBuffer.clear();
+        m_isAskingAgyModels = AgyLink::AskModels(m_agyModels, shared.agyProgram);
+    }
 }
 
 // ─── What the editor remembers ──────────────────────────────────────────────
@@ -91,6 +114,7 @@ void Assistant::ReadStore() {
         store = Json::parse(ReadFile(m_places.store / kStoreFile), nullptr, false);
     }
     shared.accounts.Open(m_places.home, m_places.isOwnHome, store);
+    shared.providerAccounts.Open(m_places.home, store);
     m_accounts = shared.accounts.Saved();
     for (const Json& folder : PartOf(store, "trusted"))
         if (folder.is_string()) m_trusted.insert(folder.get<std::string>());
@@ -143,6 +167,7 @@ void Assistant::Save(bool isLast) {
         store["accounts"] = std::move(list);
     }
     if (accounts["automatic"] != PartOf(m_accounts, "automatic") || !store.contains("automatic")) store["automatic"] = accounts["automatic"];
+    if (const Json provAcc = shared.providerAccounts.Saved(); !provAcc.empty() || store.contains("providers")) store["providers"] = provAcc;
     if (m_chosen) store["account"] = *m_chosen;
     for (const Json& folder : PartOf(store, "trusted"))
         if (folder.is_string()) m_trusted.insert(folder.get<std::string>());
@@ -177,6 +202,21 @@ void Assistant::Update(App& app) {
         if (account.get() == &shared.accounts.InUse() || std::ranges::any_of(m_tabs, [&](const auto& tab) { return &tab->GoesOnWith() == account.get(); })) shared.others.Want();
     }
     if (shared.others.IsStarting()) app.host.Wake();
+    if (m_isAskingAgyModels) {
+        const bool isAlive = m_agyModels.IsRunning();
+        for (const std::string& line : m_agyModels.ReadLines()) m_agyModelsBuffer += line + "\n";
+        if (!isAlive && !m_agyModels.IsRunning()) {
+            m_isAskingAgyModels = false;
+            const std::vector<AgyModelInfo> parsed = AgyLink::ParseModels(m_agyModelsBuffer);
+            if (!parsed.empty()) {
+                shared.agyModels.clear();
+                const std::vector<std::string> efforts = {"low", "medium", "high", "xhigh"};
+                for (const AgyModelInfo& each : parsed) shared.agyModels.push_back({each.id, each.name, "", efforts, false});
+            }
+        } else {
+            app.host.Wake();
+        }
+    }
     // The status bar shows how much of the account in use is used, so that stays fresh once the panel was seen.
     if (Account& used = shared.accounts.InUse(); m_hasAsked && used.state == Account::State::In && !used.IsBusy() && Now() - std::max(used.limitsRead, used.limitsAsked) >= kUsageEvery)
         shared.accounts.AskUsage(used);
@@ -186,7 +226,36 @@ void Assistant::Update(App& app) {
     for (const auto& tab : m_tabs) tab->Update(app);
     m_change.Update(app, *this);
     FollowNews(app);
+    if (m_isAskingAgyHistory) {
+        const bool isAlive = m_agyHistory.IsRunning();
+        for (const std::string& line : m_agyHistory.ReadLines()) m_agyHistoryBuffer += line + "\n";
+        if (!isAlive && !m_agyHistory.IsRunning()) {
+            m_isAskingAgyHistory = false;
+            for (const AgyConversationInfo& each : AgyLink::ParseConversations(m_agyHistoryBuffer)) {
+                const bool exists = std::ranges::any_of(m_history, [&](const Past& p) { return p.conversation.session == each.id; });
+                if (exists) continue;
+                PastConversation past;
+                past.session = each.id;
+                past.account = "antigravity";
+                past.title = each.title.empty() ? each.id : each.title;
+                past.time = each.modified;
+                const auto note = m_notes.find(past.session);
+                bool archived = false;
+                if (note != m_notes.end()) {
+                    archived = note->second.isArchived;
+                    if (!note->second.name.empty()) past.title = note->second.name;
+                }
+                m_history.push_back({std::move(past), archived});
+            }
+            std::ranges::sort(m_history, [](const Past& a, const Past& b) { return a.conversation.time > b.conversation.time; });
+        } else {
+            app.host.Wake();
+        }
+    }
     if (std::optional<std::vector<Past>> found = m_looking.Take()) {
+        std::vector<Past> agyEntries;
+        for (Past& existing : m_history)
+            if (existing.conversation.account == "antigravity") agyEntries.push_back(std::move(existing));
         m_history = std::move(*found);
         std::erase_if(m_history, [&](const Past& past) { return m_notes.contains(past.conversation.session) && m_notes[past.conversation.session].isReplaced; });
         for (Past& past : m_history) {
@@ -195,6 +264,8 @@ void Assistant::Update(App& app) {
             past.isArchived = note->second.isArchived;
             if (!note->second.name.empty()) past.conversation.title = note->second.name;
         }
+        for (Past& agy : agyEntries) m_history.push_back(std::move(agy));
+        std::ranges::sort(m_history, [](const Past& a, const Past& b) { return a.conversation.time > b.conversation.time; });
     }
     const double now = ImGui::GetTime();
     if (now < m_nextSave) return;
@@ -417,6 +488,12 @@ Conversation& Assistant::New() {
 Conversation& Assistant::Add() {
     const Settings& settings = GetSettings();
     auto tab = std::make_unique<Conversation>(shared, m_folder);
+    const std::string chosenProvider = settings.Text("agent.provider");
+    if (const ProviderSpec* preferred = shared.FindProviderByName(chosenProvider); preferred && !preferred->program.empty()) {
+        tab->SetProvider(preferred->id);
+    } else if (shared.program.empty()) {
+        if (const auto installed = shared.InstalledProviders(); !installed.empty()) tab->SetProvider(installed.front()->id);
+    }
     const auto mode = std::min(static_cast<size_t>(settings.Choice("agent.permission")), AgentModes().size() - 1);
     tab->SetMode(AgentModes()[mode].id);
     tab->SetModel(settings.Text("agent.model"));
@@ -469,6 +546,13 @@ void Assistant::Fork(size_t entry) {
     m_reveals = wantsFocus = true;
 }
 
+void Assistant::HandOff(size_t entry, const std::string& targetProviderId) {
+    m_tabs.insert(m_tabs.begin() + static_cast<std::ptrdiff_t>(m_active) + 1, Active().HandOffAt(entry, targetProviderId));
+    ++m_active;
+    m_reveals = wantsFocus = true;
+    shared.hasChanged = true;
+}
+
 // ─── The ones of before ─────────────────────────────────────────────────────
 
 AccountFolders Assistant::AllFolders() const {
@@ -480,6 +564,10 @@ AccountFolders Assistant::AllFolders() const {
 
 void Assistant::LookAtHistory() {
     if (m_looking.IsWorking()) return;
+    if (!shared.agyProgram.empty() && !m_isAskingAgyHistory) {
+        m_agyHistoryBuffer.clear();
+        m_isAskingAgyHistory = AgyLink::AskConversations(m_agyHistory, shared.agyProgram);
+    }
     m_looking.Start([accounts = AllFolders(), folder = m_folder] {
         std::vector<Past> all;
         for (PastConversation& each : ListConversations(accounts, folder)) all.push_back({std::move(each), false});
@@ -531,10 +619,15 @@ void Assistant::Send(App& app) {
 }
 
 bool Assistant::MustAskTrust(const Conversation& conversation) const {
-    // In the folder of the person those are their own settings, which Claude Code uses everywhere.
-    if (m_trusted.contains(KeyOf(conversation.Folder())) || KeyOf(conversation.Folder()) == KeyOf(m_places.home)) return false;
+    if (IsTrusted(conversation.Folder())) return false;
+    if (conversation.ProviderId() != "claude") return true;
     std::error_code problem;
     return std::ranges::any_of(kTrusted, [&](const char* file) { return fs::exists(conversation.Folder() / file, problem); });
+}
+
+bool Assistant::IsTrusted(const fs::path& folder) const {
+    const std::string key = KeyOf(folder);
+    return m_trusted.contains(key) || key == KeyOf(m_places.home); // there those are the settings of the person, which the agent uses everywhere
 }
 
 void Assistant::Trust(const fs::path& folder) {
@@ -663,7 +756,7 @@ Json Assistant::TakeMessage(App& app, const OtherWindow& from, const std::string
     const auto found = session.empty() ? m_tabs.begin() + static_cast<std::ptrdiff_t>(m_active) : std::ranges::find_if(m_tabs, [&](const auto& tab) { return tab->Session() == session; });
     if (found == m_tabs.end()) throw std::runtime_error("No open conversation there has the session " + session + ". The operation windows lists them");
     Conversation& tab = **found;
-    if (!HasProgram()) throw std::runtime_error("Claude Code is not on this computer");
+    if (!HasProgram()) throw std::runtime_error("No agent CLI (Claude Code or Antigravity) is on this computer");
     if (!tab.Questions().empty()) throw std::runtime_error("That conversation has a question that only the person answers. Try again after it");
     if (tab.IsBlocked()) throw std::runtime_error("That conversation stopped at the limit of its account, and the person chooses how it goes on");
     // Each window counts, and the smaller one is right: the person wrote in that window since then.
@@ -671,7 +764,7 @@ Json Assistant::TakeMessage(App& app, const OtherWindow& from, const std::string
     const int next = std::min(count + 1, inARow);
     if (next > kMostInARow) throw std::runtime_error(std::format("{} messages went between these two windows without a word of the person. Tell the person what you need, and wait until they write in one of the two", kMostInARow));
     const bool wasWorking = tab.IsWorking();
-    if (!tab.Relay(app, project, text)) throw std::runtime_error("Claude Code does not start in that window. It shows the reason to the person");
+    if (!tab.Relay(app, project, text)) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
     count = next;
     return {{"delivered", true}, {"conversation", tab.Title()}, {"session", tab.Session()}, {"state", wasWorking ? "It was working, and reads the message as soon as it can" : "It began to work on the message"}, {"inARow", count}};
 }
@@ -713,8 +806,9 @@ std::string Assistant::State() const {
     constexpr const char* kKinds[] = {"person", "text", "thinking", "tool", "local", "notice", "problem", "relayed"};
     std::string text = std::format("\"agentTabs\":{},\"agentActive\":{},\"agentMessages\":{},\"agentWaiting\":{},\"agentAnswering\":{},\"agentLast\":{},\"agentTitle\":{},\"agentSession\":{}", m_tabs.size(), m_active,
                                    entries.size(), tab.Questions().size(), tab.IsWorking(), Quoted(last == entries.rend() ? "" : last->text), Quoted(tab.Title()), Quoted(tab.Session()));
-    text += std::format(",\"agentMode\":{},\"agentModel\":{},\"agentEffort\":{},\"agentBlocked\":{},\"agentLeaving\":{},\"agentDraft\":{},\"agentQueue\":{},\"agentContext\":{:.0f},\"agentTodos\":{}", Quoted(tab.Mode()),
-                        Quoted(tab.Model()), Quoted(tab.Effort()), tab.IsBlocked(), tab.WillLeave(), Quoted(tab.draft.text), tab.Queue().size(), tab.Context().Share() * 100, tab.Lines().Todos().size());
+    text += std::format(",\"agentMode\":{},\"agentModel\":{},\"agentEffort\":{},\"agentProvider\":{},\"agentBlocked\":{},\"agentLeaving\":{},\"agentDraft\":{},\"agentQueue\":{},\"agentContext\":{:.0f},\"agentTodos\":{}", Quoted(tab.Mode()),
+                        Quoted(tab.Model()), Quoted(tab.Effort()), Quoted(tab.ProviderId()), tab.IsBlocked(), tab.WillLeave(), Quoted(tab.draft.text), tab.Queue().size(), tab.Context().Share() * 100, tab.Lines().Todos().size());
+    text += ",\"agentProviders\":" + list(shared.InstalledProviders(), [](const ProviderSpec* spec) { return Quoted(spec->id); });
     text += ",\"agentRunningFaces\":{" + [&] {
         std::string faces;
         for (const RunningAgent& agent : tab.Lines().Agents()) faces += (faces.empty() ? "" : ",") + Quoted(agent.name) + ":" + Quoted(FaceOf(agent.name).Code());

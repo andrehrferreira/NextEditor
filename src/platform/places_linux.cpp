@@ -53,7 +53,7 @@ bool IsPlain(const fs::path& path, bool isFolder) {
 
 bool IsSameName(const fs::path& one, const fs::path& other) { return one.native() == other.native(); }
 
-fs::path FindInPath(const std::string& name) {
+fs::path FindFileInPath(const std::string& name) {
     const std::string folders = Variable("PATH");
     for (std::string_view rest = folders; !rest.empty();) {
         const size_t end = std::min(rest.find(':'), rest.size());
@@ -65,5 +65,7 @@ fs::path FindInPath(const std::string& name) {
     }
     return {};
 }
+
+fs::path FindInPath(const std::string& name) { return FindFileInPath(name); }
 
 } // namespace next

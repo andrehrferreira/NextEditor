@@ -2,7 +2,10 @@
 #include "app/editor.h"
 #include "code/code_view.h"
 #include "platform/disk_text.h"
+#include "platform/later.h"
 #include "platform/process.h"
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,6 +77,7 @@ private:
     std::string_view TextOfDisk() const;
     void Check();
     void ReadPythonCheck();
+    void RefreshDiffMarks(App& app);
     void TakeShortcuts(App& app);
     void Run(App& app);
     void DrawGoToLine(ImVec2 top);
@@ -99,6 +103,14 @@ private:
     mutable int m_symbolsRevision = -1;
     int m_checkedRevision = -1;
     int m_seenRevision = 0;
+    /// The text of the last commit, null when it has none, and the commit that it was read of.
+    std::shared_ptr<const std::string> m_headText;
+    Later<std::optional<std::string>> m_headReading;
+    std::filesystem::path m_headRoot;
+    std::string m_headCommit;
+    CodeDiffMarks m_diffMarks;
+    Later<CodeDiffMarks> m_comparing;
+    int m_diffRevision = -1;
     /// Letters in the selection, counted when it changes.
     long long m_selected = 0;
     Position m_seenCursor;

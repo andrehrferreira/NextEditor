@@ -26,9 +26,10 @@ KEY_FILES = re.compile(r"(^|[\\/])(\.env(rc)?(?![._-](example|sample|template|di
                        r"\.?credentials?(\.\w+)?|secrets?\.(json|ya?ml|toml)|(auth|tokens?)\.json|client_secret[^\\/]*\.json|service[-_]?account[^\\/]*\.json|login data|cookies|local state|key4\.db|logins\.json|wallet\.dat)$|[\\/]\.(ssh|aws|gnupg|azure|kube|docker)[\\/]", re.I)
 
 TAB = {"type": "integer", "description": "Without it, the last one used"}
+PICTURE = {"type": "integer", "description": "Which picture the points are of. Needed after one of a region"}
 STEP = {"type": "object", "properties": {
     "do": {"enum": ["go", "back", "forward", "reload", "click", "double", "right", "hover", "drag", "type", "key", "scroll", "fill", "wait", "upload", "resize"]},
-    "ref": {"type": "string", "description": "From browser_read. Surer than x, y"}, "x": {"type": "number"}, "y": {"type": "number"},
+    "ref": {"type": "string", "description": "From browser_read. Surer than x, y"}, "x": {"type": "number"}, "y": {"type": "number"}, "picture": PICTURE,
     "to": {"type": "string", "description": "drag: ref"}, "to_x": {"type": "number"}, "to_y": {"type": "number"},
     "url": {"type": "string"}, "text": {"type": "string", "description": "type; wait: until the page has it"}, "value": {"type": "string", "description": "fill: text, option, true or false"},
     "key": {"type": "string", "description": "Enter, ctrl+a, Tab Tab"}, "dx": {"type": "number"}, "dy": {"type": "number"}, "seconds": {"type": "number"},
@@ -49,7 +50,7 @@ TOOLS = [
     tool("browser_read", "Reads a tab of Chrome. find (with query) is the cheapest way to a ref, then controls, then tree. console and network take query as a filter.",
          {"tab": TAB, "what": {"enum": ["tree", "controls", "text", "find", "console", "network"]}, "query": {"type": "string"}, "from": {"type": "integer", "description": "First line of the next part"}}, is_reading=True),
     tool("browser_picture", "Picture of a tab of Chrome, or of a part of the last picture. Only for what has to be seen: browser_read costs less.",
-         {"tab": TAB, "region": {"type": "array", "items": {"type": "number"}, "description": "left, top, right, bottom"}}, is_reading=True),
+         {"tab": TAB, "region": {"type": "array", "items": {"type": "number"}, "description": "left, top, right, bottom"}, "picture": PICTURE}, is_reading=True),
     tool("browser_script", "Runs JavaScript in a page and gives what it returns. Only on sites where the person turned it on.", {"tab": TAB, "code": {"type": "string", "description": "Body of an async function"}}, ["code"]),
     tool("browser_record", "Records the steps in a tab as a GIF, from start to stop.", {"tab": TAB, "do": {"enum": ["start", "stop"]}, "file": {"type": "string", "description": "stop: whole path of the .gif"}}, ["do"]),
 ]

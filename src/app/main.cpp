@@ -63,6 +63,9 @@ For checks
   --step "<step>"                      play a step, as in src/app/driver.h; can be repeated. It stands for the person, so it needs
                                        --hidden or --settings
   --claude <program>                   what the agent uses in the place of Claude Code; "off" for none
+  --agy <program>                      what the agent uses in the place of Antigravity CLI; "off" for none
+  --acp <program>                      what the agent uses in the place of OpenCode ACP CLI; "off" for none
+  --codex <program>                    what the agent uses in the place of Codex CLI; "off" for none
   --accounts <folder>                  stands for the folder of the person, with the accounts of the agents
   --apart                              with --hidden: do what a window of the person does when it opens. It leaves the program
                                        that started it, and brings back the windows that were cut off
@@ -100,6 +103,9 @@ struct Arguments {
     std::string github;
     /// Program that stands for Claude Code in the checks, or "off".
     std::string claude;
+    std::string agy;
+    std::string acp;
+    std::string codex;
     /// Stands for the folder of the person in the checks. A check without it has no accounts.
     fs::path accounts;
     /// Set when an editor that broke started this program to write its report.
@@ -164,6 +170,9 @@ bool TakeValue(Arguments& arguments, std::string_view name, const std::string& v
     else if (name == "--github") arguments.github = value;
     else if (name == "--host") arguments.host = Words(value);
     else if (name == "--claude") arguments.claude = value;
+    else if (name == "--agy") arguments.agy = value;
+    else if (name == "--acp") arguments.acp = value;
+    else if (name == "--codex") arguments.codex = value;
     else if (name == "--accounts") arguments.accounts = next::PathFrom(value);
     else if (name == "--crash-report") arguments.crashReport = value;
     else if (name == "--hang-report") arguments.hangReport = value;
@@ -290,8 +299,15 @@ next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& st
     const fs::path home = next::HomeFolder();
     places.isOwnHome = !arguments.window.hidden && arguments.accounts.empty();
     places.home = places.isOwnHome && !home.empty() ? home : arguments.accounts;
-    places.hasNone = arguments.claude == "off" || (arguments.window.hidden && arguments.claude.empty());
-    if (!places.hasNone) places.program = next::PathFrom(arguments.claude);
+    places.hasNoClaude = arguments.claude == "off" || (arguments.window.hidden && arguments.claude.empty());
+    places.hasNoAgy = arguments.agy == "off" || (arguments.window.hidden && arguments.agy.empty());
+    places.hasNoAcp = arguments.acp == "off" || (arguments.window.hidden && arguments.acp.empty());
+    places.hasNoCodex = arguments.codex == "off" || (arguments.window.hidden && arguments.codex.empty());
+    places.hasNone = places.hasNoClaude && places.hasNoAgy && places.hasNoAcp && places.hasNoCodex;
+    if (!places.hasNoClaude) places.program = next::PathFrom(arguments.claude);
+    if (!places.hasNoAgy) places.agyProgram = next::PathFrom(arguments.agy);
+    if (!places.hasNoAcp) places.acpProgram = next::PathFrom(arguments.acp);
+    if (!places.hasNoCodex) places.codexProgram = next::PathFrom(arguments.codex);
     places.store = store;
     places.goesOn = wasCutOff || !arguments.afterCrash.empty() || !arguments.ready.empty();
     return places;

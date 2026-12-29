@@ -79,16 +79,25 @@ ChatCommand NativeOf(std::string_view word) {
 }
 
 std::string NameOfModel(const Assistant& assistant, const std::string& value) {
-    const auto found = std::ranges::find(assistant.shared.models, value, &ModelChoice::value);
-    if (found != assistant.shared.models.end()) return found->name;
-    if (value.empty()) return "Default model";
+    const Conversation& tab = assistant.Active();
+    const auto& list = assistant.shared.ModelsOf(tab.ProviderId());
+    const auto found = std::ranges::find(list, value, &ModelChoice::value);
+    if (found != list.end()) return found->name;
+    if (value.empty()) return tab.ProviderId() == "claude" ? "Default model" : tab.ProviderName();
     std::string name = value;
     name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
     return name;
 }
 
-/// Before Claude Code told its list, the names that it always takes.
+/// Before a provider tells its list, the names that it always takes.
 std::vector<ModelChoice> ModelsOf(const Assistant& assistant) {
+    const Conversation& tab = assistant.Active();
+    const std::string& providerId = tab.ProviderId();
+    if (providerId != "claude") {
+        const auto& cached = assistant.shared.ModelsOf(providerId);
+        if (!cached.empty()) return cached;
+        return {{"", "Default model", "Loading models from " + tab.ProviderName() + "...", {}, false}};
+    }
     if (!assistant.shared.models.empty()) return assistant.shared.models;
     const std::vector<std::string> efforts = {"low", "medium", "high"};
     return {{"", "Default model", "The one that you chose in Claude Code", efforts, false}, {"opus", "Opus", "", efforts, false}, {"sonnet", "Sonnet", "", efforts, false}, {"haiku", "Haiku", "", {}, false}};
@@ -97,6 +106,15 @@ std::vector<ModelChoice> ModelsOf(const Assistant& assistant) {
 const AgentMode& ModeOf(const std::string& id) {
     const auto found = std::ranges::find(AgentModes(), id, [](const AgentMode& mode) { return std::string(mode.id); });
     return found == AgentModes().end() ? AgentModes().front() : *found;
+}
+
+std::string TitleOfMode(const Assistant& assistant, const std::string& id) {
+    const std::string& provider = assistant.Active().ProviderId();
+    if (provider == "claude") return ModeOf(id).title;
+    const std::vector<ProviderModeInfo> modes = assistant.shared.ModesOf(provider);
+    if (const auto found = std::ranges::find(modes, id, &ProviderModeInfo::id); found != modes.end()) return found->name;
+    if (id.empty() || id == "default") return "Default";
+    return ModeOf(id).id == id ? ModeOf(id).title : id; // never the name of another one
 }
 
 /// A button of the footer: no plate until the mouse is over it, and 26 high.
@@ -250,8 +268,11 @@ std::vector<Composer::Item> Composer::SlashItems(const Assistant& assistant, std
     for (const Native& each : kNatives)
         if (Lower(each.title).contains(wanted) || std::string_view(each.word).contains(wanted) || hasAlias(each.command)) items.push_back({each.icon, each.title, std::string("/") + each.word + (*each.detail ? std::string("  ") + each.detail : ""), each.group, each.command, "", {}});
     std::vector<Item> theirs;
-    for (const SlashCommand& each : assistant.shared.commands)
-        if (NativeOf(each.name) == ChatCommand::None && Lower(each.name).contains(wanted)) theirs.push_back({icon::kSquareTerminal, "/" + each.name, each.detail.substr(0, each.detail.find('\n')), "Commands of Claude Code", ChatCommand::None, "/" + each.name + " ", {}});
+    const Conversation& tab = assistant.Active();
+    const auto& cmds = assistant.shared.CommandsOf(tab.ProviderId());
+    const std::string group = "Commands of " + tab.ProviderName();
+    for (const SlashCommand& each : cmds)
+        if (NativeOf(each.name) == ChatCommand::None && Lower(each.name).contains(wanted)) theirs.push_back({icon::kSquareTerminal, "/" + each.name, each.detail.substr(0, each.detail.find('\n')), group, ChatCommand::None, "/" + each.name + " ", {}});
     std::ranges::stable_sort(theirs, std::greater(), [&](const Item& item) { return Lower(item.name).starts_with("/" + wanted); });
     std::ranges::move(theirs, std::back_inserter(items));
     return items;
@@ -260,7 +281,8 @@ std::vector<Composer::Item> Composer::SlashItems(const Assistant& assistant, std
 void Composer::FillList(App& app, Assistant& assistant) {
     const std::string word(WordAtCursor(assistant.Active().draft.text));
     if (word != m_query) m_isRefused = false;
-    const size_t known = m_files.All().size() + assistant.shared.commands.size();
+    const size_t cmdCount = assistant.shared.CommandsOf(assistant.Active().ProviderId()).size();
+    const size_t known = m_files.All().size() + cmdCount;
     if (word.starts_with('@')) m_files.Update(assistant.Active().Folder());
     m_hasList = !word.empty() && !m_isRefused && m_isActive;
     if (word == m_query && known == m_known) return m_hasList = m_hasList && !m_items.empty(), void();
@@ -366,9 +388,17 @@ Composer::Asked Composer::DrawField(App& app, Assistant& assistant, float width)
     m_dropsTab = ImGui::IsKeyPressed(ImGuiKey_Tab);
     if (m_isActive && !m_hasList && m_dropsTab) {
         if (ImGui::GetIO().KeyShift) {
-            const auto& modes = AgentModes();
-            const size_t now = static_cast<size_t>(&ModeOf(tab.Mode()) - modes.data()), count = 3; // the ones that are always there
-            tab.SetMode(modes[(now + 1) % count].id);
+            if (tab.ProviderId() != "claude") {
+                std::vector<ProviderModeInfo> modes = assistant.shared.ModesOf(tab.ProviderId());
+                std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name); }); // only the menu chooses that
+                const auto found = std::ranges::find(modes, tab.ModeToCome(), &ProviderModeInfo::id);
+                const size_t next = found == modes.end() ? 0 : static_cast<size_t>(found - modes.begin()) + 1;
+                tab.SetMode(modes.empty() ? "default" : modes[next % modes.size()].id);
+            } else {
+                const auto& modes = AgentModes();
+                const size_t now = static_cast<size_t>(&ModeOf(tab.Mode()) - modes.data()), count = 3; // the ones that are always there
+                tab.SetMode(modes[(now + 1) % count].id);
+            }
         } else if (text.empty() && !tab.Suggestion().empty()) {
             Change(text, {0, 0, tab.Suggestion()});
         }
@@ -407,6 +437,12 @@ Composer::Asked Composer::DrawField(App& app, Assistant& assistant, float width)
 void Composer::DrawModelMenu(App& app, Assistant& assistant) {
     if (!BeginMenuPopup("##model")) return;
     Conversation& tab = assistant.Active();
+    const auto installed = assistant.shared.InstalledProviders();
+    if (installed.size() > 1) {
+        ImGui::SeparatorText("Provider");
+        for (const ProviderSpec* spec : installed)
+            if (MenuEntry(spec->name.c_str(), tab.ProviderId() == spec->id ? icon::kCheck : "")) tab.SetProvider(spec->id), m_wantsFocus = true;
+    }
     if (tab.HasOtherModel()) {
         DrawOtherModels(app, assistant, m_otherModel);
         return ImGui::EndPopup();
@@ -434,6 +470,21 @@ void Composer::DrawModelMenu(App& app, Assistant& assistant) {
 void Composer::DrawModeMenu(Assistant& assistant) {
     if (!BeginMenuPopup("##mode")) return;
     Conversation& tab = assistant.Active();
+    if (tab.ProviderId() != "claude") {
+        for (const ProviderModeInfo& mode : assistant.shared.ModesOf(tab.ProviderId())) {
+            const bool isChosen = mode.id == tab.Mode() || (tab.Mode().empty() && mode.id == "default");
+            if (MenuEntry(mode.name.c_str(), isChosen ? icon::kCheck : "", mode.id == "default" ? "Shift+Tab" : nullptr)) tab.SetMode(mode.id), m_wantsFocus = true;
+            if (!mode.description.empty()) {
+                PushText(nullptr, metric::kTinyText);
+                ImGui::SetCursorPos({ImGui::GetCursorPosX() + Px(24), ImGui::GetCursorPosY() - Px(metric::kGap)});
+                Tinted(mode.description.c_str(), color::kFaint);
+                ImGui::PopFont();
+            }
+            ImGui::Dummy({0, Px(2)});
+        }
+        ImGui::EndPopup();
+        return;
+    }
     const auto model = std::ranges::find(assistant.shared.models, tab.Model().empty() ? "default" : tab.Model(), &ModelChoice::value);
     for (const AgentMode& mode : AgentModes()) {
         const std::string_view id = mode.id;
@@ -484,9 +535,9 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
     PutMenuOverLast(false);
     DrawModelMenu(app, assistant);
 
-    const AgentMode& mode = ModeOf(tab.Mode());
+    const std::string modeTitle = TitleOfMode(assistant, tab.Mode());
     const char* modeIcon = tab.Mode() == "plan" ? icon::kListTodo : tab.Mode() == "acceptEdits" ? icon::kPencil : tab.Mode() == "bypassPermissions" ? icon::kTriangleAlert : icon::kShieldCheck;
-    std::string modeText = Labeled(modeIcon, mode.title);
+    std::string modeText = Labeled(modeIcon, modeTitle);
     const float send = Px(metric::kField);
     ImGui::SameLine();
     // In a narrow group the icon alone says the mode, as the text would go under the button that sends.
@@ -502,7 +553,7 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
     if (document && room > Px(44)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
         const std::string shown = FooterWidth(sees) <= room ? sees : isHidden ? icon::kEyeOff : icon::kEye;
-        if (FooterButton("sees", shown, isHidden ? "Claude does not know what is open or selected. Click to tell it" : "Claude knows what is open and selected with each message. Click to keep it out", isHidden ? color::kFaint : color::kMuted)) {
+        if (FooterButton("sees", shown, isHidden ? "The agent does not know what is open or selected. Click to tell it" : "The agent knows what is open and selected with each message. Click to keep it out", isHidden ? color::kFaint : color::kMuted)) {
             if (selection && attaches) assistant.hidesSelection = !assistant.hidesSelection;
             else GetSettings().layers.editor["agent.attach"] = !attaches;
         }

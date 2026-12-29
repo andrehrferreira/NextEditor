@@ -18,10 +18,9 @@ constexpr std::string_view kWithPlace[] = {"click", "double", "right", "drag", "
 constexpr std::string_view kOthers[] = {"wheel", "hold", "release", "key", "type"};
 
 /// Reads a position, or the name of an item in quotes. Returns what is wrong with it.
-std::string ReadPlace(std::istringstream& words, ImVec2& place) {
+std::string ReadPlace(std::istringstream& words, ImVec2& place, std::string& name) {
     if ((words >> std::ws).peek() != '"') return words >> place.x >> place.y ? "" : "a place is two numbers, or a name in quotes";
     words.get();
-    std::string name;
     std::getline(words, name, '"');
     const std::optional<ImVec2> found = FindItem(name);
     if (!found) return "nothing on the window is named " + name;
@@ -67,9 +66,11 @@ std::string Hands::Begin(const std::string& step) {
         return "";
     }
     ImVec2 from, to;
+    std::string goal;
+    m_item.clear();
     const bool isDrag = verb.starts_with("drag");
-    if (const std::string problem = ReadPlace(words, from); !problem.empty()) return problem;
-    if (const std::string problem = isDrag ? ReadPlace(words, to) : ""; !problem.empty()) return problem;
+    if (const std::string problem = ReadPlace(words, from, m_item); !problem.empty()) return problem;
+    if (const std::string problem = isDrag ? ReadPlace(words, to, goal) : ""; !problem.empty()) return problem;
     m_button = verb.ends_with("right") ? ImGuiMouseButton_Right : verb == "drag-middle" ? ImGuiMouseButton_Middle : ImGuiMouseButton_Left;
     Queue(from, -1);
     if (verb == "press-right") Queue(from, 1);
@@ -82,10 +83,21 @@ std::string Hands::Begin(const std::string& step) {
     return "";
 }
 
+ImVec2 Hands::Next() const {
+    if (m_moves.empty()) return {};
+    const std::optional<ImVec2> found = m_item.empty() ? std::nullopt : FindItem(m_item);
+    return found ? *found : ImVec2(m_moves.front().x, m_moves.front().y);
+}
+
 bool Hands::Advance() {
     if (m_moves.empty()) return false;
+    const ImVec2 place = Next();
+    const Move old = m_moves.front();
+    for (Move& each : m_moves) // what follows at the same place goes along
+        if (each.x == old.x && each.y == old.y) each.x = place.x, each.y = place.y;
     const Move move = m_moves.front();
     m_moves.erase(m_moves.begin());
+    if (move.down >= 0) m_item.clear();
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(move.x, move.y);
     if (move.down < 0) return true;

@@ -10,9 +10,23 @@ namespace next {
 
 class App;
 class Conversation;
+struct BackgroundTask;
+struct RunningAgent;
 
 /// Name of the tab.
 inline constexpr std::string_view kBoardDocument = "Board";
+
+/// Something that goes on now, in words that the person understands.
+struct BoardWork {
+    std::string title;
+    /// One line: what it does now.
+    std::string text;
+    /// The agent or the command in the background that does it, as the conversation named it. It is shown while that works.
+    /// Empty for work that only the conversation knows, which stays until it takes it away.
+    std::string agent;
+    bool IsOf(const RunningAgent& running) const;
+    bool IsOf(const BackgroundTask& task) const;
+};
 
 /// Something that waits for the person.
 struct BoardItem {
@@ -45,13 +59,14 @@ struct BoardPart {
     /// The tab of the conversation, such as "agent:2", and its session. The number of a tab can go to another conversation.
     std::string chat;
     std::string session;
+    std::vector<BoardWork> work;
     std::vector<BoardItem> waiting;
     std::vector<std::string> queue;
     std::vector<BoardLine> lines;
 };
 
-/// What waits for the person, and what comes next, for the conversations of this window. The agents at work are not kept
-/// here: the page takes them from the conversations. An answer is a word of the person, so only the page gives one.
+/// What goes on, what waits for the person, and what comes next, for the conversations of this window. Which agents work is
+/// not kept here: the page takes that from the conversations. An answer is a word of the person, so only the page gives one.
 class Board {
 public:
     /// The file of this folder, in the data of the editor and never in the project. Empty keeps nothing. A window that is
@@ -62,8 +77,11 @@ public:
     /// Writes what is not in the file yet, before the window ends.
     void Keep();
     /// What the tool of the agents changes: only the lists that are `given`. Throws std::runtime_error with what is wrong.
-    void Change(const App& app, const Conversation& chat, const Json& given);
+    /// Returns what the conversation has to know about it, empty for nothing.
+    std::string Change(const App& app, const Conversation& chat, const Json& given);
 
+    /// What this conversation put here. Null for nothing.
+    BoardPart* PartOf(const App& app, const Conversation& chat);
     /// The parts whose conversations are open, in the order of their tabs.
     std::vector<BoardPart*> Parts(const App& app);
     /// How many things have no answer yet.

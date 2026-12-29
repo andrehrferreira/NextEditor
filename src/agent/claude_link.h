@@ -105,6 +105,8 @@ private:
 bool OpenLogin(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& account, bool isLogin);
 /// Asks who is logged in with a folder. It answers with one JSON and ends.
 bool AskStatus(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& account);
+/// System prompt shared across agent providers describing NextEditor context.
+const char* EditorAgentRole();
 /// A new name for a conversation or a message.
 std::string NewUuid();
 

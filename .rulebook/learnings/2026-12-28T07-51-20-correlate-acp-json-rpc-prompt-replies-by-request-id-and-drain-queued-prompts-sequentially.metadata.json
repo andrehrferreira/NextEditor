@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-28T07-51-20-correlate-acp-json-rpc-prompt-replies-by-request-id-and-drain-queued-prompts-sequentially",
+  "title": "Correlate ACP JSON-RPC prompt replies by request ID and drain queued prompts sequentially",
+  "content": "Cause: AgyLink treated any unregistered JSON-RPC response (e.g. session/set_model, session/set_mode) as completion of session/prompt, emitting a bogus result and dropping the real response; FlushWaiting also tried to send all queued prompts at once and never ran after turn completion. Fix: track m_activePromptId for session/prompt and pop one waiting prompt in FlushWaiting() when a turn completes.",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-28T07:51:20.523Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-28T07:51:20.523Z",
+  "technique": "native-editor",
+  "check": "Run python -m unittest test_agy.py (covers control acks, deny, always, cancel, error results, meta turnUsage, and sequential queueing)."
+}

@@ -32,7 +32,7 @@ After a crash (`--after-crash`) the mods wait until the person turns them on, be
 
 | Name | Does |
 |------|------|
-| `command(id, title, run, board=False)` | Adds a command to the palette. `run` takes no arguments. With `board=True` it is also a button on the [board](board.md), such as to open a program of the project |
+| `command(id, title, run, board=False)` | Adds a command to the palette. `run` takes no arguments. With `board=True` it is also a button at the top of the [board](board.md), such as to open a program of the project |
 | `panel(title, draw, floating=False)` | Adds a panel, as a tab beside the conversation ([Panels](#panels)). `draw` runs in every frame while it is on the screen, and not while it is closed or behind another tab. The palette gets **Show** / **Hide** *title*, with the id `<mod>/panel/<title>` |
 | `on(event, run)` | Calls `run` when something happens (table below) |
 | `call(operation, then=None, **parameters)` | An operation of the editor, one of `nexteditor --operations`, and returns its answer |

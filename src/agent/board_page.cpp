@@ -12,11 +12,13 @@
 #include <format>
 #include <imgui.h>
 #include <imgui_stdlib.h>
+#include <optional>
+#include <vector>
 
 namespace next {
 namespace {
 
-constexpr float kMostWide = 760, kMark = 22;
+constexpr float kMostWide = 760, kMark = 26;
 /// A click this soon after an item came was for what was there before, in seconds.
 constexpr double kSettles = 0.5;
 
@@ -77,34 +79,108 @@ bool Choice(const std::string& text, float left) {
 
 ImU32 TintOf(const std::string& look) { return look == "good" ? color::kGreen : look == "warning" ? color::kGold : look == "bad" ? color::kRed : color::kMuted; }
 
-/// A face, a name and what it does now. A click opens its conversation.
-void DrawWorker(App& app, const std::string& id, const std::string& chat, const AgentFace& face, const std::string& name, const std::string& doing) {
+/// One thing that goes on now.
+struct WorkRow {
+    std::string id;
+    std::string title;
+    std::string text;
+    /// The technical name and what it does, for the tooltip. Empty when the row has all of it.
+    std::string tip;
+    /// None for work that no agent does, which has a dot.
+    std::optional<AgentFace> face;
+    bool isAsking = false;
+};
+
+/// What goes on in one conversation.
+struct WorkPart {
+    std::string chat;
+    std::string title;
+    std::vector<WorkRow> rows;
+    /// The conversation itself, when it works or asks.
+    std::optional<WorkRow> own;
+};
+
+WorkPart WorkPartOf(App& app, const Conversation& tab) {
+    WorkPart part{app.chat.TabName(tab), tab.Title().empty() ? "New conversation" : tab.Title(), {}, {}};
+    const std::vector<RunningAgent>& agents = tab.Lines().Agents();
+    std::vector<const BackgroundTask*> tasks = tab.Lines().Background().Shown();
+    std::erase_if(tasks, [](const BackgroundTask* task) { return task->ended.has_value(); });
+    const BoardPart* board = app.board.PartOf(app, tab);
+    const std::vector<BoardWork> told = board ? board->work : std::vector<BoardWork>();
+    const auto doingOf = [&](const RunningAgent& agent) { return DoingOf(app, agent, tab.Lines().FindTool(agent.tool)); };
+    const auto isTold = [&](const auto& worker) { return std::ranges::any_of(told, [&](const BoardWork& work) { return work.IsOf(worker); }); };
+
+    bool hasOwnWords = false;
+    for (const BoardWork& work : told) {
+        WorkRow row{std::format("{}/work{}", part.chat, part.rows.size()), work.title, work.text, "", {}};
+        const auto agent = std::ranges::find_if(agents, [&](const RunningAgent& each) { return work.IsOf(each); });
+        const auto task = std::ranges::find_if(tasks, [&](const BackgroundTask* each) { return work.IsOf(*each); });
+        if (agent != agents.end()) row.tip = agent->name + "\n" + doingOf(*agent), row.face = FaceOf(agent->name);
+        else if (task != tasks.end()) row.tip = (*task)->about + "\n" + StateText(**task);
+        else if (!work.agent.empty()) continue;
+        else hasOwnWords = true;
+        part.rows.push_back(std::move(row));
+    }
+    for (const RunningAgent& agent : agents) {
+        if (!isTold(agent)) part.rows.push_back({part.chat + "/" + agent.task, agent.about.empty() ? agent.name : agent.about, doingOf(agent), agent.name, FaceOf(agent.name)});
+    }
+    for (const BackgroundTask* task : tasks) {
+        // An agent that waits for its command says so in its own row.
+        const bool isOfAgent = !task->owner.empty() && std::ranges::contains(agents, task->owner, &RunningAgent::task);
+        if (!isOfAgent && !isTold(*task)) part.rows.push_back({part.chat + "/" + task->id, task->about.empty() ? "A command in the background" : task->about, StateText(*task), "", {}});
+    }
+    // What it wrote about its own work says more than "Working".
+    if (!tab.Questions().empty()) part.own = WorkRow{part.chat, part.title, "Asks you something", "", MainFace(), true};
+    else if (tab.IsWorking() && !hasOwnWords) part.own = WorkRow{part.chat, part.title, "Working", "", MainFace()};
+    return part;
+}
+
+/// A face or a dot, what it is, and under it what it does now. A click opens its conversation.
+void DrawWork(App& app, const WorkRow& row, const std::string& chat) {
     const ImVec2 from = ImGui::GetCursorScreenPos();
     const float left = ImGui::GetCursorPosX(), width = ImGui::GetContentRegionAvail().x;
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->ChannelsSplit(2);
     draw->ChannelsSetCurrent(1);
-    DrawFace(draw, {from.x + Px(10), from.y + Px(metric::kLine) / 2}, Px(18), face);
-    ImGui::SetCursorPosX(left + Px(kMark + 6));
+    const ImVec2 mark{from.x + Px(9), from.y + ImGui::GetTextLineHeight() / 2 + Px(1.5f)};
+    if (row.face) DrawFace(draw, mark, Px(18), *row.face);
+    else draw->AddCircleFilled(mark, Px(4), color::kBlue);
+    ImGui::SetCursorPosX(left + Px(kMark));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(metric::kMargin), Px(3)));
     ImGui::BeginGroup();
     PushText(GetFonts().bold, metric::kText);
-    Wrapped(name, color::kText);
+    Wrapped(row.title, color::kBlue);
     ImGui::PopFont();
-    if (!doing.empty()) Wrapped(doing, color::kMuted);
+    if (!row.text.empty()) Wrapped(row.text, row.isAsking ? color::kGold : color::kText);
     ImGui::EndGroup();
+    ImGui::PopStyleVar();
     const float height = ImGui::GetItemRectSize().y;
     const ImVec2 next = ImGui::GetCursorPos();
     ImGui::SetCursorScreenPos(from);
-    ImGui::PushID(id.c_str());
-    if (ImGui::InvisibleButton("##worker", {width, height})) app.OpenDocument(chat);
+    ImGui::PushID(row.id.c_str());
+    if (ImGui::InvisibleButton("##work", {width, height})) app.OpenDocument(chat);
     ImGui::PopID();
-    NameItem(name);
-    Tooltip("Open the conversation");
+    NameItem(row.title);
+    Tooltip((row.tip + (row.tip.empty() ? "" : "\n") + "Click to open the conversation").c_str());
     draw->ChannelsSetCurrent(0);
-    if (ImGui::IsItemHovered()) draw->AddRectFilled({from.x - Px(4), from.y - Px(2)}, {from.x + width, from.y + height + Px(2)}, color::kHover, Px(metric::kSmallCorner));
+    if (ImGui::IsItemHovered()) draw->AddRectFilled({from.x - Px(4), from.y - Px(3)}, {from.x + width, from.y + height + Px(3)}, color::kHover, Px(metric::kSmallCorner));
     draw->ChannelsMerge();
     ImGui::SetCursorPos(next);
-    ImGui::Dummy({0, 0});
+    Space(2);
+}
+
+void DrawWorkParts(App& app, const std::vector<WorkPart>& parts) {
+    for (const WorkPart& part : parts) {
+        // With several conversations each one is the heading of its work.
+        const bool isHeading = parts.size() > 1;
+        if (isHeading && part.own) DrawWork(app, *part.own, part.chat);
+        else if (isHeading) Muted(part.title.c_str()), NameItem(part.title);
+        if (isHeading) ImGui::Indent(Px(kMark));
+        for (const WorkRow& row : part.rows) DrawWork(app, row, part.chat);
+        if (isHeading) ImGui::Unindent(Px(kMark));
+        else if (part.own) DrawWork(app, *part.own, part.chat);
+    }
+    if (parts.empty()) Muted("Nothing is in progress now");
 }
 
 } // namespace
@@ -170,29 +246,20 @@ void BoardPage::DrawItem(App& app, BoardItem& item, const std::string& key) {
     ImGui::PopID();
 }
 
-void BoardPage::DrawAgents(App& app) {
-    bool isAnyone = false;
-    for (const auto& tab : app.chat.Tabs()) {
-        const std::vector<RunningAgent>& agents = tab->Lines().Agents();
-        if (!tab->IsWorking() && agents.empty()) continue;
-        isAnyone = true;
-        const std::string chat = app.chat.TabName(*tab), title = tab->Title().empty() ? "New conversation" : tab->Title();
-        DrawWorker(app, chat, chat, MainFace(), title, !tab->Questions().empty() ? "Asks you something" : tab->IsWorking() ? "Working" : "Waits for its agents");
-        ImGui::Indent(Px(kMark));
-        for (const RunningAgent& agent : agents) DrawWorker(app, chat + agent.tool, chat, FaceOf(agent.name), agent.name, DoingOf(app, agent, tab->Lines().FindTool(agent.tool)));
-        ImGui::Unindent(Px(kMark));
-    }
-    if (!isAnyone) Muted("No agent works now");
-}
-
 void BoardPage::DrawButtons(App& app) {
     std::string chosen;
+    const float width = ImGui::GetContentRegionAvail().x, gap = Px(metric::kMargin);
+    float used = 0;
     for (const ModCommand& command : app.mods.Commands()) {
         if (!command.isOnBoard) continue;
+        const float wide = ImGui::CalcTextSize(Labeled(icon::kZap, command.title.c_str()).c_str()).x + 2 * ImGui::GetStyle().FramePadding.x;
+        if (used > 0 && used + gap + wide <= width) ImGui::SameLine(0, gap), used += gap + wide;
+        else used = wide;
         ImGui::PushID(command.id.c_str());
         if (TextButton(icon::kZap, command.title.c_str())) chosen = command.id;
         ImGui::PopID();
     }
+    if (used > 0) Space(2);
     if (!chosen.empty()) app.mods.RunCommand(app, chosen);
 }
 
@@ -205,12 +272,20 @@ void BoardPage::Draw(App& app) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(metric::kMargin), Px(6)));
 
     const std::vector<BoardPart*> parts = app.board.Parts(app);
-    size_t agents = 0, queued = 0, items = 0;
-    for (const auto& tab : app.chat.Tabs()) agents += tab->Lines().Agents().size();
+    size_t queued = 0, items = 0;
+    std::vector<WorkPart> work;
+    std::vector<std::string> named;
+    for (const auto& tab : app.chat.Tabs()) {
+        WorkPart part = WorkPartOf(app, *tab);
+        for (const WorkRow& row : part.rows) named.push_back(row.title + ": " + row.text);
+        if (part.own) named.push_back(part.own->title + ": " + part.own->text);
+        if (part.own || !part.rows.empty()) work.push_back(std::move(part));
+    }
     for (const BoardPart* part : parts) queued += part->queue.size(), items += part->waiting.size();
     const size_t waiting = app.board.Waiting(app);
-    m_state = std::format(R"("boardWaiting":{},"boardItems":{},"boardAgents":{},"boardQueue":{},"boardOpen":{})", waiting, items, agents, queued, Quoted(m_open));
-    Muted(std::format("{} {} · {} waiting for you · {} in the queue", agents, agents == 1 ? "agent" : "agents", waiting, queued).c_str());
+    m_state = std::format(R"("boardWaiting":{},"boardItems":{},"boardAgents":{},"boardWork":{},"boardQueue":{},"boardOpen":{})", waiting, items, named.size(), Json(named).dump(-1, ' ', false, Json::error_handler_t::replace), queued, Quoted(m_open));
+    DrawButtons(app);
+    Muted(std::format("{} at work · {} waiting for you · {} in the queue", named.size(), waiting, queued).c_str());
 
     if (items) {
         Space(2);
@@ -219,7 +294,7 @@ void BoardPage::Draw(App& app) {
             for (BoardItem& item : part->waiting) DrawItem(app, item, part->chat + "/" + item.id);
     }
     Line();
-    DrawAgents(app);
+    DrawWorkParts(app, work);
     if (queued) {
         Line();
         Muted(std::format("Queue: {}", queued).c_str());
@@ -230,7 +305,6 @@ void BoardPage::Draw(App& app) {
     if (std::ranges::any_of(parts, [](const BoardPart* part) { return !part->lines.empty(); })) Line();
     for (const BoardPart* part : parts)
         for (const BoardLine& line : part->lines) Entry(line.look == "good" ? "▼" : line.look.empty() ? "–" : "▲", line.text, TintOf(line.look), line.look.empty() ? color::kMuted : color::kText);
-    DrawButtons(app);
 
     ImGui::PopStyleVar();
     ImGui::EndChild();

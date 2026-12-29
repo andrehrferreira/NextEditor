@@ -469,8 +469,171 @@ class SourceControlTest(FolderTest):
         self.assertEqual(((self.folder / "src/kept.txt").read_text(encoding="utf-8"), (self.folder / "new.txt").exists()), ("kept\n", False))
 
     def test_file_opens_by_its_path_also_from_a_folder_inside(self):
-        states = play(*self.SHOW, 'click "side/kept.txt"', "wait 5", "state", 'click "side/new.txt"', "wait 5", "state", folder=self.folder / "src")
-        self.assertEqual([state["document"] for state in states], ["kept.txt", (self.folder / "new.txt").as_posix()])
+        states = play(*self.SHOW, 'click "side/kept.txt"', "wait 10", 'until "diffAdded":1', "state", 'click "side/new.txt"', "wait 10", 'until "diffAdded":1', "state", folder=self.folder / "src")
+        self.assertEqual([state["document"] for state in states], ["diff:kept.txt", "diff:" + (self.folder / "new.txt").as_posix()])
+        self.assertEqual([(state["diffAdded"], state["diffRemoved"]) for state in states], [(1, 1), (1, 0)])
+
+    def test_clicking_change_opens_diff_and_toggles_inline_and_opens_file(self):
+        sbs, inline, opened = self.play(
+            *self.SHOW,
+            'click "side/kept.txt"',
+            'until "diffAdded":1',
+            "state",
+            'click "Inline"',
+            "wait 5",
+            "state",
+            'click "Open File"',
+            "wait 5",
+            "state",
+        )
+        self.assertEqual((sbs["diffPath"], sbs["diffSideBySide"], sbs["diffAdded"], sbs["diffRemoved"]), ("src/kept.txt", True, 1, 1))
+        self.assertEqual((inline["diffSideBySide"], inline["diffAdded"], inline["diffRemoved"]), (False, 1, 1))
+        self.assertEqual(opened["document"], "src/kept.txt")
+
+    def test_branch_create_switch_and_history_show_commits(self):
+        created = self.play(
+            *self.SHOW,
+            'click "side/trunk"',
+            "wait 5",
+            'click "##new-branch"',
+            "type feat-x",
+            'click "Create"',
+            'until "branch":"feat-x"',
+            "wait 5",
+            "names",
+            "state",
+        )
+        self.assertEqual(created[1]["branch"], "feat-x")
+        self.assertTrue(any("First" in label for label in names(created[0], "side")))
+        switched = self.play(
+            *self.SHOW,
+            'click "side/feat-x"',
+            "see trunk",
+            'click "trunk"',
+            'until "branch":"trunk"',
+            "state",
+        )[-1]
+        self.assertEqual(switched["branch"], "trunk")
+
+    def test_history_commit_expands_files_and_opens_diff(self):
+        opened = self.play(
+            *self.SHOW,
+            *self.press("new.txt", "Stage Changes"),
+            "see side/Staged Changes (1)",
+            'click "side/##message"',
+            "type Added new",
+            'click "side/Commit"',
+            'until "changes":1',
+            'see side/Added new',
+            'click "side/Added new"',
+            'see side/new.txt',
+            'click "side/new.txt"',
+            'until "diffAdded":1',
+            "state",
+        )[-1]
+        self.assertEqual(opened["diffPath"], "new.txt")
+        self.assertGreater(opened["diffAdded"], 0)
+
+    def commit(self, subject, **files):
+        """A commit of these files, each with one line. In a name, __ is a point."""
+        for name, text in files.items():
+            self.git("add", self.write(name.replace("__", "."), text).name)
+        self.git("commit", "--quiet", "-m", subject)
+
+    def commit_in_the_panel(self, subject):
+        return *self.press("new.txt", "Stage Changes"), "see side/Staged Changes (1)", 'click "side/##message"', f"type {subject}", 'click "side/Commit"', 'until "changes":1'
+
+    def test_names_with_accents_brackets_and_two_dots(self):
+        self.write("ação [1].txt", "one\n"), self.write("..notes/x.txt", "one\n")
+        self.git("add", "ação [1].txt", "..notes/x.txt")
+        self.git("commit", "--quiet", "-m", "Names"), self.git("branch", "revisão")
+        for name, path in (("ação [1].txt", "ação [1].txt"), ("x.txt", "..notes/x.txt")):
+            with self.subTest(path):
+                state = self.play(*self.SHOW, "see side/Names", 'click "side/Names"', f"see side/{name}", f'click "side/{name}"', 'until "diffAdded":1', "state")[0]
+                self.assertEqual((state["diffPath"], state["diffAdded"], state["diffRemoved"]), (path, 1, 0))
+        self.play(*self.SHOW, 'click "side/trunk"', "see revisão", 'click "revisão"', 'until "branch":"revisão"')
+        self.assertEqual(self.git("branch", "--show-current"), "revisão")
+
+    def test_commit_without_a_branch_is_not_in_the_list_of_branches(self):
+        self.git("switch", "--quiet", "--detach")
+        commit = self.play('until "changes":2', "state")[0]["branch"]
+        self.assertTrue(self.git("rev-parse", "HEAD").startswith(commit))
+        shown = self.play(*self.SHOW, f'click "side/{commit}"', "see trunk", "names")[0]
+        self.assertEqual([name for _, name, *_ in shown["names"] if "detached" in name or name.startswith("(")], [])
+
+    def test_merge_commit_lists_what_it_brought(self):
+        self.git("switch", "--quiet", "-c", "other")
+        self.commit("On the other", brought__txt="one\n")
+        self.git("switch", "--quiet", "trunk")
+        self.commit("On the trunk", ours__txt="one\n")
+        self.git("merge", "--quiet", "--no-ff", "-m", "Joined", "other")
+        shown = names(self.play(*self.SHOW, "see side/Joined", 'click "side/Joined"', "see side/brought.txt", "wait 5", "names")[0], "side")
+        self.assertEqual((shown.count("brought.txt"), shown.count("ours.txt")), (1, 0))
+
+    def test_marks_of_the_lines_follow_the_commit(self):
+        done = self.play("open src/kept.txt", 'until "marks":[0,1,0]', *self.SHOW, *self.press("kept.txt", "Stage Changes"), "see side/Staged Changes (1)", 'click "side/##message"', "type Second",
+                         'click "side/Commit"', 'until "marks":[0,0,0]', "state")[0]
+        self.assertEqual((done["document"], self.git("log", "-1", "--format=%s")), ("src/kept.txt", "Second"))
+
+    def test_marks_of_names_with_brackets_and_two_dots(self):
+        self.write("[id].ts", "one\ntwo\n"), self.write("..notes/x.txt", "one\ntwo\n")
+        self.git("add", "[id].ts", "..notes/x.txt")
+        self.git("commit", "--quiet", "-m", "Names")
+        for name in ("[id].ts", "..notes/x.txt"):
+            with self.subTest(name):
+                self.write(name, "one\nother\nthree\n")
+                self.play(f"open {name}", 'until "marks":[1,1,0]')
+
+    def test_tabs_and_the_mark_of_the_file_are_no_change(self):
+        for name, text in (("tabs.txt", "one\n\ttwo\n\t\tthree\n"), ("mark.txt", "\ufeffone\ntwo\nthree\n")):
+            with self.subTest(name):
+                self.write(name, text), self.git("add", name)
+                self.git("commit", "--quiet", "-m", name)
+                self.write(name, text.replace("three", "other"))
+                self.play(f"open {name}", 'until "marks":[0,1,0]')
+                self.play(f"open {name}", 'until "marks":[0,1,0]', extra=["--set", "code.indent=2"])
+
+    def test_large_file_is_compared_beside_the_window(self):
+        self.commit("Large", large__txt="".join(f"line {i}\n" for i in range(3000)))
+        self.write("large.txt", "".join(f"other {i}\n" for i in range(3000)))
+        self.play("open large.txt", 'until "marks":"comparing"', 'until "marks":[0,3000,0]')
+
+    def test_open_commit_keeps_its_files_when_there_is_a_new_one(self):
+        self.commit("Old", old__txt="one\n")
+        shown = names(self.play(*self.SHOW, "see side/Old", 'click "side/Old"', "see side/old.txt", *self.commit_in_the_panel("Newer"), "see side/Newer", "wait 10", "names")[0], "side")
+        self.assertIn("old.txt", shown)
+
+    def test_two_commits_opened_one_after_the_other(self):
+        self.commit("One", one__txt="one\n"), self.commit("Two", two__txt="one\n")
+        shown = names(self.play(*self.SHOW, "see side/One", 'click "side/One"', 'click "side/Two"', "see side/two.txt", "names")[0], "side")
+        self.assertNotIn("one.txt", shown)
+
+    def test_pull_brings_the_commits_and_the_history_shows_them(self):
+        remote, other = self.place / "remote.git", self.place / "other"
+        self.git("init", "--quiet", "--bare", "--initial-branch=trunk", str(remote))
+        self.git("remote", "add", "origin", str(remote)), self.git("push", "--quiet", "-u", "origin", "trunk")
+        self.git("clone", "--quiet", str(remote), str(other))
+        (other / "theirs.txt").write_text("one\n", encoding="utf-8")
+        self.git("-C", str(other), "add", "theirs.txt")
+        self.git("-C", str(other), "-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "--quiet", "-m", "From the other")
+        self.git("-C", str(other), "push", "--quiet")
+        state = self.play("run side.changes", "see side/Changes (2)", "see side/First", 'click "side/Pull"', "see side/From the other", "run side.files", "see side/theirs.txt", 'until "changes":2', "state")[0]
+        self.assertEqual((state["changes"], (self.folder / "theirs.txt").read_text(encoding="utf-8")), (2, "one\n"))
+
+    def follow_a_silent_remote(self):
+        """A remote that does not answer: the program in the place of ssh only waits."""
+        for name, value in {"remote.origin.url": "ssh://example.invalid/x", "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*", "branch.trunk.remote": "origin", "branch.trunk.merge": "refs/heads/trunk",
+                            "core.sshCommand": "sleep 60 #", "ssh.variant": "simple"}.items():
+            self.git("config", name, value)
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+
+    def test_pull_stops_when_the_person_says_so(self):
+        self.follow_a_silent_remote()
+        self.play("run side.changes", "see side/Changes (2)", 'click "side/Pull"', "see side/Stop Pull", 'click "side/Stop Pull"', "see side/The pull was stopped. No file was changed", "see side/Pull")
+
+    def test_pull_ends_after_its_longest_time(self):
+        self.follow_a_silent_remote()
+        self.play("run side.changes", "see side/Changes (2)", 'click "side/Pull"', "see side/The pull was ended because it took longer than 0.02 minutes. No file was changed", extra=["--set", "git.pull-minutes=0.02"])
 
     def test_empty_box_of_the_message_has_a_hint(self):
         self.place.joinpath("pictures").mkdir()

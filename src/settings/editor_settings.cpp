@@ -77,6 +77,7 @@ void SettingsEditor::Draw(App& app) {
 bool SettingsEditor::IsShown(const Setting& setting) const {
     if (setting.isHidden) return false;
     if (setting.userOnly && m_layer == SettingLayer::Project) return false;
+    if (!kOthersAreReady && setting.id == kProviderSetting) return false;
     if (m_onlyChanged && !IsChanged(setting)) return false;
     return Matches(setting.title, m_filter) || Matches(setting.detail, m_filter) || Matches(setting.id, m_filter);
 }
@@ -213,7 +214,42 @@ void SettingsEditor::DrawControl(App& app, const Setting& setting) {
         break;
     }
     case SettingType::Keys: DrawKeys(app, setting); break;
-    case SettingType::Text: DrawText(setting); break;
+    case SettingType::Text: {
+        if (setting.id != "agent.model") {
+            const std::string before = std::get<std::string>(value);
+            DrawText(setting);
+            if (setting.id == "agent.acp-agents" && GetSettings().Text("agent.acp-agents") != before) app.chat.FindProgram();
+            break;
+        }
+        const std::string current = std::get<std::string>(value);
+        const std::string provider = GetSettings().Text("agent.provider");
+        const ProviderSpec* spec = app.chat.shared.FindProviderByName(provider);
+        const std::string providerId = spec && !spec->program.empty() ? spec->id
+                                       : !app.chat.shared.InstalledProviders().empty() ? app.chat.shared.InstalledProviders().front()->id
+                                                                                       : std::string("claude");
+        const bool isClaude = providerId == "claude";
+        const auto& loaded = app.chat.shared.ModelsOf(providerId);
+        std::vector<std::pair<std::string, std::string>> choices = {{"", "Default model"}};
+        if (!loaded.empty()) {
+            for (const ModelChoice& model : loaded)
+                if (!model.value.empty()) choices.emplace_back(model.value, model.name.empty() ? model.value : model.name);
+        } else if (isClaude) {
+            choices.emplace_back("opus", "Opus");
+            choices.emplace_back("sonnet", "Sonnet");
+            choices.emplace_back("haiku", "Haiku");
+        }
+        const auto match = std::ranges::find(choices, current, &std::pair<std::string, std::string>::first);
+        const std::string shown = match != choices.end() ? match->second : current;
+        if (!BeginSelect("##value", shown.c_str())) break;
+        for (const auto& [id, label] : choices) {
+            if (ImGui::Selectable(label.c_str(), id == current)) Change(setting, id);
+            if (!id.empty() && id != label) Tooltip(id.c_str());
+        }
+        if (!current.empty() && match == choices.end())
+            if (ImGui::Selectable(current.c_str(), true)) Change(setting, current);
+        ImGui::EndCombo();
+        break;
+    }
     }
 }
 

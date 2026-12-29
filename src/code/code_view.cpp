@@ -444,7 +444,7 @@ void CodeView::DrawProblem(const Layout& layout, const CodeProblem& problem) con
     draw->AddText({to + layout.cell.x * 3, top + inset}, IM_COL32(200, 120, 115, 255), problem.text.c_str());
 }
 
-void CodeView::DrawText(const Layout& layout, const std::vector<CodeProblem>& problems) {
+void CodeView::DrawText(const Layout& layout, const std::vector<CodeProblem>& problems, const CodeDiffMarks* diff) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 window = ImGui::GetWindowPos();
     const Position cursor = m_buffer.cursor;
@@ -468,6 +468,23 @@ void CodeView::DrawText(const Layout& layout, const std::vector<CodeProblem>& pr
         const bool isWrong = std::ranges::contains(problems, line + 1, &CodeProblem::line);
         const float x = window.x + layout.gutter - Px(18) - static_cast<float>(number.size()) * layout.cell.x;
         draw->AddText({x, layout.Top(line) + (layout.cell.y - ImGui::GetFontSize()) * 0.5f}, isWrong ? color::kRed : line == cursor.line ? kCurrentNumber : kLineNumber, number.c_str());
+        if (diff && static_cast<size_t>(line) < diff->lines.size()) {
+            const LineChange mark = diff->lines[static_cast<size_t>(line)];
+            if (mark != LineChange::None) {
+                const float barX = window.x + layout.gutter - Px(12);
+                const float top = layout.Top(line);
+                const ImU32 tint = mark == LineChange::Added ? color::kGreen : color::kBlue;
+                draw->AddRectFilled({barX, top}, {barX + Px(3), top + layout.cell.y}, tint);
+            }
+        }
+    }
+    if (diff) {
+        const float barX = window.x + layout.gutter - Px(12);
+        for (const int after : diff->deletedAfter) {
+            if (after < layout.firstLine - 1 || after > layout.lastLine) continue;
+            const float y = after < 0 ? layout.Top(0) : layout.Top(after) + layout.cell.y;
+            draw->AddTriangleFilled({barX, y - Px(3)}, {barX + Px(5), y}, {barX, y + Px(3)}, color::kRed);
+        }
     }
 }
 
@@ -551,7 +568,7 @@ void CodeView::Scroll(const Layout& layout, float cursorX) {
 
 float CodeView::LineHeight() { return ImFloor(Px(GetSettings().Number("code.text-size") * GetSettings().Number("code.line-height") / 100)); }
 
-bool CodeView::Draw(const std::vector<CodeProblem>& problems, const char* run) {
+bool CodeView::Draw(const std::vector<CodeProblem>& problems, const char* run, const CodeDiffMarks* diff) {
     Refresh();
     const ImVec2 area = ImGui::GetContentRegionAvail(), corner = ImGui::GetCursorScreenPos();
     if (area.x < 1 || area.y < 1) return false;
@@ -588,7 +605,7 @@ bool CodeView::Draw(const std::vector<CodeProblem>& problems, const char* run) {
     const float cursorX = static_cast<float>(ColumnOf(m_buffer.cursor)) * layout.cell.x;
     Scroll(layout, cursorX);
     ReadUpTo(layout.lastLine);
-    DrawText(layout, problems);
+    DrawText(layout, problems, diff);
     ImGui::Dummy({layout.gutter + static_cast<float>(m_longest + 8) * layout.cell.x, static_cast<float>(lines + 4) * layout.cell.y});
     const ImVec2 below(layout.origin.x + cursorX, layout.Top(m_buffer.cursor.line) + layout.cell.y + Px(2));
     ImGui::PopFont();

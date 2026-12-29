@@ -2,6 +2,7 @@
 
 Build first (zig build). NEXTEDITOR_PROGRAM names another build. Everything that a test writes stays in zig-out/tests.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,7 +74,8 @@ class FolderTest(unittest.TestCase):
     """Each test gets an empty folder of its own, with the store of the editor beside it."""
 
     def setUp(self):
-        self.place = FOLDERS / f"{type(self).__name__}-{self._testMethodName}"
+        short = hashlib.sha1(f"{type(self).__name__}-{self._testMethodName}".encode()).hexdigest()[:10]
+        self.place = FOLDERS / f"t-{short}"
         remove(self.place)
         self.folder, self.store = self.place / "folder", self.place / "store"
         self.folder.mkdir(parents=True)

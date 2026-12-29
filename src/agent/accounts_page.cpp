@@ -93,6 +93,65 @@ void AccountsPage::Open(Assistant& assistant) {
     m_problem.clear(), m_isRenaming = m_isLeaving = false;
     Accounts& accounts = assistant.shared.accounts;
     for (const auto& account : accounts.All()) accounts.AskStatus(*account), accounts.AskUsage(*account);
+    if (!assistant.shared.agyProgram.empty() && !m_agyAskingUsage) {
+        m_agyUsageBuffer.clear();
+        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.agyProgram);
+    }
+}
+
+void AccountsPage::UpdateAntigravity(Assistant& assistant) {
+    if (!m_agyAskingUsage) return;
+    const bool isAlive = m_agyUsage.IsRunning();
+    for (const std::string& line : m_agyUsage.ReadLines()) m_agyUsageBuffer += line + "\n";
+    if (!isAlive && !m_agyUsage.IsRunning()) {
+        m_agyAskingUsage = false;
+        const auto parsed = AgyLink::ParseUsage(m_agyUsageBuffer);
+        if (!parsed.empty()) assistant.shared.agyLimits = parsed, assistant.shared.agyUsageRead = Now();
+    }
+}
+
+void AccountsPage::DrawAntigravity(App& app, Assistant& assistant) {
+    if (assistant.shared.agyProgram.empty()) return;
+    UpdateAntigravity(assistant);
+    if (m_agyAskingUsage) app.host.Wake();
+    ImGui::SeparatorText("Antigravity");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(10)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(metric::kCorner));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kSurface);
+    ImGui::BeginChild("##agy_account", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    PushText(GetFonts().bold, metric::kText);
+    Tinted("Antigravity CLI", color::kText);
+    ImGui::PopFont();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const auto& limits = assistant.shared.agyLimits;
+    const int64_t usageRead = assistant.shared.agyUsageRead;
+    if (m_agyAskingUsage) {
+        Wrapped("Reading quota usage...", color::kFaint, metric::kTinyText);
+    } else if (limits.empty()) {
+        Wrapped("No quota information yet.", color::kFaint, metric::kTinyText);
+    } else {
+        for (const AgyUsageLimit& limit : limits) {
+            if (limit.disabled) continue;
+            DrawLimit({limit.group + " - " + limit.window, limit.used, limit.returns}, width);
+            if (limit.used >= 1.0) {
+                const std::string text = limit.returns ? "Limit reached; resets at " + ClockText(limit.returns) + "." : "Limit reached.";
+                Wrapped(text, color::kGold, metric::kTinyText);
+            }
+        }
+        if (usageRead) Wrapped(Now() - usageRead < 60 ? "Read now" : "Read " + AgoText(usageRead) + " ago", color::kFaint, metric::kTinyText);
+    }
+    ImGui::Dummy({0, Px(2)});
+    if (TextButton(icon::kRefreshCw, "Refresh")) {
+        m_agyUsageBuffer.clear();
+        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.agyProgram);
+    }
+    ImGui::SameLine();
+    if (TextButton(icon::kLogIn, "Log in")) AgyLink::OpenLogin(m_agyLogin, assistant.shared.agyProgram, true);
+    ImGui::SameLine();
+    if (TextButton(icon::kLogOut, "Log out")) AgyLink::OpenLogin(m_agyLogin, assistant.shared.agyProgram, false);
+    ImGui::EndChild();
 }
 
 void AccountsPage::DrawName(Assistant& assistant, Account& account) {
@@ -224,6 +283,69 @@ void AccountsPage::DrawNew(App&, Assistant& assistant) {
     if (!m_problem.empty()) Wrapped(m_problem, color::kRed);
 }
 
+void AccountsPage::DrawOtherProviders(App&, Assistant& assistant) {
+    for (const ProviderSpec& spec : assistant.shared.providers) {
+        if (spec.id == "claude" || spec.program.empty()) continue;
+        ImGui::PushID(spec.id.c_str());
+        ImGui::SeparatorText(spec.name.c_str());
+        ProviderAccounts& store = assistant.shared.providerAccounts;
+        const std::vector<ProviderAccount> list = store.List(spec.id);
+        const std::string activeId = store.Active(spec.id).id;
+        for (const ProviderAccount& acc : list) {
+            ImGui::PushID(acc.id.c_str());
+            const bool isUsed = acc.id == activeId;
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(8)));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(metric::kCorner));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kSurface);
+            ImGui::BeginChild("##prov_acc", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            PushText(GetFonts().bold, metric::kText);
+            Tinted(acc.name.c_str(), color::kText);
+            ImGui::PopFont();
+            if (isUsed) {
+                ImGui::SameLine();
+                Tinted("(active)", color::kBlue);
+            }
+            if (!acc.folder.empty()) Wrapped(PathText(acc.folder), color::kFaint, metric::kTinyText);
+            else Wrapped("Default CLI folder", color::kFaint, metric::kTinyText);
+            if (!isUsed && TextButton(icon::kCheck, "Use")) {
+                store.Use(spec.id, acc.id);
+                assistant.shared.hasChanged = true;
+            }
+            if (!isUsed) ImGui::SameLine();
+            if (TextButton(icon::kLogIn, "Log in")) OpenProviderLogin(m_providerLogin, spec, acc.folder, true);
+            if (!acc.id.empty()) {
+                ImGui::SameLine();
+                if (TextButton(icon::kTrash2, "Remove")) {
+                    store.Forget(spec.id, acc.id);
+                    assistant.shared.hasChanged = true;
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopID();
+        }
+        std::string& draftName = m_providerNew[spec.id];
+        const FieldRow field;
+        ImGui::SetNextItemWidth(-Px(116));
+        const bool enters = ImGui::InputTextWithHint("##new_prov", "New isolated account name", &draftName, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(draftName.empty());
+        if (TextButton(icon::kPlus, "Add", false, Px(108)) || enters) {
+            std::string problem = store.AddNew(spec.id, draftName);
+            m_providerProblem[spec.id] = problem;
+            if (problem.empty()) {
+                OpenProviderLogin(m_providerLogin, spec, store.ActiveFolder(spec.id), true);
+                draftName.clear();
+                assistant.shared.hasChanged = true;
+            }
+        }
+        ImGui::EndDisabled();
+        if (const std::string& prob = m_providerProblem[spec.id]; !prob.empty()) Wrapped(prob, color::kRed);
+        ImGui::PopID();
+    }
+}
+
 void AccountsPage::Draw(App& app, Assistant& assistant) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(metric::kMargin)));
     ImGui::BeginChild("##accounts", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -239,6 +361,8 @@ void AccountsPage::Draw(App& app, Assistant& assistant) {
     }
     DrawOffers(app, assistant);
     DrawNew(app, assistant);
+    DrawAntigravity(app, assistant);
+    DrawOtherProviders(app, assistant);
     ImGui::Dummy({0, Px(metric::kMargin)});
     Wrapped("Use only accounts that are yours. Anthropic does not allow an account to be shared with another person, and the limits of a member of a team are of that member.", color::kFaint, metric::kTinyText);
     PushText(nullptr, metric::kTinyText);

@@ -1,6 +1,9 @@
 #include "code/editor_code.h"
+#include "agent/diff.h"
 #include "app/app.h"
 #include "code/script_run.h"
+#include "platform/files.h"
+#include "platform/host.h"
 #include "settings/settings.h"
 #include "terminal/terminal.h"
 #include "ui/icons.h"
@@ -24,16 +27,31 @@ constexpr const char* kPythonCheck = "import sys\n"
                                      "try: compile(sys.stdin.read(), 'file', 'exec')\n"
                                      "except SyntaxError as error: print(error.lineno, error.msg, sep='\\t')\n";
 
-/// The bytes 0 are in no text of UTF-8, and at the start of almost any other file. The same look as git takes.
-bool IsText(std::string_view bytes) {
-    constexpr size_t kLooked = 8000;
-    return !bytes.substr(0, kLooked).contains('\0');
-}
-
 bool IsPython(const Language& language) { return std::string_view(language.name) == "Python"; }
 
 long long Letters(std::string_view text) {
     return std::ranges::count_if(text, [](char letter) { return (static_cast<unsigned char>(letter) & 0xC0) != 0x80; });
+}
+
+/// Which lines of the text are not as in the last commit. A line that took the place of another one is a change, not a new one.
+/// The commit has the tabs and the mark of the file, and the text on the screen has neither.
+CodeDiffMarks MarksOf(std::string_view head, std::string_view text, int tab) {
+    using Kind = DiffLine::Kind;
+    if (head.starts_with(kMark)) head.remove_prefix(kMark.size());
+    const std::vector<DiffLine> diff = DiffOf(AsShown(head, tab), text);
+    CodeDiffMarks marks;
+    for (size_t i = 0; i < diff.size();) {
+        if (diff[i].kind == Kind::Same) {
+            marks.lines.push_back(LineChange::None), ++i;
+            continue;
+        }
+        size_t removed = 0, added = 0;
+        for (; i < diff.size() && diff[i].kind != Kind::Same; ++i) ++(diff[i].kind == Kind::Removed ? removed : added);
+        marks.lines.insert(marks.lines.end(), std::min(removed, added), LineChange::Modified);
+        if (added > removed) marks.lines.insert(marks.lines.end(), added - removed, LineChange::Added);
+        else if (removed > added) marks.deletedAfter.push_back(static_cast<int>(marks.lines.size()) - 1);
+    }
+    return marks;
 }
 
 } // namespace
@@ -115,6 +133,7 @@ void CodeEditor::BeginFrame(App& app, float seconds) {
     m_quietSeconds += seconds;
     if (m_checkedRevision != m_buffer.Revision() && (m_checkedRevision < 0 || (GetSettings().On("code.check") && m_quietSeconds > GetSettings().Number("code.check-delay") / 1000))) Check();
     ReadPythonCheck();
+    RefreshDiffMarks(app);
     m_problems = m_checked;
     for (const Plugin& plugin : app.plugins.all)
         if (plugin.errorPath == m_path && plugin.state == PluginState::Failed && plugin.errorLine > 0 && m_checked.empty()) m_problems.push_back({plugin.errorLine, plugin.error, "Plugin"});
@@ -157,9 +176,10 @@ std::string CodeEditor::Status() const {
 
 std::string CodeEditor::State() const {
     const Position cursor = m_buffer.cursor;
-    return std::format("\"line\":{},\"column\":{},\"lines\":{},\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},{}", cursor.line + 1, cursor.column + 1,
+    const std::string marks = m_comparing.IsWorking() ? "\"comparing\"" : !m_headText ? "null" : std::format("[{},{},{}]", std::ranges::count(m_diffMarks.lines, LineChange::Added), std::ranges::count(m_diffMarks.lines, LineChange::Modified), m_diffMarks.deletedAfter.size());
+    return std::format("\"line\":{},\"column\":{},\"lines\":{},\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},\"marks\":{},{}", cursor.line + 1, cursor.column + 1,
                        m_buffer.Lines().size(), Quoted(m_buffer.Lines()[static_cast<size_t>(cursor.line)]), m_problems.size(), Quoted(m_problems.empty() ? "" : m_problems.front().text),
-                       m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), ScriptState());
+                       m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), marks, ScriptState());
 }
 
 // ─── Drawing ────────────────────────────────────────────────────────────────
@@ -209,13 +229,38 @@ void CodeEditor::DrawGoToLine(ImVec2 top) {
     ImGui::EndPopup();
 }
 
+void CodeEditor::RefreshDiffMarks(App& app) {
+    if (!CanSave()) return;
+    const GitState& git = app.git.State();
+    if (m_headCommit != git.commit || m_headRoot != git.root) {
+        m_headCommit = git.commit, m_headRoot = git.root;
+        m_headReading.Drop();
+        const std::string path = git.commit.empty() ? "" : app.git.RelativePath(app.Resolve(m_path));
+        if (path.empty()) m_headText.reset(), m_comparing.Drop();
+        else m_headReading.Start([root = git.root, spec = "HEAD:" + path] { return Git::ShowFile(root, spec); });
+    }
+    if (std::optional<std::optional<std::string>> read = m_headReading.Take()) {
+        m_headText = *read ? std::make_shared<const std::string>(std::move(**read)) : nullptr;
+        m_comparing.Drop();
+        m_diffMarks = {};
+        m_diffRevision = -1;
+    }
+    if (std::optional<CodeDiffMarks> marks = m_comparing.Take()) m_diffMarks = std::move(*marks);
+    // One comparison at a time: while a large one runs, the letters typed meanwhile wait for the next one.
+    if (m_headText && !m_comparing.IsWorking() && m_diffRevision != m_buffer.Revision()) {
+        m_diffRevision = m_buffer.Revision();
+        m_comparing.Start([head = m_headText, text = m_buffer.Text(), tab = m_tab] { return MarksOf(*head, text, tab); });
+    }
+    if (m_headReading.IsWorking() || m_comparing.IsWorking()) app.host.Wake();
+}
+
 void CodeEditor::Draw(App& app) {
     if (!CanSave()) return EmptyState(icon::kFileText, m_refusal.c_str(), m_refusalDetail.c_str());
     ImGui::PushID(m_path.c_str());
     TakeShortcuts(app);
     const ImVec2 corner = ImGui::GetCursorScreenPos();
     DrawGoToLine({corner.x + ImGui::GetContentRegionAvail().x * 0.5f, corner.y + Px(metric::kGap)});
-    if (m_view.Draw(m_problems, IsPython(m_language) ? "Run Python File  (Ctrl+Enter)" : nullptr)) Run(app);
+    if (m_view.Draw(m_problems, IsPython(m_language) ? "Run Python File  (Ctrl+Enter)" : nullptr, m_headText != nullptr ? &m_diffMarks : nullptr)) Run(app);
     ImGui::PopID();
 }
 

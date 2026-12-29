@@ -128,6 +128,17 @@ void QuestionBox::Prepare(const App& app, const Question& question) {
         for (const std::string& line : words.lines) m_lines.push_back(line.starts_with("  ") ? line.substr(2) : line);
     }
     if (!language.empty()) m_tokens = Tokenize(LanguageNamed(language), m_lines);
+    if (const size_t newline = m_title.find('\n'); newline != std::string::npos || m_title.size() > 120) {
+        std::vector<std::string> titleLines = LinesOf(m_title);
+        if (!titleLines.empty()) m_lines.insert(m_lines.begin(), titleLines.begin(), titleLines.end());
+        std::string shortTitle = newline != std::string::npos ? m_title.substr(0, newline) : m_title;
+        if (shortTitle.size() > 120) {
+            size_t cut = 120;
+            while (cut > 0 && (static_cast<unsigned char>(shortTitle[cut]) & 0xc0) == 0x80) --cut;
+            shortTitle = shortTitle.substr(0, cut) + "...";
+        }
+        m_title = std::move(shortTitle);
+    }
     if (question.tool == "ExitPlanMode") {
         m_choices = {{Choice::Kind::Yes, "Yes, and edit automatically", ModeRule("acceptEdits")}, {Choice::Kind::Yes, "Yes, and ask before each edit", ModeRule("default")}, {Choice::Kind::No, "No, keep planning", {}}, {Choice::Kind::Tell, "", {}}};
         return;
@@ -165,7 +176,9 @@ void QuestionBox::DrawTitle(App& app, const Conversation& tab, float width) {
 
 void QuestionBox::DrawDetail(float width) {
     if (m_diff.empty() && m_lines.empty()) return;
-    const float left = ImGui::GetCursorPosX(), most = Px(kMostDetail), height = m_detailHeight > 0 ? std::min(m_detailHeight, most) : most;
+    const float screenLimit = std::max(Px(80), ImGui::GetMainViewport()->Size.y * 0.30f);
+    const float left = ImGui::GetCursorPosX(), most = std::min(Px(kMostDetail), screenLimit);
+    const float height = m_detailHeight > 0 ? std::min(m_detailHeight, most) : most;
     ImGui::BeginChild("##detail", {width, height}, 0, m_detailHeight > most ? 0 : ImGuiWindowFlags_NoScrollWithMouse);
     const float top = ImGui::GetCursorPosY(), inner = ImGui::GetContentRegionAvail().x;
     if (!m_diff.empty()) {
@@ -193,7 +206,7 @@ bool QuestionBox::DrawTell(Question& question, int number, float width) {
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS); // the row shows that it has the keyboard
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, ImFloor((row - ImGui::GetFontSize()) / 2)));
     if (isMarked && !m_isOnField) ImGui::SetKeyboardFocusHere();
-    const bool sends = ImGui::InputTextWithHint("##tell", question.tool == "AskUserQuestion" ? "Other..." : "Tell Claude what to do instead", &question.message, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool sends = ImGui::InputTextWithHint("##tell", question.tool == "AskUserQuestion" ? "Other..." : "Tell the agent what to do instead", &question.message, ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemActivated()) question.marked = number - 1;
     m_isOnField = ImGui::IsItemActive();
     ImGui::PopStyleVar();

@@ -17,6 +17,11 @@ std::string ReadFile(const std::filesystem::path& file) {
     return {std::istreambuf_iterator<char>(stream), {}};
 }
 
+bool IsText(std::string_view bytes) {
+    constexpr size_t kLooked = 8000;
+    return !bytes.substr(0, kLooked).contains('\0');
+}
+
 std::string WriteWhole(const std::filesystem::path& file, const std::string& text) {
     std::error_code problem;
     std::filesystem::create_directories(file.parent_path(), problem);

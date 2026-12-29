@@ -70,7 +70,7 @@ std::string MentionOf(const std::string& path) { return path.contains(' ') ? "@\
 void MentionFiles::Read() {
     m_nextRead = ImGui::GetTime() + kReadEvery;
     m_arriving.clear();
-    const fs::path git = FindInPath("git");
+    const fs::path git = FindGit();
     m_isReading = !git.empty() && m_git.Start(git, {"-c", "core.quotepath=off", "ls-files", "-co", "--exclude-standard"}, m_folder);
     if (!m_isReading) m_walk.Start([folder = m_folder] { return Walk(folder); });
 }

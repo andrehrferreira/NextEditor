@@ -17,6 +17,8 @@ struct BackgroundTask {
     std::string id;
     /// The use of the tool that started it.
     std::string tool;
+    /// The agent that started it, by its own task. Empty for one of the conversation itself.
+    std::string owner;
     /// What it is for, in the words of Claude.
     std::string about;
     /// Where it writes what it says. Empty until Claude Code tells it.
@@ -51,6 +53,8 @@ public:
     std::vector<const BackgroundTask*> Shown() const;
     const BackgroundTask* Find(const std::string& id) const;
     size_t Working() const;
+    /// One that works and that this agent started. Null for none.
+    const BackgroundTask* WorkOf(const std::string& agent) const;
 
 private:
     BackgroundTask& Get(const std::string& id, int64_t now);

@@ -277,7 +277,7 @@ class TurnTest(AgentTest):
         """Its agents would end with it."""
         warned, done = self.talk("say begun|deaf 12", 'until "agentLast":"begun"', "key escape", 'until did not stop yet', "state", ENDS, *say("say again"), ENDS)
         self.assertTrue(warned["agentAnswering"])
-        self.assertEqual(warned["agentLast"], "Claude Code did not stop yet. Press Esc again to end its process; its agents stop too")
+        self.assertEqual(warned["agentLast"], "The agent did not stop yet. Press Esc again to end its process; its agents stop too")
         self.assertEqual((done["agentLast"], self.processes()), ("again", 1))
 
     def test_second_escape_after_the_wait_ends_the_process(self):
@@ -399,6 +399,39 @@ class RunningAgentsTest(AgentTest):
         self.assertEqual((said.count("Resuming agent"), said.count("No transcript found")), (5, 0), "two there, and the same two and one more after the way back")
         file, = (each for each in (self.home / ".claude").glob(f"projects/*/{back['agentSession']}/subagents/agent-*.jsonl") if "All is well." in each.read_text(encoding="utf-8"))
         self.assertEqual(file.read_text(encoding="utf-8").count("I look first."), 3, "all that it did, with each account")
+
+    @staticmethod
+    def with_job(**job):
+        """An agent that ends its turn with a command of its own behind it."""
+        return agent("castle", seconds=1, job={"description": "Long check", "silent": True, **job}) + "|say begun"
+
+    WAITS = 'until "agentRunning":["castle: Waits for its job: Long check"]'
+
+    def test_one_that_waits_for_its_own_command_is_at_work(self):
+        """As the person saw on 2026-12-28: three agents waited for their commands, and the editor said that none worked."""
+        waits, on, done = self.talk(self.with_job(seconds=8), 'until "agentLast":"castle ended"', ENDS, "state", 'until "agentRunning":["castle: Reading the result"]', "state", 'until "agentRunning":[]', 'until "agentMessages":6', ENDS)
+        self.assertEqual((waits["agentRunning"], waits["agentBackground"]), (["castle: Waits for its job: Long check"], ["Long check: Working"]))
+        self.assertEqual((on["agentRunning"], on["agentBackground"]), (["castle: Reading the result"], ["Long check: Done with exit code 0"]))
+        self.assertEqual((done["agentRunning"], done["agentLines"][:-1]), ([], ["person: do t", "text: begun", "text: castle ended", "text: castle ended"]), "it tells the end of each turn once")
+        self.assertIn('relayed: "Long check" in the background: Done', done["agentLines"][-1])
+        tokens = [next((each["in"], each["out"], each["cache"], each["working"]) for each in state["agentTokens"] if each["name"] == "castle") for state in (waits, done)]
+        self.assertEqual((tokens[0][3], tokens[1]), (True, (21958, 1300, 48954, False)), "each token once")
+
+    def test_row_stays_until_the_agent_goes_on_and_goes_when_nothing_wakes_it(self):
+        kept, gone = self.talk(self.with_job(seconds=3, unheard=True), self.WAITS, 'until "agentBackground":["Long check: Done with exit code 0"]', "state", "later 3", "wait 3")
+        self.assertEqual((kept["agentRunning"], gone["agentRunning"]), (["castle: Waits for its job: Long check"], []))
+
+    def test_stop_of_its_command_ends_the_wait(self):
+        stopped = self.talk(self.with_job(seconds=60, unheard=True), self.WAITS, ENDS, 'click "Stop this command"', 'until "agentBackground":["Long check: Stopped"]', 'until "agentRunning":[]')[-1]
+        self.assertEqual((stopped["agentRunning"], stopped["agentAnswering"]), ([], False))
+
+    def test_one_that_waits_does_not_hold_back_another_account(self):
+        """A server that it left running would hold it back for ever."""
+        self.two_accounts(small=False)
+        self.scripts(t=self.with_job(seconds=60))
+        now = self.panel(*say("do t"), self.WAITS, 'until "agentLast":"castle ended"', ENDS, ACCOUNT_ROW, "wait 5", 'click "Studio"', "wait 60", "run agent.focus", "wait 3", *say("told"), 'until "agentMessages":6', ENDS)[-1]
+        self.assertEqual((now["agentLeaving"], now["agentRunning"], now["agentAccount"]), (False, [], "Studio"))
+        self.assertIn('"castle". They will not report, and their transcripts are kept', now["agentLast"])
 
     def test_an_agent_that_cannot_come_along_is_not_promised(self):
         self.two_accounts(small=False)

@@ -1,13 +1,15 @@
 const at = id => document.getElementById(id);
 const ask = (ask, more = {}) => chrome.runtime.sendMessage({ask, ...more});
+const isPage = !!await chrome.tabs.getCurrent(); // the extension opens it as a page when its files changed. Then it is not about the tab in front
+document.body.classList.toggle("small", !isPage);
 let now;
 
 async function show() {
     now = await ask("state");
-    const {tab, isConnected, isStopped, isWorking, isChanged} = now, isOn = tab && now.rules.scripts.includes(tab.host);
+    const {isConnected, isStopped, isWorking, isChanged} = now, tab = isPage ? null : now.tab, isOn = tab && now.rules.scripts.includes(tab.host);
     at("state").textContent = isStopped ? "Stopped. No agent can use the browser." : !isConnected ? "Not connected to the editor." : isChanged ? "Waiting for you." : isWorking ? "An agent is working." : "Connected. Agents can work in the tabs of the group NextEditor.";
     at("problem").textContent = isConnected || isStopped ? "" : `${now.problem} Run “Browser: Connect Chrome” in the editor, or nextbrowser.exe.`;
-    at("stop").hidden = isStopped;
+    at("stop").hidden = isStopped || (isPage && isChanged); // nothing runs then
     at("goOn").hidden = !isStopped;
     at("changed").hidden = isStopped || !isChanged;
     at("give").hidden = !tab || tab.isOurs;
@@ -26,5 +28,6 @@ at("give").onclick = () => change("give", {tab: now.tab.id});
 at("takeBack").onclick = () => change("takeBack", {tab: now.tab.id});
 at("useFiles").onclick = () => change("useFiles");
 at("settings").onclick = () => chrome.runtime.openOptionsPage();
+chrome.storage.onChanged.addListener(changes => ("isStopped" in changes || "offeredFiles" in changes) && show());
 await ask("connect");
 show();

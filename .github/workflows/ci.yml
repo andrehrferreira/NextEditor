@@ -60,7 +60,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
-      - run: zig build --summary failures
+      # Another runner opens it for the tests, and that one can have an older processor.
+      - run: zig build -Dtarget=x86_64-windows-gnu --summary failures
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nexteditor-windows-x64

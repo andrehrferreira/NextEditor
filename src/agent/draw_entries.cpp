@@ -648,7 +648,7 @@ void EntryView::DrawPerson(ChatEntry& entry, float width, size_t index) {
     ImGui::PopFont();
     ImGui::PopStyleColor(2);
     NameItem("Work of this message");
-    Tooltip("What Claude did for this message, in the work");
+    Tooltip("What the agent did for this message, in the work");
 }
 
 void EntryView::DrawTurn(const ChatEntry& entry, float width, size_t index) {

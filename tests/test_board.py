@@ -7,7 +7,7 @@ import subprocess
 import unittest
 
 from editor import PROGRAM, nexteditor, on_windows, wait_until
-from test_agent import CLAUDE, ENDS, SPIN, AgentTest, own, say
+from test_agent import CLAUDE, ENDS, NEW, SPIN, AgentTest, agent, background, own, say
 
 COLOUR = {"id": "colour", "text": "Which colour for the boat?", "detail": "Both are ready.", "options": ["Red", "Blue"]}
 NAME = {"id": "name", "text": "What is the name of the harbour?"}
@@ -52,8 +52,8 @@ class BoardTest(BoardBase):
 
     def test_agents_at_work_come_by_themselves(self):
         state = self.talk('agent {"name": "tide", "seconds": 60}|say begun', 'until "agentLast":"begun"', *BOARD, "names")
-        self.assertEqual(state[-1]["boardAgents"], 1)
-        self.assertIn("tide", [each[1] for each in state[0]["names"]])
+        self.assertEqual((state[-1]["boardAgents"], state[-1]["boardWork"]), (1, ["Checks the tide: Bash  Runs the tests"]), "what the agent is for, and not its name")
+        self.assertIn("Checks the tide", [each[1] for each in state[0]["names"]])
 
     def test_answers_of_one_moment_go_as_one_message(self):
         state = self.board(*opens(COLOUR), 'click "Blue"', *opens(NAME), 'click "Answer"', "type Porto Azul", 'click "Send"', "wait 5", "state", *SENT, waiting=[COLOUR, NAME])
@@ -126,10 +126,80 @@ class BoardTest(BoardBase):
         names, done = self.board("names", 'click "Open the boat"', "wait 5", waiting=[COLOUR])
         self.assertNotIn("Hide the boat", [each[1] for each in names["names"]])
         self.assertIn("the boat is open", done["lines"])
+        places = {each[1]: each[3] for each in names["names"]}
+        self.assertLess(places["Open the boat"], places[COLOUR["text"]], "the buttons are at the top")
 
     def mod(self, code):
         (self.store / "mods").mkdir(parents=True)
         (self.store / "mods" / "boat.py").write_text(code, encoding="utf-8")
+
+
+class WorkTest(BoardBase):
+    """The work in progress, in words that a person understands."""
+    def shown(self, state):
+        self.assertEqual(state["boardAgents"], len(state["boardWork"]), "the first line counts the rows")
+        return state["boardWork"]
+
+    def test_agents_that_wait_for_their_job_are_work_in_progress(self):
+        """The case of 28/12/2026: three agents at work, nine in the queue, and the board said "0 agents"."""
+        jobs = {"harbour-high-2": ("Harbour in 3D", "making the lighthouse, ends near 22:10"), "boat-final-5": ("Boat on the water", "short test, then the pictures"), "rocks-3": ("Rocks of the bay", "second rock painted")}
+        script = "|".join(agent(name, seconds=1, job={"description": f"Render {name}", "seconds": 90}) for name in jobs)
+        work = [{"title": title, "text": text, "agent": name} for name, (title, text) in jobs.items()]
+        waits = ",".join(f'"{name}: Waits for its job: Render {name}"' for name in jobs)
+        state = self.talk(script + "|" + own("board", work=work, queue=[f"Step {number}" for number in range(1, 10)]) + "|say begun", f'until "agentRunning":[{waits}]', ENDS, *BOARD, "names")
+        self.assertEqual(self.shown(state[-1]), [f"{title}: {text}" for title, text in jobs.values()])
+        self.assertEqual((state[-1]["boardWaiting"], state[-1]["boardQueue"]), (0, 9))
+        names = [each[1] for each in state[0]["names"] if each[0] == "center"]
+        for name, (title, _) in jobs.items():
+            self.assertEqual(names[names.index(title) + 1], name, "the technical name is only in the tooltip, which comes after the row")
+
+    def test_work_without_an_agent_stays_until_the_conversation_takes_it_away(self):
+        self.scripts(done=own("board", work=[]) + "|say done")
+        stays, gone = self.board("state", "run agent.focus", "wait 5", *say("do done"), 'until "agentLast":"done"', ENDS, *BOARD, work=[{"title": "Print of the chart", "text": "at the printer until noon"}])
+        self.assertEqual((self.shown(stays), self.shown(gone)), (["Print of the chart: at the printer until noon"], []))
+
+    def test_work_goes_away_with_its_agent_or_command(self):
+        for script in (agent("tide", seconds=4), background("tide", seconds=4)):
+            with self.subTest(script=script):
+                begun, ended = self.talk(script + "|" + own("board", work=[{"title": "Tides of June", "text": "checks each day", "agent": "tide"}]) + "|say put", 'until "agentLast":"put"', ENDS, *BOARD, "state", 'until "boardAgents":0')
+                self.assertEqual((self.shown(begun), self.shown(ended)), (["Tides of June: checks each day"], []))
+                self.assertNotIn("Hidden until", self.results())
+
+    def test_the_conversation_hears_that_nobody_has_the_name(self):
+        state = self.board(work=[{"title": "Tides", "text": "checks each day", "agent": "tied"}])[-1]
+        self.assertEqual(self.shown(state), [])
+        self.assertIn("Hidden until an agent or a background command with this name works: tied", self.results())
+
+    def test_command_in_the_background_is_work_too(self):
+        state = self.talk(background("Long check", seconds=60) + "|say begun", 'until "agentLast":"begun"', ENDS, *BOARD)[-1]
+        self.assertEqual(self.shown(state), ["Long check: Working"])
+
+    def test_conversation_at_work_shows_its_own_words_or_that_it_works(self):
+        for work, rows in (([], ["About do t: Working"]), ([{"title": "The chart", "text": "draws the axis"}], ["The chart: draws the axis"])):
+            with self.subTest(work=work):
+                state = self.talk(own("board", work=work) + "|say put|pause 20", 'until "agentLast":"put"', *BOARD)[-1]
+                self.assertEqual(self.shown(state), rows)
+
+    def test_several_conversations_are_told_apart(self):
+        self.scripts(two=agent("harbour", seconds=60) + "|" + own("board", work=[{"title": "Harbour in 3D", "text": "the roof", "agent": "harbour"}]) + "|say two")
+        named, state = self.talk(own("board", work=[{"title": "Print", "text": "at the printer"}]) + "|say one", ENDS, NEW, "wait 5", *say("do two"), 'until "agentLast":"two"', ENDS, *BOARD, "names")
+        self.assertEqual(self.shown(state), ["Print: at the printer", "Harbour in 3D: the roof"], "a heading is no work, so it does not count")
+        places = {each[1]: each[3] for each in named["names"] if each[0] == "center"}
+        rows = ["About do t", "Print", "About do two", "Harbour in 3D"]
+        self.assertEqual(sorted(rows, key=lambda row: places[row]), rows)
+
+    def test_work_comes_back_after_a_restart_and_a_board_of_before_opens(self):
+        self.board(work=[{"title": "Print", "text": "at the printer"}], queue=["One"])
+        state = self.play(*BOARD, "state", extra=self.options())[-1]
+        self.assertEqual((self.shown(state), state["boardQueue"]), (["Print: at the printer"], 1))
+        file, kept = next((self.store / "boards").glob("*.json")), self.kept()
+        del kept["parts"][0]["work"]
+        file.write_text(json.dumps(kept), encoding="utf-8")
+        state = self.play(*BOARD, "state", extra=self.options())[-1]
+        self.assertEqual((self.shown(state), state["boardQueue"]), ([], 1))
+
+    def results(self):
+        return str([part for file in self.transcripts() for part in self.parts(file.stem) if part["type"] == "tool_result"])
 
 
 OPEN_CHAT = ("run agent.focus", "wait 5")
@@ -183,7 +253,8 @@ class OnlyThePersonTest(BoardBase):
     def test_no_tool_gives_an_answer(self):
         tools = json.loads(subprocess.run([str(PROGRAM), "--operations"], capture_output=True, encoding="utf-8", timeout=60, check=True).stdout)
         board = next(tool for tool in tools if tool["name"] == "board")
-        self.assertEqual(set(board["inputSchema"]["properties"]), {"waiting", "queue", "lines"})
+        self.assertEqual(list(board["inputSchema"]["properties"]), ["work", "waiting", "queue", "lines"], "a conversation fills the first one first")
+        self.assertEqual(set(board["inputSchema"]["properties"]["work"]["items"]["properties"]), {"title", "text", "agent"})
         self.assertEqual(set(board["inputSchema"]["properties"]["waiting"]["items"]["properties"]), {"id", "text", "detail", "options", "look"})
         self.assertEqual(self.board(waiting=[{**NAME, "answer": "Red", "sent": False}])[-1]["boardWaiting"], 1)
         self.assertEqual(self.answers(), [""])

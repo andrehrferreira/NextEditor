@@ -8,7 +8,9 @@ import {TOOLS, forget} from "./tools.js";
 
 const BRIDGE = "com.nexteditor.browser", AGAIN = "bridge";
 const STOPPED = "The person pressed Stop. Nothing works in the browser until they let it work again, in the extension. Do not look for another way: ask them";
-const CHANGED = "The files of the extension changed on this computer. Nothing works in the browser until the person loads them, with a click on the extension. That is only for them: ask them";
+const LOADER = chrome.runtime.getURL("popup.html");
+const CHANGED = "The files of the extension changed on this computer, as after an update of the editor. Nothing works in the browser until the person presses “Load the new files”. Only they do it, so tell them where it is: in Chrome, on the page that opened by itself, "
+    + `or with a click on the icon of NextEditor in the bar of Chrome (behind the piece of a puzzle when it is not seen), or at the address ${LOADER}. A reload in chrome://extensions does not count`;
 const calls = new Map(), LATE = 5; // seconds after a call in which a page can still begin what it was asked for
 let lastWork = 0;
 let port = null, problem = "";
@@ -45,8 +47,35 @@ function compare(now) {
         if (!agreedFiles && now) await chrome.storage.local.set({agreedFiles: now});
         isChanged = !now || (!!agreedFiles && agreedFiles !== now);
         if (isChanged) stopCalls(CHANGED);
+        else await chrome.storage.local.remove("offeredFiles");
         showIcon();
+        await offer().catch(() => {});
     });
+}
+
+/// Opens the page with "Load the new files" in front, once for each change of the files, and not while it is stopped.
+async function offer() {
+    const {offeredFiles} = await chrome.storage.local.get({offeredFiles: ""});
+    if (!isChanged || !files || offeredFiles === files || (await state()).isStopped) return;
+    const [open] = await chrome.runtime.getContexts({contextTypes: ["TAB"], documentUrls: [LOADER]});
+    if (open) {
+        await chrome.tabs.update(open.tabId, {active: true});
+        await chrome.windows.update(open.windowId, {focused: true});
+    } else {
+        const last = await chrome.windows.getLastFocused({windowTypes: ["normal"]}).catch(() => null);
+        if (last?.type === "normal" && !last.incognito) {
+            await chrome.tabs.create({windowId: last.id, url: LOADER, active: true});
+            await chrome.windows.update(last.id, {focused: true});
+        } else {
+            await chrome.windows.create({url: LOADER, focused: true});
+        }
+    }
+    await chrome.storage.local.set({offeredFiles: files});
+}
+
+/// The person loaded the extension again in chrome://extensions, which closed the page and is no yes: they see it once more.
+function offerAgain() {
+    compared = compared.then(() => chrome.storage.local.remove("offeredFiles").then(offer).catch(() => {}));
 }
 
 function stopCalls(why) {
@@ -139,6 +168,7 @@ const OF_PERSON = {
     async goOn() {
         await keepStopped(false);
         connect();
+        compared = compared.then(() => offer().catch(() => {}));
         showIcon();
     },
     connect,
@@ -176,5 +206,8 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
 chrome.alarms.create(AGAIN, {periodInMinutes: 0.5});
 chrome.alarms.onAlarm.addListener(({name}) => name === AGAIN && connect());
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onInstalled.addListener(({reason}) => {
+    connect();
+    if (reason === "update") offerAgain();
+});
 connect();

@@ -248,6 +248,8 @@ bool AskStatus(ChildProcess& process, const fs::path& program, const fs::path& a
     return PrepareScript(file, arguments) && StartHeld(process, file, arguments, {}, account, false);
 }
 
+const char* EditorAgentRole() { return kRole; }
+
 std::string NewUuid() {
     static std::mt19937_64 random{std::random_device{}()};
     const uint64_t high = (random() & 0xffffffffffff0fffULL) | 0x4000, low = (random() & 0x3fffffffffffffffULL) | 0x8000000000000000ULL;

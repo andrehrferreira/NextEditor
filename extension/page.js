@@ -348,9 +348,18 @@ globalThis.nextPage ??= (() => {
         return {...target, x: (left + right) / 2, y: (top + bottom) / 2, above: above ? `${roleOf(above) || above.tagName.toLowerCase()} ${JSON.stringify(nameOf(targetOf(above)))}` : "nothing"};
     }
 
-    function focused() {
+    function focusedElement() {
         let element = document.activeElement;
         while (element && shadowOf(element)?.activeElement) element = shadowOf(element).activeElement;
+        return element;
+    }
+
+    /// The field that had the focus when it was last asked for: letters go on into it without judging it anew.
+    let typedIn = null;
+    const isTyping = () => !!typedIn && document.hasFocus() && focusedElement() === typedIn;
+
+    function focused() {
+        const element = typedIn = focusedElement();
         if (!document.hasFocus() || (element && isFrame(element))) return null;
         return element && element !== document.body ? describe(element) : {role: "page", name: "", isPage: true};
     }
@@ -546,5 +555,5 @@ globalThis.nextPage ??= (() => {
 
     const hasSecret = () => [...everyElement()].some(element => isSecret(element) && element.value);
 
-    return {tree, find, text, at, around, locate, focused, fill, choose, fileField, takePiece, upload, takesDrop, dropFiles, place, cover, showBorder, hasSecret, has: ({text: wanted}) => plain(clean(document.body?.innerText ?? "")).includes(plain(wanted)), hasRef: ({ref}) => !!byRef(ref)};
+    return {tree, find, text, at, around, locate, focused, isTyping, fill, choose, fileField, takePiece, upload, takesDrop, dropFiles, place, cover, showBorder, hasSecret, has: ({text: wanted}) => plain(clean(document.body?.innerText ?? "")).includes(plain(wanted)), hasRef: ({ref}) => !!byRef(ref)};
 })();

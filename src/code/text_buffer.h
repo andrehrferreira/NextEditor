@@ -15,6 +15,9 @@ int IndentSize();
 /// touched would change in the file. `tab` is how many spaces a tab became when the text was loaded.
 std::string WithTabsOf(const std::string& text, const std::string& original, int tab);
 
+/// The text as a buffer holds it: `tab` spaces for each tab, and lines that end with \n alone. For any thread, as it reads no settings.
+std::string AsShown(std::string_view text, int tab);
+
 /// A place between two characters. `column` counts bytes, and never falls inside a character of more than one byte.
 struct Position {
     int line = 0;

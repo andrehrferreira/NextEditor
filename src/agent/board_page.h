@@ -7,7 +7,7 @@ namespace next {
 struct BoardItem;
 struct BoardPart;
 
-/// The board as a tab: what waits for the person, the agents at work and the queue. Only the person uses it, because an
+/// The board as a tab: what waits for the person, the work in progress and the queue. Only the person uses it, because an
 /// answer here counts as a word of theirs.
 class BoardPage : public Editor {
 public:
@@ -19,7 +19,6 @@ public:
 private:
     void DrawItem(App& app, BoardItem& item, const std::string& key);
     void DrawAnswers(App& app, BoardItem& item);
-    void DrawAgents(App& app);
     /// The commands of mods that asked for a button here.
     void DrawButtons(App& app);
     void Answer(App& app, BoardItem& item, const std::string& answer);

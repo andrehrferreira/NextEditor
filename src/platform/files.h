@@ -6,6 +6,8 @@ namespace next {
 
 /// All of a file, empty when it cannot be read.
 std::string ReadFile(const std::filesystem::path& file);
+/// The bytes 0 are in no text of UTF-8, and at the start of almost any other file. The same look as git takes.
+bool IsText(std::string_view bytes);
 /// Writes the file whole or not at all: a crash in the middle leaves the old one. Makes its folder when it is missing.
 /// Returns what went wrong, empty when nothing did.
 std::string WriteWhole(const std::filesystem::path& file, const std::string& text);

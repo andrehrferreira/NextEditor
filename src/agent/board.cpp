@@ -50,6 +50,13 @@ BoardItem ItemOf(const Json& given) {
     return item;
 }
 
+BoardWork WorkOf(const Json& given) {
+    if (!given.is_object()) throw std::runtime_error("Each one of work is an object with title and text");
+    BoardWork work{Short(given.value("title", Json()), "title", kLongestOption), Short(given.value("text", Json()), "text", kLongestText), ""};
+    if (given.contains("agent")) work.agent = Short(given["agent"], "agent", kLongestText);
+    return work;
+}
+
 BoardLine LineOf(const Json& given) {
     if (given.is_string()) return {Short(given, "A line", kLongestText), ""};
     if (!given.is_object()) throw std::runtime_error("A line is a text, or an object with text and look");
@@ -59,16 +66,19 @@ BoardLine LineOf(const Json& given) {
 bool IsSameQuestion(const BoardItem& one, const BoardItem& other) { return one.text == other.text && one.detail == other.detail && one.options == other.options && one.look == other.look; }
 
 Json Saved(const BoardPart& part) {
-    Json waiting = Json::array(), lines = Json::array();
+    Json work = Json::array(), waiting = Json::array(), lines = Json::array();
+    for (const BoardWork& each : part.work) work.push_back({{"title", each.title}, {"text", each.text}, {"agent", each.agent}});
     for (const BoardItem& item : part.waiting)
         waiting.push_back({{"id", item.id}, {"text", item.text}, {"detail", item.detail}, {"options", item.options}, {"look", item.look}, {"draft", item.draft}, {"answer", item.answer}, {"sent", item.isSent}});
     for (const BoardLine& line : part.lines) lines.push_back({{"text", line.text}, {"look", line.look}});
-    return {{"chat", part.chat}, {"session", part.session}, {"waiting", waiting}, {"queue", part.queue}, {"lines", lines}};
+    return {{"chat", part.chat}, {"session", part.session}, {"work", work}, {"waiting", waiting}, {"queue", part.queue}, {"lines", lines}};
 }
 
 /// Throws Json::exception for a file that is not one of the board.
 BoardPart Restored(const Json& saved) {
-    BoardPart part{saved.at("chat").get<std::string>(), saved.at("session").get<std::string>(), {}, saved.at("queue").get<std::vector<std::string>>(), {}};
+    BoardPart part{saved.at("chat").get<std::string>(), saved.at("session").get<std::string>(), {}, {}, saved.at("queue").get<std::vector<std::string>>(), {}};
+    // A file of an older editor has no work.
+    for (const Json& work : saved.value("work", Json::array())) part.work.push_back({work.at("title").get<std::string>(), TextIn(work, "text"), TextIn(work, "agent")});
     for (const Json& item : saved.at("waiting"))
         part.waiting.push_back({item.at("id").get<std::string>(), item.at("text").get<std::string>(), TextIn(item, "detail"), item.at("options").get<std::vector<std::string>>(), TextIn(item, "look"), TextIn(item, "draft"), TextIn(item, "answer"), item.value("sent", false), 0});
     for (const Json& line : saved.at("lines")) part.lines.push_back({line.at("text").get<std::string>(), TextIn(line, "look")});
@@ -80,10 +90,18 @@ bool IsOf(const BoardPart& part, const App& app, const Conversation& chat) {
     return part.chat == app.chat.TabName(chat);
 }
 
+bool IsAtWork(const Conversation& chat, const BoardWork& work) {
+    return std::ranges::any_of(chat.Lines().Agents(), [&](const RunningAgent& agent) { return work.IsOf(agent); }) ||
+           std::ranges::any_of(chat.Lines().Background().Shown(), [&](const BackgroundTask* task) { return work.IsOf(*task); });
+}
+
 /// Now the conversation can take a message without one of its own questions in the way.
 bool Listens(const Conversation& chat) { return !chat.IsReading() && !chat.IsBlocked() && chat.Questions().empty(); }
 
 } // namespace
+
+bool BoardWork::IsOf(const RunningAgent& running) const { return !agent.empty() && (agent == running.name || agent == running.about); }
+bool BoardWork::IsOf(const BackgroundTask& task) const { return !agent.empty() && !task.ended && agent == task.about; }
 
 void Board::Open(std::filesystem::path file, bool isDriven) {
     m_file = std::move(file);
@@ -102,14 +120,15 @@ void Board::Open(std::filesystem::path file, bool isDriven) {
     if (std::ranges::any_of(m_parts, [&](const BoardPart& part) { return std::ranges::any_of(part.waiting, isWaiting); })) m_sendAt = kSendsAfter;
 }
 
+BoardPart* Board::PartOf(const App& app, const Conversation& chat) {
+    const auto part = std::ranges::find_if(m_parts, [&](const BoardPart& each) { return IsOf(each, app, chat); });
+    return part == m_parts.end() ? nullptr : &*part;
+}
+
 std::vector<BoardPart*> Board::Parts(const App& app) {
     std::vector<BoardPart*> parts;
     for (const auto& tab : app.chat.Tabs())
-        for (BoardPart& part : m_parts)
-            if (IsOf(part, app, *tab)) {
-                parts.push_back(&part);
-                break;
-            }
+        if (BoardPart* part = PartOf(app, *tab)) parts.push_back(part);
     return parts;
 }
 
@@ -119,11 +138,14 @@ size_t Board::Waiting(const App& app) {
     return count;
 }
 
-void Board::Change(const App& app, const Conversation& chat, const Json& given) {
+std::string Board::Change(const App& app, const Conversation& chat, const Json& given) {
     // All of it is read before anything changes, so a mistake leaves the board as it was.
+    std::vector<BoardWork> work;
     std::vector<BoardItem> waiting;
     std::vector<std::string> queue;
     std::vector<BoardLine> lines;
+    if (given.contains("work"))
+        for (const Json& each : ListOf(given, "work")) work.push_back(WorkOf(each));
     if (given.contains("waiting"))
         for (const Json& each : ListOf(given, "waiting")) {
             waiting.push_back(ItemOf(each));
@@ -134,10 +156,10 @@ void Board::Change(const App& app, const Conversation& chat, const Json& given) 
     if (given.contains("lines"))
         for (const Json& each : ListOf(given, "lines")) lines.push_back(LineOf(each));
 
-    auto part = std::ranges::find_if(m_parts, [&](const BoardPart& each) { return IsOf(each, app, chat); });
-    if (part == m_parts.end()) {
+    BoardPart* part = PartOf(app, chat);
+    if (!part) {
         if (m_parts.size() >= kMostParts) m_parts.erase(m_parts.begin());
-        part = m_parts.insert(m_parts.end(), BoardPart{});
+        part = &m_parts.emplace_back();
     }
     part->chat = app.chat.TabName(chat);
     if (!chat.Session().empty()) part->session = chat.Session();
@@ -155,6 +177,12 @@ void Board::Change(const App& app, const Conversation& chat, const Json& given) 
     if (given.contains("queue")) part->queue = std::move(queue);
     if (given.contains("lines")) part->lines = std::move(lines);
     m_hasChanged = true;
+    if (!given.contains("work")) return "";
+    part->work = std::move(work);
+    std::string unknown;
+    for (const BoardWork& each : part->work)
+        if (!each.agent.empty() && !IsAtWork(chat, each)) unknown += (unknown.empty() ? "" : ", ") + each.agent;
+    return unknown.empty() ? "" : "Hidden until an agent or a background command with this name works: " + unknown;
 }
 
 std::string Board::Answer(BoardItem& item, const std::string& answer) {
@@ -169,8 +197,8 @@ std::string Board::Answer(BoardItem& item, const std::string& answer) {
 void Board::Send(App& app) {
     bool isLeft = false;
     for (const auto& tab : app.chat.Tabs()) {
-        const auto part = std::ranges::find_if(m_parts, [&](const BoardPart& each) { return IsOf(each, app, *tab); });
-        if (part == m_parts.end()) continue;
+        BoardPart* part = PartOf(app, *tab);
+        if (!part) continue;
         std::string text;
         for (const BoardItem& item : part->waiting)
             if (!item.answer.empty() && !item.isSent) text += std::format("\n- {}: {}", item.text, item.answer);
