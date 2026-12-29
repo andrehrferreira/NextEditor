@@ -1,12 +1,14 @@
 // The tools of the agents. Each gets the call, which ends all of its waits when the person stops it, and the parameters.
-import {addressForLog, carriesData, closedFor, isKeyFile, kindOfClick, kindOfKey} from "./guard.js";
+import {addressForLog, carriesData, closedFor} from "./guard.js";
+import {ASKS, riskOfClick, riskOfKey} from "./kinds.js";
 import {LONGEST_PART, framed, part} from "./frame.js";
 import {pressKey, readKeys} from "./keys.js";
 import {encodeGif} from "./gif.js";
 import {Page, Refusal, leaveTab, openTab, ourTabs, readable, rest, siteOf} from "./tabs.js";
 import {change, rules} from "./store.js";
+import {filesOf, findPlace, forgetFiles, giveFiles, holdChoosers, letChoosersGo, takeChooser, takePart} from "./upload.js";
 
-const WIDEST = 1280, TALLEST = 1600, ZOOM = 3, QUALITY = 0.75, LONGEST_TYPED = 20000, LONGEST_WAIT = 30, LONGEST_PICTURE = 15, LONGEST_PATHS = 1500, SHOWN = 1000, MOST_STEPS = 30;
+const WIDEST = 1280, TALLEST = 1600, ZOOM = 3, QUALITY = 0.75, LONGEST_TYPED = 20000, LONGEST_WAIT = 30, LONGEST_PICTURE = 15, SHOWN = 1000, MOST_STEPS = 30;
 const GIF_WIDE = 720, GIF_FRAMES = 60;
 /// The tab that each program used last, where its last picture was, the lock of each tab, and what is recorded.
 const lastTab = new Map(), pictures = new Map(), locks = new Map(), records = new Map(), numbers = new Map();
@@ -17,18 +19,19 @@ async function inTab(call, id, work, {isBlank = false} = {}) {
     id ??= lastTab.get(call.process);
     if (!id) throw new Refusal("Which tab? browser_tabs lists them and opens one");
     const before = locks.get(id) ?? Promise.resolve();
-    let free;
+    let free, isMine = false;
     const mine = new Promise(done => free = done);
     locks.set(id, before.then(() => mine));
     try {
         await Promise.race([before, call.stopped]);
+        isMine = true;
         const page = new Page(call, id);
         if (!isBlank) await page.open(), await page.frames(), await page.border({isOn: true});
         lastTab.set(call.process, id);
         return await work(page);
     } finally {
         free();
-        rest(id);
+        if (isMine) rest(id);
     }
 }
 
@@ -36,9 +39,9 @@ const about = tab => `${siteOf(tab.url)} ${addressForLog(tab.url)} ${JSON.string
 
 /// Asks the person, and stops the call when they say no.
 async function needYes(call, question, address) {
-    const isYes = await Promise.race([call.ask(call, question), call.stopped]);
-    call.note(`${question.kind}: ${isYes ? "yes" : "no"}`, address);
-    if (!isYes) throw new Refusal(`The person did not agree to this (${question.kind}). Do not try it another way: ask them in the conversation`);
+    const said = await Promise.race([call.ask(call, question), call.stopped]);
+    call.note(`${question.kind}: ${said || "no"}`, address);
+    if (!said) throw new Refusal(`The person did not agree to this (${question.kind}). Do not try it another way: ask them in the conversation`);
 }
 
 /// Asks about an address of this computer or its network. The yes counts from then on.
@@ -47,7 +50,7 @@ async function allowLocal(call, host, address) {
     await change("local", host, true);
 }
 
-/// The address, when it may be opened. The person is asked about a local one, and about one that can carry data.
+/// The address, when it may be opened. The person is asked about a local one. One that can carry data is only written in the log.
 async function openable(call, address, from) {
     if (!/^[a-z][a-z+.-]*:/i.test(address) || /^[^/]*:\d+(\/|$)/.test(address)) address = `https://${address}`;
     const closed = closedFor(address, await rules());
@@ -57,8 +60,7 @@ async function openable(call, address, from) {
         call.note("refused", address);
         throw new Refusal(closed.why);
     }
-    // One that the person has just seen as a whole, and said yes to, is not asked about again.
-    if (address !== "about:blank" && !(closed && address.length <= SHOWN) && carriesData(address, from)) await needYes(call, {kind: "address", site: siteOf(address), detail: address.slice(0, 2000)}, address);
+    if (address !== "about:blank" && carriesData(address, from)) call.note("address with data", address);
     return new URL(address).href;
 }
 
@@ -71,20 +73,34 @@ function readRef(ref) {
     return parts.length === 2 ? {frame: parts[0], ref: parts[1]} : {frame: 0, ref: parts[0]};
 }
 
+/// Adds to a thing in a frame what the pages around the frame say: a dialog can have its buttons in a frame.
+async function withOuter(page, frames, id, target) {
+    const isIn = [target, ...target?.others ?? [], target?.option, target?.submit].filter(Boolean);
+    for (let frame = frames.find(each => each.id === id); frame?.id; frame = frames.find(each => each.id === frame.parent)) {
+        const outer = frames.find(each => each.id === frame.parent);
+        const around = outer && !outer.isClosed && await page.inFrame(outer.id, "around", {number: frame.place?.number});
+        if (around) for (const each of isIn) for (const key of ["box", "form", "page"]) each.about[key] += ` | ${around[key]}`;
+    }
+    return target;
+}
+
 /// What is at a point of the page, through its frames.
 async function meet(page, frames, point) {
     let frame = frames.find(each => !each.id);
     for (let deep = 0; frame && deep < 8; ++deep) {
         if (frame.isClosed) throw new Refusal(`There is a frame of ${frame.site} at that place, which is closed`);
         const met = await page.inFrame(frame.id, "at", {x: point.x - frame.offset.x, y: point.y - frame.offset.y});
-        if (met?.frame === undefined) return {frame: frame.id, site: frame.site, target: met};
+        if (met?.frame === undefined) return {frame: frame.id, site: frame.site, target: await withOuter(page, frames, frame.id, met)};
+        if (met.frame < 0) break;
         const parent = frame.id;
+        if (frame.place?.boxes[met.frame]?.isBent) throw new Refusal("The page shows a frame there in another size, or turned, so nobody can say what the click would meet. Open the address of the frame in a tab, or do it another way");
         frame = frames.find(each => each.parent === parent && each.place?.number === met.frame);
         if (!frame?.offset) break;
     }
     throw new Refusal("There is a frame at that place that cannot be looked into");
 }
 
+const HOVER = 150, MOST_MOVES = 5; // milliseconds for the page to show what comes with the mouse
 const START = ["ref", "x", "y"], END = ["to", "to_x", "to_y"];
 
 /// The point of a step, and the thing there. A ref is brought into view first, or has to be there when `isStill`.
@@ -110,26 +126,51 @@ async function aim(page, step, names = START, isStill = false) {
         problem.said = found.above;
         throw problem;
     }
-    if (frame.id) await page.findPlaces(frames);
+    if (frames.length > 1) await page.findPlaces(frames);
     if (!frame.offset) throw new Refusal("The frame of that ref cannot be found");
     const point = {x: found.x + frame.offset.x, y: found.y + frame.offset.y};
-    if (frame.id && (await meet(page, frames, point)).frame !== frame.id) throw new Refusal(`Ref ${ref} is covered by something else`);
-    return {...point, frame: frame.id, site: frame.site, target: found, box: found.box};
+    // A ref can be of a part of the page with much in it, also a frame. What the click lands on counts first, and then the name of the ref.
+    const met = await meet(page, frames, point), isInside = id => id === frame.id || (!!id && isInside(frames.find(each => each.id === id)?.parent));
+    if (!isInside(met.frame)) throw new Refusal(`Ref ${ref} is covered by something else`);
+    return {...point, site: met.site, target: met.target, around: found, box: found.box};
 }
+
+/// What is at the point first, then what is around it.
+const thingsAt = ({target, around}) => [...(target ? [target, ...target.others ?? []] : []), ...(around ? [around] : [])];
+
+const riskOf = place => riskOfClick(thingsAt(place));
 
 /// For a question: the site of the thing, which can be in a frame of another one.
 const whereOf = (tab, site) => site === siteOf(tab.url) ? site : `${site}, in a page of ${siteOf(tab.url)}`;
-const isSame = (one, other) => one.site === other.site && one.target?.name === other.target?.name && one.target?.role === other.target?.role;
+const isSame = (one, other) => one.site === other.site && [each => each.target, each => each.around, each => each.target?.option, each => each.target?.submit, each => riskOf(each)?.target].every(thing => thing(one)?.name === thing(other)?.name && thing(one)?.role === thing(other)?.role);
+const called = ({role, name, look}) => name ? `${role} “${name}”` : `${role} without a name${look ? `. The page calls it “${look}”` : ""}`;
 const OTHER_NOW = "The page changed while the person was asked. Look at it again";
 
-/// Aims, asks when it can do something that needs a yes, and makes sure that the thing is still the same after that.
+/// Aims with the mouse on it: pages show buttons only then, such as the one that deletes a row, and the click would meet them.
+async function aimWithMouse(page, step, names) {
+    let place = await aim(page, step, names);
+    return withoutBorder(page, async () => {
+        for (let i = 0; i < MOST_MOVES; ++i) {
+            await mouse(page, "mouseMoved", place);
+            await page.on(pause(HOVER));
+            const now = await aim(page, step, names);
+            if (Math.hypot(now.x - place.x, now.y - place.y) < 2) return now;
+            place = now;
+        }
+        throw new Refusal("It moves away from the mouse. Look at it again");
+    });
+}
+
+/// Aims, asks when it buys or deletes, writes in the log what else it does, and makes sure that the thing is still the same after that.
 async function aimSafely(page, step, names = START) {
-    const first = await aim(page, step, names), kind = first.target && kindOfClick(first.target);
-    if (first.target?.isFile) throw new Refusal("A field for files opens a window of Windows. Use the step upload");
-    if (!kind) return first;
+    const first = await aimWithMouse(page, step, names), risk = riskOf(first);
+    if (thingsAt(first).some(each => each.isFile)) throw new Refusal("A field for files opens a window of Windows. Use the step upload");
+    if (!risk) return first;
     const tab = await page.check();
-    await needYes(page.call, {kind, site: whereOf(tab, first.site), detail: `${first.target.role} “${first.target.name || "without a name"}”`}, tab.url);
-    const now = await page.check(), again = await aim(page, step, names);
+    if (!ASKS.has(risk.kind)) return page.call.note(risk.kind, tab.url), first;
+    if (risk.target.isDisabled) throw new Refusal("That is disabled");
+    await needYes(page.call, {kind: risk.kind, site: whereOf(tab, first.site), detail: called(risk.target)}, tab.url);
+    const now = await page.check(), again = await aimWithMouse(page, step, names);
     if (now.url !== tab.url || !isSame(again, first)) throw new Refusal(OTHER_NOW);
     return again;
 }
@@ -159,11 +200,12 @@ async function press(page, point, {button = "left", count = 1} = {}) {
 
 /// The thing that takes the keys, and the site of its frame.
 async function focusOf(page) {
-    for (const frame of await page.frames()) {
+    const frames = await page.frames();
+    for (const frame of frames) {
         const target = await page.inFrame(frame.id, "focused");
         if (!target) continue;
         if (frame.isClosed) throw new Refusal(`The focus is in a frame of ${frame.site}, which is closed`);
-        return {target, site: frame.site};
+        return {target: await withOuter(page, frames, frame.id, target), site: frame.site};
     }
     throw new Refusal("Nothing that can be used has the focus. Click on a field first");
 }
@@ -183,7 +225,8 @@ async function type(page, text) {
 const STEPS = {
     async go(page, {url}) {
         const tab = await page.on(chrome.tabs.get(page.id));
-        const address = await openable(page.call, String(url ?? ""), tab.url);
+        const address = page.agreed ?? await openable(page.call, String(url ?? ""), tab.url);
+        page.agreed = undefined;
         await page.join();
         await page.on(chrome.tabs.update(page.id, {url: address}));
         await page.settle(20);
@@ -210,10 +253,11 @@ const STEPS = {
     },
     async drag(page, step) {
         // To press and let go is a click when both ends are in one thing, and to let go of something on a thing can do as much.
+        await aim(page, step), await aim(page, step, END, true); // no question for what cannot be done
         const from = await aimSafely(page, step), to = await aimSafely(page, step, END);
         // The second one can have scrolled the page, and the page can have changed while the person was asked.
         const start = await aim(page, step), end = await aim(page, step, END, true);
-        for (const [now, before] of [[start, from], [end, to]]) if (now.target && kindOfClick(now.target) && !isSame(now, before)) throw new Refusal(OTHER_NOW);
+        for (const [now, before] of [[start, from], [end, to]]) if (riskOf(now) && !isSame(now, before)) throw new Refusal(OTHER_NOW);
         await withoutBorder(page, async () => {
             await mouse(page, "mouseMoved", start);
             await mouse(page, "mousePressed", start, {button: "left", buttons: 1, clickCount: 1});
@@ -225,11 +269,12 @@ const STEPS = {
     async type(page, {text}) { await type(page, text); },
     async key(page, {key}) {
         for (const each of readKeys(key)) {
-            const {target, site} = await focusOf(page), kind = kindOfKey(each.key, each.modifiers, target.isPage ? null : target);
+            const {target, site} = await focusOf(page), risk = riskOfKey(each.key, each.modifiers, target.isPage ? null : target);
             if (target.isSecret && each.text) throw new Refusal(SECRET);
-            if (kind) {
-                const tab = await page.check();
-                await needYes(page.call, {kind, site: whereOf(tab, site), detail: `The key ${each.said} ${target.isPage ? "on the page" : `in ${target.role} “${target.name || "without a name"}”`}`}, tab.url);
+            if (risk && !ASKS.has(risk.kind)) page.call.note(risk.kind, (await page.check()).url);
+            else if (risk) {
+                const tab = await page.check(), pressed = risk.target && risk.target !== target ? `, which presses ${called(risk.target)}` : "";
+                await needYes(page.call, {kind: risk.kind, site: whereOf(tab, site), detail: `The key ${each.said} ${target.isPage ? "on the page" : `in ${called(target)}`}${pressed}`}, tab.url);
                 const now = await page.check(), again = await focusOf(page);
                 if (now.url !== tab.url || !isSame(again, {target, site})) throw new Refusal(OTHER_NOW);
             }
@@ -269,22 +314,9 @@ const STEPS = {
         if (text || ref) throw new Refusal("It did not come in time");
     },
     async upload(page, step) {
-        const {frame, ref} = readRef(step.ref), files = step.files ?? [], tab = await page.check();
-        if (!files.length || files.some(each => typeof each.data !== "string" || typeof each.path !== "string")) throw new Refusal("It needs files, as whole paths");
-        const key = files.find(isKeyFile);
-        if (key) throw new Refusal(`${key.name} looks like a file with keys and passwords, which no tool gives to a page. Only the person can do that, in Chrome`);
-        const paths = files.map(each => `${each.path} (${Math.ceil(each.data.length * 3 / 4096)} KB)`).join("\n");
-        if (paths.length > LONGEST_PATHS) throw new Refusal("These are too many files for one question to the person. Give fewer at once");
-        const frameNow = async () => {
-            const known = (await page.frames()).find(each => each.id === frame);
-            if (!known || known.isClosed) throw new Refusal("The frame of that ref is closed or gone");
-            return known;
-        };
-        const {site} = await frameNow();
-        await needYes(page.call, {kind: "upload", site: whereOf(tab, site), detail: paths}, tab.url);
-        if ((await page.check()).url !== tab.url || (await frameNow()).site !== site) throw new Refusal(OTHER_NOW);
-        const done = await page.inFrame(frame, "upload", {ref, files});
-        if (!done || done.problem) throw new Refusal(done?.problem ?? "The files could not be given");
+        const files = filesOf(page.call, step), tab = await page.check(), place = await findPlace(page, readRef(step.ref), files);
+        if ((await page.check()).url !== tab.url) throw new Refusal(OTHER_NOW);
+        await giveFiles(page, place, files, async () => press(page, await aimSafely(page, step)));
     },
     async resize(page, {width, height}) {
         if (![width, height].every(each => Number.isInteger(each) && each >= 200 && each <= 4000)) throw new Refusal("width and height are from 200 to 4000");
@@ -296,6 +328,8 @@ const STEPS = {
 };
 /// Steps that can leave a page whose site is closed.
 const LEAVES = new Set(["go", "back", "forward"]);
+/// Steps after which a page can want to open the window for choosing files.
+const PRESSES = new Set(["click", "double", "drag", "key", "fill", "upload"]);
 
 // ─── Pictures ───────────────────────────────────────────────────────────────
 
@@ -409,7 +443,7 @@ export const TOOLS = {
             lastTab.set(call.process, made.id);
             call.note("new tab", address);
             if (address === "about:blank") return {text: `Tab ${made.id}`};
-            return TOOLS.browser_do(call, {tab: made.id, steps: [{do: "go", url: address}]}, true);
+            return TOOLS.browser_do(call, {tab: made.id, steps: [{do: "go", url: address}]}, address);
         }
         if (action === "close") return inTab(call, tab, async page => {
             if (!(await ourTabs()).some(each => each.id === page.id)) throw new Refusal("That tab is not in the group of NextEditor");
@@ -420,7 +454,8 @@ export const TOOLS = {
         throw new Refusal("do is list, new or close");
     },
 
-    async browser_do(call, {tab, steps}, isAsked = false) {
+    /// `agreed` is the address of the first step, when it was looked at and asked about already.
+    async browser_do(call, {tab, steps}, agreed) {
         if (!Array.isArray(steps) || !steps.length || steps.length > MOST_STEPS) throw new Refusal(`steps is a list of 1 to ${MOST_STEPS} steps`);
         const wrong = steps.find(step => !Object.hasOwn(STEPS, step?.do));
         if (wrong) throw new Refusal(`There is no step ${JSON.stringify(wrong?.do ?? wrong).slice(0, 60)}. There are ${Object.keys(STEPS).join(", ")}`);
@@ -429,6 +464,7 @@ export const TOOLS = {
         return inTab(call, id, async page => {
             if (isBlank && !(await ourTabs()).some(each => each.id === page.id)) await page.check(); // says why
             const known = new Set((await ourTabs()).map(each => each.id));
+            page.agreed = agreed;
             let done = 0;
             const end = async () => {
                 const now = (await ourTabs()).find(each => each.id === page.id), said = await readable(page.session?.said.splice(0) ?? []);
@@ -446,7 +482,9 @@ export const TOOLS = {
                         await page.open();
                         await page.frames();
                         await page.border({isOn: true});
+                        if (PRESSES.has(step.do)) await holdChoosers(page);
                         await STEPS[step.do](page, step);
+                        if (takeChooser(page)) throw new Refusal("It was done, and the page wanted to open a window for choosing files, which was held back. Give the files with the step upload and the ref of what was pressed");
                         call.note(step.do, (await page.on(chrome.tabs.get(page.id))).url);
                     }
                     if (records.has(page.id)) await record(page);
@@ -459,7 +497,13 @@ export const TOOLS = {
                 ++done;
             }
             return {text: `Done: ${done}\n${await end()}`};
-        }, {isBlank});
+        }, {isBlank}).finally(() => (letChoosersGo({id}), steps.forEach(step => forgetFiles(call, step))));
+    },
+
+    /// Not in the list of the agents: python/nextbrowser.py sends a large file with it, before the step that gives the file to a page.
+    async browser_part(call, part) {
+        takePart(call, part);
+        return {};
     },
 
     async browser_read(call, {tab, what = "tree", query, from = 0}) {

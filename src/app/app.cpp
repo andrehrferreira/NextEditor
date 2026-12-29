@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "agent/board_page.h"
 #include "agent/editor_agent.h"
 #include "app/session.h"
 #include "browser/browser.h"
@@ -50,6 +51,7 @@ std::shared_ptr<Editor> Make(App& app) {
 std::optional<Document> OwnDocument(const App& app, std::string_view name) {
     if (name == "Settings") return Document{"Settings", icon::kSettings, "Page", "", Make<SettingsEditor>, nullptr, {}};
     if (name == kServicesDocument) return Document{std::string(name), icon::kSparkles, "Page", "", [](App&) -> std::shared_ptr<Editor> { return std::make_shared<ServicesPage>(); }, nullptr, {}};
+    if (name == kBoardDocument) return Document{std::string(name), icon::kListTodo, "Page", "", [](App&) -> std::shared_ptr<Editor> { return std::make_shared<BoardPage>(); }, nullptr, {}};
     if (name == "Plugins") return Document{"Plugins", icon::kPuzzle, "Page", "", Make<PluginsEditor>, nullptr, {}};
     if (name == kRepositoriesDocument) return Document{std::string(name), icon::kGitPullRequest, "Page", "", [](App&) -> std::shared_ptr<Editor> { return std::make_shared<RepositoriesPage>(); }, nullptr, {}};
     if (name.starts_with(kPullDocument))
@@ -162,6 +164,7 @@ void App::BeginFrame(float seconds) {
     rulebook.Update(*this);
     updates.Update(ImGui::GetTime());
     chat.Update(*this);
+    if (GetSettings().On("agent.board")) board.Update(*this);
     plugins.Update(*this, seconds);
     mods.Update(*this);
     if (const std::optional<fs::path> picked = pickedFolder.Take(); picked && !picked->empty()) OpenFolder(*picked);

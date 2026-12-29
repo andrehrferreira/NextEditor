@@ -3,6 +3,7 @@ program that stands for UzEditor.
 
 Build first (zig build), then: python scripts/test.py messages
 """
+import _winapi
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import unittest
+from unittest.mock import patch
 
 from editor import ROOT, command, connect, nexteditor, on_windows, play, wait_until
 from test_agent import ASKS, ENDS, OPEN, SEND, AgentTest, agent, own, say
@@ -104,6 +107,32 @@ class MessageTest(AgentTest):
         return "\n".join(ed.log(limit=500)["messages"])
 
 
+class PipeTest(unittest.TestCase):
+    """A window is found by its pipe. The editor lists the pipes in the same way (PipeNames of channel.cpp), where a test cannot have so many."""
+
+    def test_nothing_is_left_out_while_other_pipes_go_away(self):
+        """Windows gives a long list in parts, and continues after as many names as it gave."""
+        def make(name):
+            return _winapi.CreateNamedPipe(rf"{nexteditor.PIPES}\NextTest-{name}", _winapi.PIPE_ACCESS_DUPLEX, 0, 1, 512, 512, 0, 0)
+
+        def close():
+            for pipe in leave:
+                _winapi.CloseHandle(pipe)
+                time.sleep(0)  # the other thread looks
+
+        pairs = [(make(f"gone-{i}"), make(i)) for i in range(400)]  # each one that leaves is before one that stays
+        leave, stay = zip(*pairs, strict=True)
+        closing, missed = threading.Thread(target=close), set()
+        with patch.object(nexteditor, "PREFIX", "NextTest-"):
+            closing.start()
+            while closing.is_alive():
+                missed |= set(range(400)) - set(nexteditor.processes())
+        closing.join()
+        for pipe in stay:
+            _winapi.CloseHandle(pipe)
+        self.assertEqual(missed, set())
+
+
 class ListTest(MessageTest):
     def test_windows_tell_their_conversations(self):
         said = self.say_there("say Marks.", ENDS)
@@ -113,6 +142,11 @@ class ListTest(MessageTest):
         self.assertEqual(window["conversations"], [{"title": "About do t", "session": said["agentSession"], "account": "Claude Code", "state": "idle", "active": True}])
         self.assertEqual(here.windows()["this"]["folder"], self.folder.as_posix())
         self.assertNotIn("@", json.dumps(window))
+
+    def test_command_in_the_background_is_told_instead_of_idle(self):
+        (self.other / "t").write_text('background {"description": "Long check", "seconds": 90}|say begun', encoding="utf-8")
+        here, _ = self.window(self.folder), self.window(self.other, *OPEN, *say("do t"))
+        wait_until(lambda: self.state(here) == "1 running in the background")
 
     def test_conversation_that_was_working_is_interrupted(self):
         self.say_there("say begun|pause 30", 'until "agentLast":"begun"', "wait 60")
@@ -354,7 +388,7 @@ class TrustTest(MessageTest):
         here, there = self.window(self.folder), self.window(self.other, ASKED, TRUST, 'until "side":"changes"', "wait 30", TRUST)  # an agent has it for 10 frames more
         agent = connect(there.process, self)
         # A hidden window draws some hundred frames in a second, so a wait would end before the question comes.
-        moves = threading.Thread(target=agent.window_input, kwargs={"steps": ['double "side/notes.txt"', "until Trust this folder", "wait 60"]})
+        moves = threading.Thread(target=agent.window_input, kwargs={"steps": ["until side/notes.txt", 'double "side/notes.txt"', "until Trust this folder", "wait 60"]})
         moves.start()
         wait_until(lambda: there.status()["document"] == "notes.txt")
         self.refused(here)

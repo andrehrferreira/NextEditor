@@ -9,6 +9,7 @@
 #include "settings/settings.h"
 #include "ui/bars.h"
 #include "ui/file_icons.h"
+#include "ui/file_work.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
 #include "ui/widgets.h"
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <format>
 #include <imgui_internal.h>
+#include <utility>
 
 namespace next {
 namespace {
@@ -69,6 +71,7 @@ bool ActivityButton(const char* id, const char* image, const char* tooltip, bool
     Tooltip(tooltip);
     if (count > 0) {
         const std::string text = count > 99 ? "99+" : std::to_string(count);
+        NameItem(std::format("{}: {}", tooltip, text));
         const ImVec2 corner = ImGui::GetItemRectMax();
         PushText(GetFonts().bold, metric::kBadgeText);
         const ImVec2 size = ImGui::CalcTextSize(text.c_str());
@@ -96,6 +99,7 @@ void DrawActivityBar(App& app) {
     if (ActivityButton("tools.plugins", icon::kPuzzle, TitleWithKeys("tools.plugins").c_str(), document == "Plugins")) RunCommand(app, "tools.plugins");
     if (ActivityButton("tools.learning", icon::kLightbulb, TitleWithKeys("tools.learning").c_str(), document == "Learning")) RunCommand(app, "tools.learning");
     if (ActivityButton("tools.agent", icon::kBot, TitleWithKeys("tools.agent").c_str(), app.chat.IsSeen())) RunCommand(app, "tools.agent");
+    if (GetSettings().On("agent.board") && ActivityButton("tools.board", icon::kListTodo, TitleWithKeys("tools.board").c_str(), document == kBoardDocument, app.board.Waiting(app))) RunCommand(app, "tools.board");
     if (ActivityButton("panel.terminal", icon::kSquareTerminal, TitleWithKeys("panel.terminal").c_str(), IsInFront(app, BottomTab::Terminal))) RunCommand(app, "panel.terminal");
     ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetWindowHeight() - Px(metric::kActivityButton + metric::kGap + 1)));
     if (ActivityButton("tools.settings", icon::kSettings, TitleWithKeys("tools.settings").c_str(), document == "Settings")) RunCommand(app, "tools.settings");
@@ -125,6 +129,10 @@ struct GroupFrame {
     int focus = 0;
     /// Groups drawn so far, which gives each one the name of its block.
     int count = 0;
+    /// The row of the tabs that is being drawn has other titles or another width than before, so its front tab comes back in sight.
+    bool showsFront = false;
+    /// Between the things of a menu, which the row of the tabs itself does without.
+    ImVec2 spacing;
 };
 
 /// Name of the tab that the mouse is dragging, and the group that it comes from. It lives from one frame to the next.
@@ -159,16 +167,18 @@ void DrawTabMenu(App& app, size_t index, const std::vector<size_t>& tabs, TabReq
     ImGui::EndPopup();
 }
 
+constexpr float kTabPadding = 10, kTabClose = 20, kAroundTitle = kTabPadding + metric::kTwistie + 6 + kTabClose + 4;
+
 /// `place` is where the tab is among the tabs of its group, which `isFocused` says is the active one.
 void DrawTab(App& app, const std::vector<size_t>& tabs, size_t place, bool isFront, bool isFocused, float height, TabRequest& request, GroupFrame& frame) {
     const size_t index = tabs[place];
     const Document& document = app.documents[index];
     const bool isDirty = app.IsDirty(document);
     const std::string label = app.TitleOf(document);
-    const float padding = Px(10), image = Px(metric::kTwistie), close = Px(20);
+    const float padding = Px(kTabPadding), image = Px(metric::kTwistie), close = Px(kTabClose);
     const ImVec2 text = ImGui::CalcTextSize(label.c_str());
     // A title longer than the row is cut, so that the button that closes the tab stays in sight.
-    const float around = padding + image + Px(6) + close + Px(4), shown = std::min(text.x, std::max(ImGui::GetWindowWidth() - around, Px(40))), width = around + shown;
+    const float around = Px(kAroundTitle), shown = std::min(text.x, std::max(ImGui::GetWindowWidth() - around, Px(40))), width = around + shown;
     ImGui::PushID(document.Name().c_str());
     ImGui::SetNextItemAllowOverlap();
     ImGui::InvisibleButton("##tab", {width, height});
@@ -178,7 +188,7 @@ void DrawTab(App& app, const std::vector<size_t>& tabs, size_t place, bool isFro
     const bool isHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
     if (ImGui::IsItemActivated()) app.Activate(index);
     // A click on a conversation is as a click in it; at the press, the keyboard would take the tab from the mouse that drags it.
-    if (ImGui::IsItemDeactivated() && document.IsChat() && g_dragged.empty()) app.chat.wantsFocus = true;
+    if (ImGui::IsItemDeactivated() && document.IsChat() && g_dragged.empty() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) app.chat.wantsFocus = true;
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         g_dragged = document.Name(), g_draggedFrom = document.group;
@@ -191,18 +201,20 @@ void DrawTab(App& app, const std::vector<size_t>& tabs, size_t place, bool isFro
     if (isHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) request.close = index;
     const Conversation* chat = document.IsChat() ? app.chat.Find(document.Name()) : nullptr;
     if (chat) NameItem(document.Name()); // the title changes, the name stays
-    Tooltip(chat ? chat->Prompt().c_str() : document.IsPanel() ? (label + ", a panel of a mod").c_str() : document.IsPreview() ? ("Preview of " + document.Previewed()).c_str() : document.Name().c_str());
+    const std::string behind = chat ? BackgroundText(chat->Lines().Background().Working()) : "", prompt = chat ? chat->Prompt() + (behind.empty() ? "" : "\n" + behind) : "";
+    if (chat && !chat->IsNew() && isHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) app.chat.AskName(document.Name());
+    Tooltip(chat ? prompt.c_str() : document.IsPanel() ? (label + ", a panel of a mod").c_str() : document.IsPreview() ? ("Preview of " + document.Previewed()).c_str() : document.Name().c_str());
     DrawTabMenu(app, index, tabs, request);
-    if (isFocused && app.selectDocumentTab) ImGui::SetScrollHereX(0.5f);
+    if ((isFocused && app.selectDocumentTab) || (isFront && frame.showsFront)) ImGui::SetScrollHereX(0.5f);
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
     if (isFront) draw->AddRectFilled({from.x, from.y + Px(4)}, to, color::kPanel, Px(metric::kCorner), ImDrawFlags_RoundCornersTop);
     else if (isHovered) draw->AddRectFilled({from.x + Px(2), from.y + Px(4)}, {to.x - Px(2), to.y - Px(4)}, color::kHover, Px(metric::kCorner));
     const float y = from.y + (height - text.y) * 0.5f;
     const char status = document.path.empty() ? 0 : app.git.StatusOf(app.Resolve(document.path));
-    // A conversation tells by its colour that it works, asks or has news that the person did not see.
+    // A conversation tells by its colour that it works, or a command of it in the background, asks or has news that the person did not see.
     const bool isAsking = chat && (!chat->Questions().empty() || chat->IsBlocked()), hasNews = chat && chat->hasNews && !isFront;
-    const ImU32 tint = isAsking ? color::kGold : chat && chat->IsWorking() ? color::kBlue : hasNews || status == '?' || status == 'A' ? color::kGreen : status ? color::kGold : isFocused ? color::kText : color::kMuted;
+    const ImU32 tint = isAsking ? color::kGold : chat && (chat->IsWorking() || (!behind.empty() && !hasNews)) ? color::kBlue : hasNews || status == '?' || status == 'A' ? color::kGreen : status ? color::kGold : isFocused ? color::kText : color::kMuted;
     draw->AddText({from.x + padding, y}, document.path.empty() ? color::kMuted : IconOf(document.path).tint, document.icon);
     ImGui::PushStyleColor(ImGuiCol_Text, tint);
     ImGui::RenderTextEllipsis(draw, {from.x + padding + image, y}, {from.x + padding + image + shown, y + text.y}, from.x + padding + image + shown, label.c_str(), nullptr, &text);
@@ -229,7 +241,11 @@ void DrawTabs(App& app, int group, float width, float height, GroupFrame& frame)
     const bool isFocused = group == app.activeGroup;
     const auto front = std::ranges::find_if(tabs, [&](size_t tab) { return node && app.documents[tab].Name() == node->active; });
     const bool isPreview = front != tabs.end() && app.documents[*front].IsPreview(), canPreview = isPreview || (front != tabs.end() && HasPreview(app.documents[*front].path));
-    const float actions = Px(kCommandWidth) * (canPreview ? 2 : 1);
+    // The conversation in front has its buttons here, and no row of its own under the tabs.
+    const std::string chat = front != tabs.end() && app.documents[*front].IsChat() ? app.documents[*front].Name() : "";
+    float titles = 0;
+    for (const size_t tab : tabs) titles += Px(kAroundTitle) + ImGui::CalcTextSize(app.TitleOf(app.documents[tab]).c_str()).x;
+    const float own = Px(kCommandWidth) * (canPreview ? 2 : 1), actions = own + (chat.empty() ? 0 : app.chat.FitTop(chat, width - own, titles));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kStrip);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("##tabs", {width - actions, height}, 0, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -237,6 +253,7 @@ void DrawTabs(App& app, int group, float width, float height, GroupFrame& frame)
     ImGui::PopStyleColor();
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::GetIO().MouseWheel != 0) ImGui::SetScrollX(ImGui::GetScrollX() - ImGui::GetIO().MouseWheel * Px(80));
     TabRequest request;
+    frame.showsFront = std::exchange(*ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##needed")), titles + actions - width) != titles + actions - width;
     for (size_t i = 0; i < tabs.size(); ++i) {
         const bool isFront = node && app.documents[tabs[i]].Name() == node->active;
         DrawTab(app, tabs, i, isFront, isFront && isFocused, height, request, frame);
@@ -246,6 +263,15 @@ void DrawTabs(App& app, int group, float width, float height, GroupFrame& frame)
     const ImVec2 corner = ImGui::GetItemRectMin();
     ImGui::GetWindowDrawList()->AddRectFilled({corner.x + width - actions, corner.y}, {corner.x + width, corner.y + height}, color::kStrip);
     ImGui::SetCursorScreenPos({corner.x + width - actions + Px(metric::kGap) / 2, corner.y + (height - Px(metric::kAction)) * 0.5f});
+    if (!chat.empty()) {
+        ImGui::SetCursorScreenPos({corner.x + width - actions, ImGui::GetCursorScreenPos().y});
+        ImGui::PushID(chat.c_str());
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, frame.spacing);
+        app.chat.DrawTop(app, chat, width);
+        ImGui::PopStyleVar();
+        ImGui::PopID();
+        ImGui::SetCursorScreenPos({corner.x + width - own + Px(metric::kGap) / 2, corner.y + (height - Px(metric::kAction)) * 0.5f});
+    }
     if (canPreview) {
         const char* command = isPreview ? "markdown.preview" : "markdown.preview-side";
         if (IconButton("preview", isPreview ? icon::kFileCode : icon::kEye, isPreview ? "Show Source" : TitleWithKeys(command).c_str())) app.FocusGroup(group), RunCommand(app, command);
@@ -308,6 +334,7 @@ void DrawGroup(App& app, int group, const Editor*& begun, GroupFrame& frame) {
     const int version = app.groupsVersion;
     const float width = ImGui::GetContentRegionAvail().x;
     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) frame.focus = group;
+    frame.spacing = ImGui::GetStyle().ItemSpacing;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     const ImVec2 top = ImGui::GetCursorScreenPos();
     if (!app.TabsOf(group).empty()) DrawTabs(app, group, width, Px(metric::kTabs), frame);
@@ -567,6 +594,7 @@ void DrawWorkbench(App& app) {
     app.mods.Draw(app);
     DrawPalette(app);
     DrawToasts(app);
+    GetFileWork().Draw(app);
     DrawUnsaved(app);
     app.rulebook.DrawQuestion(app);
     app.chat.DrawTrust(app);

@@ -18,6 +18,7 @@ import nexteditor  # it is found through the line above
 MOST_IN_A_ROW = 6
 PARAMETERS = {"folder", "project", "text", "session", "inARow"}
 ALREADY_THERE = 535  # code of Windows for a program that connected before anybody waited for it
+ALREADY_LEFT = 232  # and for one that did not stay until then
 BOTH_WAYS, NO_OTHER_COMPUTER, PLACES, SIZE = 3, 8, 255, 1 << 16
 
 told = json.loads(sys.argv[1])
@@ -58,10 +59,11 @@ def listen(pipe):
         try:
             _winapi.ConnectNamedPipe(pipe)
         except OSError as problem:
-            if problem.winerror != ALREADY_THERE:
+            if problem.winerror not in (ALREADY_THERE, ALREADY_LEFT):
                 raise
+        following = place()  # before the answer, or after a short request the pipe would not be there for a moment
         threading.Thread(target=serve, args=(pipe,), daemon=True).start()
-        pipe = place()
+        pipe = following
 
 
 def place():

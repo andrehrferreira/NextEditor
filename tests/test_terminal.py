@@ -11,11 +11,13 @@ import re
 import shlex
 import shutil
 import struct
+import subprocess
 import sys
 import unittest
 from unittest import mock
 
 from editor import FolderTest, on_windows, remove
+from test_rulebook import ROOT, zig
 
 BRAZIL = 0x0416
 WINDOWS = os.environ.get("SystemRoot", "C:/Windows")
@@ -201,6 +203,68 @@ class WidthTest(FolderTest):
         self.play_remembering(NARROW[0], "run terminal.new", "until >", "wait 20", f"type echo {LONG}", "key enter", r"until \n001-002", "wait 20", WIDE[0], "wait 5", extra=CMD)
         again = self.play_remembering("wait 20", "later 1", "wait 20", "state", extra=CMD)[0]
         self.assertIn(LONG, self.rows(again))
+
+
+class StreamTest(unittest.TestCase):
+    """What the terminal of Windows sends around a new size, byte for byte, as it was recorded. No program and no clock are part of
+    it, so a line that gets lost here gets lost each time. It builds only the screen of the terminal, not the editor."""
+    PLACE = ROOT / f"zig-out/tests/terminal-{os.getpid()}"
+    @classmethod
+    def setUpClass(cls):
+        cls.PLACE.mkdir(parents=True, exist_ok=True)
+        cls.addClassCleanup(shutil.rmtree, cls.PLACE)
+        subprocess.run([zig(), "c++", "-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-Isrc", "-isystem", "thirdparty/imgui",
+                        "tests/terminal_probe.cpp", "src/terminal/terminal_screen.cpp", "-o", cls.PLACE / "probe.exe"], cwd=ROOT, check=True)
+
+    @staticmethod
+    def wrap(lines, columns):
+        """The rows of the lines, each with whether its line ends there."""
+        return [(line[at:at + columns], at + columns >= len(line)) for line in lines for at in range(0, max(len(line), 1), columns)]
+
+    def lines_after(self, lines, unseen, later, old, new, end=""):
+        """The lines that the terminal has after it showed `lines`, got another size and drew its screen again with `unseen` on it.
+        Both sizes are columns and rows. The end of the last row can be sent in two parts, and then the second is still of the old
+        size: `end` is "return" when the first part has the return, and "full" when the last line fills its row and goes on in the
+        next one. The lines have to be the same at each place where the size can have been asked."""
+        (columns, height), (new_columns, new_height) = old, new
+        start = "\r\n".join(lines) + ("\r" if end == "return" else "")
+        if end == "full":
+            start = start[:columns - len(lines[-1])]
+        # The rows of before that are on the screen.
+        rows = self.wrap(lines, columns)[-(height - (1 if end == "return" else 0)):]
+        there = "".join(text + ("\n" if is_end else "") for text, is_end in rows).removesuffix("\n").split("\n")
+        drawn = self.wrap([*there, *unseen], new_columns)[-new_height:]
+        again = "".join(text + ("\x1b[K\r\n" if is_end else "") for text, is_end in drawn).removesuffix("\r\n")
+        again += "\r\n\x1b[K" * (new_height - len(drawn)) + f"\x1b[{len(drawn)};{len(drawn[-1][0]) + 1}H"
+        second = (f"\x1b[{new_height};1H" if new_height < height else "") + "\n" if end else ""
+        text = f"{start}\x1b[?25l\x1b[8;{new_height};{new_columns}t{second}\x1b[H{again}\x1b[?25h" + "".join("\r\n" + line for line in later)
+        results = {subprocess.run([self.PLACE / "probe.exe", *map(str, (columns, height, place, new_columns, new_height))], input=text.encode(), capture_output=True, check=True, timeout=60).stdout.decode()
+                   for place in (len(start) - 300, len(start) - 1, len(start))}
+        self.assertEqual(len(results), 1)
+        return results.pop().replace("\r", "").rstrip("\n").split("\n")
+
+    def test_each_line_is_there_once_after_a_new_size(self):
+        numbered = [f"<{i}-{'a' * 60}-{'b' * 60}>" for i in range(101, 141)]
+        sizes = ((158, 13), (31, 13)), ((31, 13), (158, 13)), ((158, 13), (100, 13)), ((100, 13), (158, 13)), ((158, 13), (31, 8)), ((100, 13), (31, 8)), ((100, 13), (80, 8)), ((31, 8), (158, 13)), ((158, 13), (158, 8))
+        for old, new in sizes:
+            for end in ("", "return", "full") if old[0] == 100 else ("", "return"):
+                # Windows never sends the unseen text that is more than its new screen.
+                for unseen in range(1 if end == "return" else 0, 3 if len(self.wrap(numbered[:2], new[0])) <= new[1] else 2):
+                    with self.subTest(old=old, new=new, end=end, unseen=unseen):
+                        self.assertEqual(self.lines_after(numbered[:30], numbered[30:30 + unseen], numbered[30 + unseen:], old, new, end), numbered)
+
+    def test_lines_that_are_all_the_same_keep_their_count(self):
+        same = ["." * 125] * 40
+        for end in ("", "return"):
+            unseen = int(end == "return")
+            self.assertEqual(self.lines_after(same[:30], same[:unseen], same[30 + unseen:], (158, 13), (31, 13), end), same)
+
+    def test_what_was_shown_stays_when_more_than_a_screen_came(self):
+        """Windows never sends the lines that left its screen before it was drawn. Those that it had sent stay."""
+        numbered = [f"<{i}-{'a' * 60}-{'b' * 60}>" for i in range(101, 141)]
+        there = self.lines_after(numbered[:20], numbered[20:35], numbered[35:], (158, 13), (31, 13))
+        self.assertEqual(there[:20], numbered[:20])
+        self.assertEqual(there[-7:], numbered[-7:])
 
 
 class SignTest(FolderTest):

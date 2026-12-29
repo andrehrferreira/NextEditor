@@ -58,7 +58,7 @@ Press `Alt+Y` and write what you want, such as:
 
 > The chart shows high water one hour late in summer. Find out why and fix it.
 
-Claude reads the code and asks before it changes a file. When it starts agents, the column beside the chat shows each one with its own face, what it is doing and its tokens in and out. You can stop one with a click.
+Claude reads the code and asks before it changes a file. When it starts agents, the column beside the chat shows each one with its own face, what it is doing and its tokens in and out. You can stop one with a click. A command that runs in the background has a row there too, with its time and its output, until it ends.
 
 The editor can also be changed while it runs. Save this as `%APPDATA%\NextEditor\mods\tide_table.py` and the panel appears, without a restart:
 
@@ -88,6 +88,7 @@ editor.panel("High water today", draw)
 - **The VS Code look.** Activity bar, side bar, tabs, bottom panel, status bar and command palette, with familiar shortcuts.
 - **Files and chats side by side.** A conversation is a tab like a file. Editor groups split the window right or down.
 - **Agents you can see.** Each one has a face, its steps and its tokens.
+- **A board for what waits for you.** Questions with ready answers, the agents at work and the queue, in one tab. Only you can answer there. [How it works](docs/specs/board.md).
 - **Accounts and limits.** Each project keeps its Claude account. The status bar shows the plan and how much of the limit is used.
 - **Claude across windows.** A conversation in one project can ask the one in another window to go on.
 - **One push for all.** Push All, or one request to Claude, sends the project and its submodules in the right order, and says what went and what did not.
@@ -97,7 +98,10 @@ editor.panel("High water today", draw)
 
 ## Install
 
-There is no release yet: for now you build it from the source. A ready zip and an installer (MSI) are planned. For Ubuntu, see [NextEditor on Linux](docs/linux.md).
+No release is published yet, so for now you build it from the source, as below.
+Once there is one: open its `.msi` from the [releases](https://github.com/andrehrferreira/nexteditor/releases). It installs for you only, without an administrator. It is not signed, so Windows can show "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+For Ubuntu, see [NextEditor on Linux](docs/linux.md).
 
 You need:
 
@@ -181,6 +185,7 @@ The command palette (`Ctrl+Shift+P`) lists every command.
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+B`, `Ctrl+J` | Show or hide the side bar, the bottom panel |
 | `Ctrl+Shift+E`, `F`, `G` | Explorer, Search, Source Control |
+| `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Shift+Alt+C` | On a file of the explorer: copy it, cut it, paste, copy its path |
 | ``Ctrl+` ``, ``Ctrl+Shift+` `` | Show or hide the terminal, open one more. It is the key left of `1`, which is `'` on a keyboard of Brazil |
 | `Ctrl+Shift+5`, `Alt+Left`, `Alt+Right` | Split the terminal in two side by side, go to the one beside it |
 | `Ctrl+\` | Split the editor to the right |
@@ -325,7 +330,7 @@ python scripts/readme_picture.py   # the pictures of this page, after a build (n
 - **No warnings.** `-Wall -Wextra -Werror` in all of our own code, and `clang-tidy` for mistakes.
 - **Tests on the real program.** The suites in [`tests/`](tests/) open the editor and use it through the control channel.
 - **Looks are checked by picture.** A change to the interface is verified on a screenshot, not only by a test.
-- **CI.** The workflows build, test and lint on each push, search for secrets and known flaws in the packages, and run CodeQL.
+- **CI.** The workflows build and lint on each push, run the tests in four parts at the same time, each with that build, search for secrets and known flaws in the packages, and run CodeQL.
 
 </details>
 

@@ -37,12 +37,17 @@ The conversation tabs moved to the workbench (workbench-groups). The header now 
 (double click renames it) and four buttons: work, history, new, "...". The buttons and menu item that moved the panel
 to the middle or hid it, and `/window` (`ChatCommand::Center`), are gone.
 
+Since 2026-12-28 there is no header: its title was the one of the tab again. The buttons of the conversation in front are
+in the row of the tabs of its group, then the account with its used percent, small and grey, then the button that splits.
+A double click on the tab renames. Without room, the buttons go into "..." first, then only the icon of the account stays,
+and in a very narrow group the account is in the menu too (`AssistantView::FitTop`, `DrawTop`).
+
 ## Layout
 
 - **Wide panel** (from 760 px, the usual case now that the middle of the window goes away with no document open): the
   chat in the middle, the work in a column at the right (38% of the panel, 300 to 560 px). The column has the title
   "Work" with the working time and an X that hides it.
-- **Narrow panel** (the side panel of 480 px): the chat alone. The header button "Show the work" (activity icon) puts
+- **Narrow panel** (the side panel of 480 px): the chat alone. The button "Show the work" (activity icon) puts
   the work in place of the chat; the message box stays under it.
 
 ## Links between the two

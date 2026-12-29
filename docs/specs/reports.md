@@ -38,7 +38,7 @@ In `%APPDATA%\NextEditor\reports`, or `reports` in the folder of `--settings`:
 
 A thread of its own looks each half second if the window drew. After 20 looks without a frame it asks the window for an answer, because a dialog of Windows and a minimized window draw nothing and still answer. That is 10 seconds, and up to 2 more. It counts looks and not the time, so a computer that slept is not a window that hangs.
 
-Then another process of the editor writes the report: the calls of each thread, the programs that run, the end of the log and the recorder. The window is stopped only for the moment in which each thread is read, and goes on. A window gets at most 3 of these reports.
+Then another process of the editor writes the report: the calls of each thread, the programs that run, the end of the log and the recorder. The window is stopped only for the moment in which each thread is read, and goes on. A window gets at most 3 of these reports. The recorder is read a second time at the end, because the line that says that the window hangs can come after the report began.
 
 ## The look back
 

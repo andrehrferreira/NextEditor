@@ -229,6 +229,24 @@ class BuildTest(HostTest, InstalledTest):
         self.window(program=self.current / "nexteditor.exe")
         wait_until(lambda: broken in self.life() and self.build_now() == old, 40, "the one of before did not come back")
 
+    def test_an_old_build_stays_whole_while_a_keeper_runs_from_it(self):
+        builds = {}
+        for name, hours_ago in (("kept", 6), ("unused", 5), ("before", 4)):
+            made = self.store / "host" / name
+            shutil.copytree(self.current / "settings", made / "settings")
+            build = self.host_of(made, hours_ago)
+            builds[name] = made.rename(made.with_name(build))
+        stands_still = 4  # it holds its file as one that runs, and the time that a keeper waits for its window does not count
+        keeper = subprocess.Popen([str(builds["kept"] / "nexthost.exe"), "--keep", "test", "--store", str(self.store), "--owner", str(os.getpid()), "--hidden"], creationflags=stands_still)
+        self.addCleanup(keeper.wait)
+        self.addCleanup(keeper.kill)
+        new = self.host_of(self.current, 3)
+        self.window(program=self.current / "nexteditor.exe")
+        wait_until(lambda: self.build_now() == new, 30, "the new build did not start")
+        wait_until(lambda: not builds["unused"].exists(), 10, "a build that nobody uses stays")
+        for name in ("kept", "before"):
+            self.assertTrue((builds[name] / "nexthost.exe").exists() and (builds[name] / "settings/editor-default.json").exists(), name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,10 @@
 
 Build first (zig build), then: python -m unittest test_update.py
 """
+import _winapi
+from contextlib import contextmanager
 import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -14,15 +17,7 @@ import threading
 import time
 import unittest
 
-from editor import (
-    HIDDEN,
-    PROGRAM,
-    FolderTest,
-    connect,
-    nexteditor,
-    on_windows,
-    wait_until,
-)
+from editor import HIDDEN, PROGRAM, FolderTest, connect, nexteditor, on_windows, remove, wait_until
 from fake_claude import GO_ON
 from test_agent import SEND, AgentTest, agent
 
@@ -66,6 +61,39 @@ def hold(process, seconds):
     time.sleep(seconds)
     system.NtResumeProcess(handle)
     kernel.CloseHandle(handle)
+
+
+@contextmanager
+def held_at_its_end(process, end=end):
+    """Ends a program and holds it when it runs nothing any more, but Windows did not take it away yet. A debugger can do that."""
+    kernel, event = ctypes.WinDLL("kernel32", use_last_error=True), (wintypes.DWORD * 64)()  # DEBUG_EVENT: the kind, the process, the thread, and from the fifth what it is about
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    began, ended, library, breakpoint_ = 3, 5, 6, 0x80000003
+
+    def until(kind):
+        while True:
+            if not kernel.WaitForDebugEvent(event, 20000):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if event[0] == kind:
+                return
+            go_on()
+
+    def go_on():
+        if event[0] in (began, library):  # they come with the file, which would stay open
+            kernel.CloseHandle(event[4] | event[5] << 32)
+        # The breakpoint is of the debugger. Any other exception is for the program itself.
+        kernel.ContinueDebugEvent(event[1], event[2], 0x10002 if event[4] == breakpoint_ else 0x80010001)
+
+    if not kernel.DebugActiveProcess(process):
+        raise ctypes.WinError(ctypes.get_last_error())
+    until(began)
+    go_on()
+    end(process)
+    until(ended)
+    try:
+        yield
+    finally:
+        go_on()
 
 
 def program_of(process):
@@ -425,8 +453,15 @@ class ReturnTest(InstalledTest):
         return {folder: next(editor for name, editor in editors.items() if nexteditor.is_same(name, folder) or (not name and not folder)) for folder in folders}
 
     def is_gone(self, process):
-        wait_until(lambda: process not in nexteditor.processes(), 20, "it did not close")
-        time.sleep(0.3)
+        """Waits for the end of the process itself. Its pipe can be gone before that, and Windows holds its files and its folder until then."""
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, process)
+        except OSError:
+            return
+        try:
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 20000), _winapi.WAIT_OBJECT_0, "it did not close")
+        finally:
+            _winapi.CloseHandle(handle)
 
     def end_each_in_its_way(self):
         """Four windows. Returns how each of the three that come back looked."""
@@ -493,7 +528,7 @@ class ReturnTest(InstalledTest):
         editor = self.window(self.folders["killed"])
         end(editor.process)
         self.is_gone(editor.process)
-        shutil.rmtree(self.folders["killed"])
+        remove(self.folders["killed"])  # an antivirus or git can hold it a moment longer
         self.person(self.folder)
         self.are_open(self.folder)
 
@@ -568,6 +603,19 @@ class ReturnTest(InstalledTest):
         wait_until(lambda: not self.question(), 10)
         self.person(self.folder)
         self.are_open(self.folder, self.folders["crashed"])
+
+    def test_a_window_that_windows_still_takes_down_comes_back(self):
+        """On a full computer this takes seconds. Here a debugger holds the process in its last moment."""
+        editor = self.window(self.folders["crashed"])
+        with held_at_its_end(editor.process):
+            self.person(self.folder)
+            self.are_open(self.folder, self.folders["crashed"])
+
+    def test_a_window_that_was_closed_stays_closed_while_windows_takes_it_down(self):
+        editor = self.window(self.folders["closed"])
+        with held_at_its_end(editor.process, lambda process: threading.Thread(target=send, args=(process, CLOSE), daemon=True).start()):
+            self.person(self.folder)
+            self.are_open(self.folder)
 
     def test_text_that_was_not_saved_comes_back_after_a_shutdown(self):
         editor = self.window(self.folder)

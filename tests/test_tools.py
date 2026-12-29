@@ -1,4 +1,6 @@
-"""The turn of the builds, without a build."""
+"""The turn of the builds, without a build, and the parts of the tests in the CI."""
+import argparse
+from collections import Counter
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +12,8 @@ import unittest
 import editor  # noqa: F401  it drops the variables of git, which the hook of a push has
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import test as runner
+
 import tools
 
 
@@ -34,6 +38,22 @@ class ForgetTest(unittest.TestCase):
             self.assertEqual(tools.forget_changed(start, root, cache), ["src/changed.h"])
             self.assertEqual(sorted(note.name for note in cache.iterdir()), ["before.txt", "right.txt"])
             self.assertEqual(tools.forget_changed(start + 30, root, cache), [])
+
+
+class PartsTest(unittest.TestCase):
+    def test_each_class_is_in_one_part(self):
+        every = list(runner.classes([]))
+        self.assertIn("test_tools.PartsTest", every)
+        for count in (1, 2, 3, 4, 7, len(every) + 1):
+            parts = [runner.of_part(every, number, count) for number in range(1, count + 1)]
+            self.assertEqual(Counter(name for each in parts for name in each), Counter(every))
+            self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1)
+
+    def test_part_that_is_none_is_refused(self):
+        self.assertEqual(runner.part("4/4"), (4, 4))
+        for text in ("0/4", "5/4", "1", "1/0", "a/b", "-1/4", ""):
+            with self.subTest(text), self.assertRaises(argparse.ArgumentTypeError):
+                runner.part(text)
 
 
 class TurnTest(unittest.TestCase):

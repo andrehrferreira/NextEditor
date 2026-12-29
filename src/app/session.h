@@ -23,6 +23,8 @@ public:
 
     /// Reads the session of a folder. Where the window was comes before the App exists.
     void Open(const std::filesystem::path& folder);
+    /// The file of that folder, empty without a store.
+    const std::filesystem::path& File() const { return m_file; }
     std::optional<WindowPlace> Window() const { return m_window; }
     /// Brings back the blocks, the tabs, their cursors and the text that was not saved.
     void Restore(App& app) const;

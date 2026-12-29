@@ -156,20 +156,43 @@ public:
 
 ## Keepers
 
-`nexthost.exe --keep <id>` starts one program and holds its input and output. The window talks to it in the place of the program, through `\\.\pipe\NextKeep-<id>`.
+`nexthost.exe --keep <id>` starts one program and holds its input and output. The window talks to it in the place of the program, through `\\.\pipe\NextKeep-<id>`. The id is 32 letters that the window makes up, and remembers with the conversation.
 
-| Operation | Does |
-|-----------|------|
-| `start` | Program, arguments, folder and variables, as `ChildProcess::Start`, or the size of a terminal, as ConPTY |
-| `attach {"after": 120}` | Gives the lines after this number and goes on giving them. Only one window at a time; a new one takes the place of the other |
-| `send`, `size`, `end` | A line for the program, the size of the terminal, the end |
+Both sides send lines that begin with a word. A line of the program goes as it is, so it can have anything but the end of a line.
 
-- Every line of a program of AI has a number and is in a file until the window says that it has it in the session, so nothing is lost between two windows.
+| The window says | |
+|-----------------|---|
+| `start {…}` | Program, arguments, folder and variables, as `ChildProcess::Start`, and the ceiling of the agents. This window is attached then |
+| `attach 120` | Give me the lines after this number, and what comes. The window that had the program gets `taken`, and nothing more |
+| `send <text>` | A line for the program. `last <text>` is one without an end, and closes the input |
+| `have 120` | The session has the lines up to this one, so they are not kept any more |
+| `end` | The program and its children end |
+
+| The keeper says | |
+|-----------------|---|
+| `attached {"process": 4120, "first": 121, "last": 340, "takesInput": true}` | `first` is more than what was asked for when a session said that it has the lines before it |
+| `line 121 <text>` | |
+| `ended 0` | After the last line. The keeper ends when the window that was told has said `have` for every line, and otherwise stays for a window that comes later |
+| `taken`, `refused <why>`, `failed <why>` | Another window has it, no to a message, and a program that did not start |
+
+- Only the window that is attached speaks to the program or ends it. What was on its way from the one before is refused.
+- Only a window of the editor is let in, by what Windows says of its process, as in the host ([who may ask for what](#who-may-ask-for-what)). Another user cannot open the pipe.
+- The lines are in `host/keep/<id>.lines` until a window has them. Windows deletes that file with the keeper, however it ends.
+- The variables can have secrets. They go through the pipe, and never into a file, a command line or the log.
+- The keeper starts only a program that is named with its whole path and is not in the folder of the project. The folder of the person does not count as a project.
+- A job of Windows ends the program and its children when the keeper ends. It is inside of the one with the [ceiling of the agents](agent-ceiling.md), and the keeper is not. The keeper holds that ceiling open while no window is there.
+- Without a window for `keep.hours` the program gets no more input, so it ends after its answer. After as long again it is ended. A window that comes back between the two gets the lines, and `takesInput` is false.
+- A keeper costs no tokens. It says nothing to Claude, and a window that attaches sends nothing either: the program is the same one, so the conversation and its cache go on.
+- It runs from the copy of the host in `host/<build>/`, so an update never waits for it. `HostLink` takes an old build away only when no keeper runs from it.
+- `src/platform/kept_process.*` is the window's side, with the interface of `ChildProcess`. Its end is `Kill`, as there. A restart calls `Leave`, and a window that falls calls nothing: then the program goes on.
+
+Not built yet:
+
+- No window uses a keeper so far: the conversations come first, then the terminals. The settings `keep.programs` and `keep.hours` come with them.
 - A question of permission that nobody answered is among those lines, so it comes back on the screen.
-- A terminal gives back its last 1 MB as it came, and then takes the size again, so that the program draws itself. **To be tried** with a program of the whole screen.
+- `size`, and a terminal that gives back its last 1 MB as it came, and then takes the size again, so that the program draws itself. **To be tried** with a program of the whole screen.
 - What a program got at its start does not change, so nothing in it may name a window: the MCP server gets the folder and finds the window of now, and the SSH passphrases move from the window to the host ([ssh-keys](ssh-keys.md)).
-- The person closes a window: its programs end, as today. The window restarts or crashes: they go on. Nobody comes back in 2 hours: the keeper lets the answer in progress end, and then ends.
-- A job of Windows ends the program and its children when the keeper ends.
+- The person closes a window: its programs end, as today. The window restarts or crashes: they go on.
 
 ## Settings
 

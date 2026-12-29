@@ -20,9 +20,9 @@ from . import ui
 __all__ = ["Document", "Error", "agents", "call", "command", "document", "log", "on", "panel", "theme", "ui", "warn"]
 
 
-def command(id, title, run):
-    """Adds a command to the palette. `run` is a function without arguments."""
-    _editor.command(id, title, run)
+def command(id, title, run, board=False):
+    """Adds a command to the palette. `run` is a function without arguments. With `board` it is also a button on the board."""
+    _editor.command(id, title, run, board)
 
 
 def panel(title, draw, floating=False):

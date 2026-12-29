@@ -1,14 +1,17 @@
 #include "app/app.h"
 #include "app/entry.h"
 #include "app/panels.h"
+#include "code/editor_code.h"
 #include "platform/files.h"
 #include "platform/host.h"
 #include "ui/file_icons.h"
+#include "ui/file_work.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <fstream>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
@@ -64,7 +67,14 @@ struct ExplorerState {
     bool revealSelected = false;
     /// Waits for the person to confirm.
     std::string deleting;
+    /// Folder that takes what is dragged now, for the words beside the mouse.
+    std::optional<std::string> dropFolder;
+    /// Frames in which the tree takes the keyboard back from a file that a click opened, so that Ctrl+C is for the file.
+    int keepsKeys = 0;
 };
+
+/// Frames until a file that opens has asked for the keyboard.
+constexpr int kKeepKeys = 4;
 
 bool ComesFirst(const Entry& a, const Entry& b) {
     if (a.isFolder != b.isFolder) return a.isFolder;
@@ -120,23 +130,6 @@ void BeginNaming(App& app, ExplorerState& state, Naming::Kind kind, const std::s
     state.naming = Naming{kind, folder, "", "", true};
 }
 
-/// The tabs of a file, or of what is inside of a folder, go where it went, and close when it was deleted.
-void MoveDocuments(App& app, const std::string& from, const std::string& to) {
-    for (size_t i = app.documents.size(); i-- > 0;) {
-        const std::string path = app.documents[i].path;
-        if (path != from && !path.starts_with(from + "/")) continue;
-        if (!to.empty()) app.MoveDocument(i, to + path.substr(from.size()));
-        else if (!app.IsDirty(app.documents[i])) app.CloseDocument(i); // the person decides about the others in their tabs
-    }
-}
-
-/// The folders that were open in the tree stay open under their new name.
-void MoveOpenFolders(App& app, const std::string& from, const std::string& to) {
-    std::set<std::string> folders;
-    for (const std::string& folder : app.openFolders) folders.insert(folder == from || folder.starts_with(from + "/") ? to + folder.substr(from.size()) : folder);
-    app.openFolders = std::move(folders);
-}
-
 /// Makes or renames what was typed.
 void EndNaming(App& app, ExplorerState& state) {
     const Naming naming = *state.naming;
@@ -176,6 +169,62 @@ void DrawNameField(App& app, ExplorerState& state) {
     for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_KeypadEnter}) ImGui::SetKeyOwner(key, ImGui::GetID("##name"), ImGuiInputFlags_LockThisFrame); // a file that opens has the keyboard in this frame
 }
 
+/// The folder takes a file or a folder of the tree that is dropped on the last item. Ctrl makes a copy of it.
+void TakeDrop(App& app, ExplorerState& state, const std::string& folder) {
+    if (!ImGui::BeginDragDropTarget()) return;
+    const ImGuiPayload* dragged = ImGui::AcceptDragDropPayload("path", ImGuiDragDropFlags_AcceptBeforeDelivery);
+    if (dragged) state.dropFolder = folder;
+    if (dragged && dragged->IsDelivery()) GetFileWork().Drop(app.Resolve(static_cast<const char*>(dragged->Data)), app.Resolve(folder), ImGui::GetIO().KeyCtrl);
+    ImGui::EndDragDropTarget();
+}
+
+void DrawDragged(const App& app, const ExplorerState& state, const Entry& entry) {
+    ImGui::TextUnformatted(entry.name.c_str());
+    if (!state.dropFolder) return;
+    Muted(((ImGui::GetIO().KeyCtrl ? "Copy to " : "Move to ") + (state.dropFolder->empty() ? app.ProjectName() : *state.dropFolder)).c_str());
+}
+
+/// The keys of the selected file, while the tree has the keyboard.
+void TakeKeys(App& app, ExplorerState& state) {
+    const std::filesystem::path file = app.Resolve(state.selected);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) GetFileWork().Paste(app.Resolve(TargetFolder(app, state)));
+    if (state.selected.empty()) return;
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_C)) GetFileWork().ToClipboard({file}, false);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_X)) GetFileWork().ToClipboard({file}, true);
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiMod_Shift | ImGuiKey_C)) ImGui::SetClipboardText(PathText(file).c_str());
+    if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) state.naming = Naming{Naming::Kind::Rename, FolderOf(state.selected), state.selected, state.selected.substr(state.selected.rfind('/') + 1), true};
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) state.deleting = state.selected;
+}
+
+/// The tree shows what was copied or moved into it.
+void ShowArrived(App& app, ExplorerState& state) {
+    const std::optional<std::string> path = GetFileWork().TakeArrived();
+    if (!path) return;
+    state.selected = *path, state.revealSelected = true;
+    for (size_t slash = path->find('/'); slash != std::string::npos; slash = path->find('/', slash + 1)) app.openFolders.insert(path->substr(0, slash));
+}
+
+/// A large copy tells how far it is, and can be stopped.
+void DrawCopying() {
+    const std::string name = GetFileWork().Copying();
+    if (name.empty()) return;
+    const std::string text = std::format("Copying {}... {} files", name, GetFileWork().CopiedFiles());
+    ImGui::AlignTextToFramePadding();
+    ClippedText(text.c_str(), ImGui::GetContentRegionAvail().x - Px(metric::kAction + metric::kGap), color::kMuted);
+    ImGui::SameLine();
+    AlignRight(Px(metric::kAction));
+    if (IconButton("stop-copy", icon::kX, "Stop Copying")) GetFileWork().Stop();
+}
+
+/// The path must be a copy, because the list that it is from can be read anew here.
+/// As in VS Code, a click shows the file and leaves the keyboard in the tree, and a double click goes on to write in it.
+void OpenRow(App& app, ExplorerState& state, const std::string& path) {
+    app.OpenText(path);
+    const bool isDouble = ImGui::GetIO().MouseClickedLastCount[ImGuiMouseButton_Left] > 1;
+    state.keepsKeys = isDouble ? 0 : kKeepKeys;
+    if (CodeEditor* code = isDouble ? dynamic_cast<CodeEditor*>(app.ActiveEditor()) : nullptr) code->Focus();
+}
+
 void DrawRowMenu(App& app, ExplorerState& state, const Entry& entry) {
     if (!BeginContextMenu()) return;
     const std::string folder = entry.isFolder ? entry.path : FolderOf(entry.path);
@@ -183,8 +232,14 @@ void DrawRowMenu(App& app, ExplorerState& state, const Entry& entry) {
     if (MenuEntry("New File...")) BeginNaming(app, state, Naming::Kind::File, folder);
     if (MenuEntry("New Folder...")) BeginNaming(app, state, Naming::Kind::Folder, folder);
     ImGui::Separator();
+    const std::filesystem::path file = app.Resolve(entry.path);
+    if (MenuEntry("Cut", nullptr, "Ctrl+X")) GetFileWork().ToClipboard({file}, true);
+    if (MenuEntry("Copy", nullptr, "Ctrl+C")) GetFileWork().ToClipboard({file}, false);
+    if (MenuEntry("Paste", nullptr, "Ctrl+V")) GetFileWork().Paste(app.Resolve(folder));
+    if (MenuEntry("Duplicate")) GetFileWork().Duplicate(file);
+    ImGui::Separator();
     if (MenuEntry(kSystemWords.reveal)) app.host.OpenFolder(app.Resolve(folder));
-    if (MenuEntry("Copy Path")) ImGui::SetClipboardText(PathText(app.Resolve(entry.path)).c_str());
+    if (MenuEntry("Copy Path", nullptr, "Shift+Alt+C")) ImGui::SetClipboardText(PathText(file).c_str());
     if (MenuEntry("Copy Relative Path")) ImGui::SetClipboardText(entry.path.c_str());
     ImGui::Separator();
     if (MenuEntry("Rename...", nullptr, "F2")) state.naming = Naming{Naming::Kind::Rename, FolderOf(entry.path), entry.path, entry.name, true};
@@ -211,9 +266,10 @@ void DrawRow(App& app, ExplorerState& state, const Row& row) {
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) state.selected = entry.path;
     if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) { // the box of the agent takes it
         ImGui::SetDragDropPayload("path", entry.path.c_str(), entry.path.size() + 1);
-        ImGui::TextUnformatted(entry.name.c_str());
+        DrawDragged(app, state, entry);
         ImGui::EndDragDropSource();
     }
+    TakeDrop(app, state, entry.isFolder ? entry.path : FolderOf(entry.path));
     const bool isOpen = entry.isFolder && app.openFolders.contains(entry.path);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const float y = from.y + (height - ImGui::GetFontSize()) * 0.5f;
@@ -223,12 +279,12 @@ void DrawRow(App& app, ExplorerState& state, const Row& row) {
     const FileIcon image = entry.isFolder ? FileIcon{isOpen ? icon::kFolderOpen : icon::kFolder, color::kMuted} : IconOf(entry.name);
     draw->AddText({x, y}, image.tint, image.image);
     const char mark = app.git.MarkOf(app.Resolve(entry.path));
-    draw->AddText({x + Px(metric::kTwistie), y}, TintOf(mark), entry.name.c_str());
+    draw->AddText({x + Px(metric::kTwistie), y}, GetFileWork().IsCut(app.Resolve(entry.path)) ? color::kFaint : TintOf(mark), entry.name.c_str());
     // A folder with changes inside has a dot at the end of its row, as in VS Code.
     if (entry.isFolder && mark && mark != '!') draw->AddCircleFilled({right - Px(metric::kMargin), from.y + height * 0.5f}, Px(3), TintOf(mark));
     if (isPressed) {
         state.selected = entry.path;
-        if (!entry.isFolder) state.followed = entry.path, app.OpenText(std::string(entry.path));
+        if (!entry.isFolder) state.followed = entry.path, OpenRow(app, state, std::string(entry.path));
         else if (isOpen) app.openFolders.erase(entry.path);
         else app.openFolders.insert(entry.path);
     }
@@ -298,8 +354,12 @@ void DrawExplorer(App& app) {
     ImGui::SameLine();
     if (IconButton("collapse", icon::kChevronUp, "Collapse Folders in Explorer")) app.openFolders.clear();
 
+    DrawCopying();
     FollowDocument(app, state);
+    ShowArrived(app, state);
+    if (!ImGui::GetDragDropPayload()) state.dropFolder.reset();
     ImGui::BeginChild("##tree");
+    if (state.keepsKeys > 0) --state.keepsKeys, ImGui::SetWindowFocus();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     std::vector<Row> rows;
     AddRows(app, state, "", 0, rows);
@@ -321,10 +381,22 @@ void DrawExplorer(App& app) {
             isStale = version != app.FilesVersion() || openBefore != app.openFolders;
         }
     ImGui::PopStyleVar();
-    if (ImGui::IsWindowFocused() && !state.naming && !state.selected.empty()) {
-        if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) state.naming = Naming{Naming::Kind::Rename, FolderOf(state.selected), state.selected, state.selected.substr(state.selected.rfind('/') + 1), true};
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) state.deleting = state.selected;
+    // Below the last row is the open folder itself.
+    const ImVec2 below = ImGui::GetCursorPos();
+    if (const ImVec2 rest = ImGui::GetContentRegionAvail(); rest.y > 1) {
+        ImGui::Dummy(rest);
+        if (ImGui::IsItemClicked()) state.selected.clear();
+        TakeDrop(app, state, "");
+        if (BeginContextMenu("##folder")) {
+            if (MenuEntry("New File...")) BeginNaming(app, state, Naming::Kind::File, "");
+            if (MenuEntry("New Folder...")) BeginNaming(app, state, Naming::Kind::Folder, "");
+            ImGui::Separator();
+            if (MenuEntry("Paste", nullptr, "Ctrl+V")) GetFileWork().Paste(app.folder);
+            ImGui::EndPopup();
+        }
     }
+    if (ImGui::IsWindowFocused() && !state.naming) TakeKeys(app, state);
+    if (rows.empty()) ImGui::SetCursorPos(below);
     if (rows.empty() && state.folders[""].isRead) EmptyState(icon::kFolder, "This folder is empty", "New File makes the first one");
     ImGui::EndChild();
     DrawDeletion(app, state);

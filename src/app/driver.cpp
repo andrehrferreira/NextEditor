@@ -2,8 +2,10 @@
 #include "app/app.h"
 #include "app/commands.h"
 #include "app/panels.h"
+#include "platform/clipboard.h"
 #include "platform/host.h"
 #include "settings/settings.h"
+#include "ui/file_work.h"
 #include "terminal/terminal.h"
 #include "ui/item_names.h"
 #include "ui/widgets.h"
@@ -48,7 +50,7 @@ std::string PanelState(const App& app) {
     constexpr const char* kViews[] = {"files", "search", "changes", "pulls"};
     constexpr const char* kTabs[] = {"problems", "output", "terminal"};
     const Panels& panels = app.panels;
-    return std::format("\"terminalKeys\":{},\"side\":\"{}\",\"bottom\":\"{}\"", Quoted(KeysText(*FindCommand("panel.terminal"))), panels.side ? kViews[static_cast<int>(panels.view)] : "none", panels.bottom ? kTabs[static_cast<int>(panels.tab)] : "none");
+    return std::format("\"terminalKeys\":{},\"side\":\"{}\",\"bottom\":\"{}\",\"fileWork\":{}", Quoted(KeysText(*FindCommand("panel.terminal"))), panels.side ? kViews[static_cast<int>(panels.view)] : "none", panels.bottom ? kTabs[static_cast<int>(panels.tab)] : "none", GetFileWork().IsBusy());
 }
 
 /// The tree of the groups, with each group by its place from the left and the top: "row[1,column[2,3]]".
@@ -128,6 +130,8 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "lose-card") app.host.LoseCard();
     else if (verb == "keyboard") problem = app.host.UseKeyboard(std::strtoul(rest.c_str(), nullptr, 16)) ? "" : "there is no keyboard " + rest;
     else if (verb == "scan") app.host.PressWithCtrl(std::strtoul(rest.c_str(), nullptr, 16));
+    else if (verb == "copied") GiveFiles({app.Resolve(rest)}, false, app.host.Window()); // as if in the Explorer of Windows
+    else if (verb == "hold-clipboard") HoldClipboard(std::atoi(rest.c_str())); // as another program does
     else if (verb == "wait") m_wait = std::atoi(rest.c_str());
     else if (verb == "later") ImGui::GetCurrentContext()->Time += std::atof(rest.c_str());
     else if (verb == "until") m_until = rest, m_giveUp = ImGui::GetTime() + kLongestWait;

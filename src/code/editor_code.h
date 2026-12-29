@@ -56,6 +56,8 @@ public:
 
     /// Lines count from 1.
     void GoToLine(int line) { m_view.GoTo(line); }
+    /// Takes the keyboard.
+    void Focus() { m_view.Focus(); }
     TextBuffer& Buffer() { return m_buffer; }
     const TextBuffer& Buffer() const { return m_buffer; }
     const std::vector<CodeProblem>& Problems() const { return m_problems; }

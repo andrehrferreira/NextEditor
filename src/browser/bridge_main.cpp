@@ -213,7 +213,6 @@ std::string CopyFiles(const fs::path& to) {
 }
 
 int Install(const fs::path& folder) {
-    if (!next::browser::kIsReady) return Say(L"The extension for Chrome is not ready yet. It comes with a later version of the editor.", false);
     if (!Ask(L"Connect Chrome with NextEditor?\n\nThe agents of the editor can then work in the tabs that you give them, as you, with what you are signed in to. "
              L"The extension asks you before they buy, send, publish or delete, and never lets them read passwords.\n\nThis writes one entry for Chrome in the registry of your user, and copies the extension to\n" + folder.wstring()))
         return EXIT_SUCCESS;
@@ -255,5 +254,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (first.empty()) return Install(folder);
     if (first == L"--remove") return Remove(folder);
     if (first != L"--refresh") return kWrongUse;
-    return !fs::exists(folder / next::browser::kHostFile) || CopyFiles(folder).empty() ? EXIT_SUCCESS : EXIT_FAILURE;
+    const bool isOlder = fs::exists(folder / next::browser::kHostFile) && next::browser::LastChange(next::OwnProgram().parent_path()) > next::browser::LastChange(folder);
+    return !isOlder || CopyFiles(folder).empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 }

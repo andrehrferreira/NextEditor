@@ -26,7 +26,11 @@ using Kind = ChatEntry::Kind;
 constexpr float kSide = 16;
 constexpr float kMostWide = 680;
 constexpr float kTab = 28;
-constexpr float kTabsTop = (metric::kPanelTitle - kTab) / 2 - 1; // in line with the titles of the other panels, which have no edge over them
+/// The tabs of a group keep this room beside the buttons of its conversation, or this share of the row when that is more.
+constexpr float kTabsRoom = 240;
+constexpr float kTabsShare = 0.6f;
+constexpr float kFewestTabs = 100;
+constexpr float kWidestName = 160; // of an account
 constexpr float kAgentRow = 40; // two lines, as in the lists of VS Code that have a detail
 /// The work has a column of its own from this width of the panel on, with this share of it.
 constexpr float kWideFrom = 760;
@@ -89,6 +93,28 @@ std::string RoomText(const Account& account) {
     return fullest ? std::format("{:.0f}% used", fullest->used * 100) : "";
 }
 
+/// The account of a conversation in the row of the tabs, and what its tooltip says.
+struct AccountLook {
+    const char* image = icon::kUser;
+    std::string name;
+    std::string note;
+    std::string tip;
+    bool isWarning = false;
+};
+
+AccountLook LookOf(const Assistant& assistant) {
+    const Conversation& tab = assistant.Active();
+    if (tab.HasOtherModel()) {
+        const std::string cost = CostText(tab.Cost());
+        return {icon::kSparkles, NameOfOtherModel(tab.ModelOfOthers()), cost.empty() ? "" : " · " + cost, OtherModelTip(assistant, tab)};
+    }
+    const Account& account = assistant.Shown();
+    const AccountLimit* fullest = account.Fullest(Now());
+    const bool isOut = account.state == Account::State::Out, isFull = account.FullUntil(Now()) > 0;
+    const std::string room = isOut ? "not logged in" : RoomText(account), note = isOut || isFull ? room : fullest ? std::format("{:.0f}%", fullest->used * 100) : "";
+    return {icon::kUser, account.name, note.empty() ? "" : " · " + note, account.name + (room.empty() ? "" : ", " + room) + "\nThe account of Claude Code that the conversations of this project use. Click to go on with another one", isOut || isFull || (fullest && fullest->used >= 0.8)};
+}
+
 /// The text as a quote of Markdown, with room for what the person writes about it.
 std::string QuoteOf(const std::string& text) {
     std::string quote = "> ";
@@ -129,17 +155,6 @@ std::string ConversationText(const Conversation& tab) {
 
 // ─── The top ────────────────────────────────────────────────────────────────
 
-void AssistantView::DrawTitle(Assistant& assistant, float width) {
-    const Conversation& tab = assistant.Active();
-    const ImVec2 from = ImGui::GetCursorScreenPos();
-    PushText(GetFonts().bold, metric::kSmallText);
-    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), {from.x + Px(metric::kGap), from.y + ImFloor((Px(kTab) - ImGui::GetFontSize()) / 2)}, {from.x + width, from.y + Px(kTab)}, from.x + width, TitleOf(tab).c_str(), nullptr, nullptr);
-    ImGui::PopFont();
-    ImGui::InvisibleButton("##title", {width, Px(kTab)});
-    NameItem(TitleOf(tab));
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !tab.IsNew()) m_opensRename = true;
-}
-
 void AssistantView::DrawRename(Assistant& assistant) {
     Conversation& tab = assistant.Active();
     if (std::exchange(m_opensRename, false)) m_name = tab.Title(), ImGui::OpenPopup("##rename");
@@ -155,7 +170,6 @@ void AssistantView::DrawRename(Assistant& assistant) {
 }
 
 void AssistantView::DrawMenu(App& app, Assistant& assistant) {
-    if (!BeginMenuPopup("##menu")) return;
     Conversation& tab = assistant.Active();
     if (MenuEntry("Rename...", icon::kPencil, nullptr, false, !tab.IsNew())) Do(app, assistant, Composer::Asked{ChatCommand::Rename, ""});
     if (MenuEntry("Fork", icon::kGitBranch, nullptr, false, !tab.IsNew())) Do(app, assistant, Composer::Asked{ChatCommand::Fork, ""});
@@ -172,7 +186,6 @@ void AssistantView::DrawMenu(App& app, Assistant& assistant) {
     const bool isFocused = GetSettings().On("agent.focus-view");
     if (MenuEntry("Focus view", isFocused ? icon::kCheck : icon::kEye, "Ctrl+Alt+F")) Do(app, assistant, Composer::Asked{ChatCommand::FocusView, ""});
     if (MenuEntry("Settings", icon::kSettings)) Do(app, assistant, Composer::Asked{ChatCommand::Settings, ""});
-    ImGui::EndPopup();
 }
 
 void AssistantView::DrawAccountMenu(App& app, Assistant& assistant) {
@@ -199,64 +212,97 @@ void AssistantView::DrawAccountMenu(App& app, Assistant& assistant) {
     if (chosen) assistant.UseAccount(app, *chosen, false), assistant.wantsFocus = true;
 }
 
-void AssistantView::DrawAccountRow(App& app, Assistant& assistant) {
-    const Account& account = assistant.Shown();
-    const Conversation& tab = assistant.Active();
-    const bool isOther = tab.HasOtherModel();
-    const float height = Px(metric::kRow), width = ImGui::GetContentRegionAvail().x, side = Px(metric::kWideMargin);
-    const ImVec2 from = ImGui::GetCursorScreenPos();
-    if (ImGui::InvisibleButton("##account-row", {width, height})) {
+float AssistantView::FitTop(const Assistant& assistant, float width, float tabs) {
+    const float buttons = 4 * Px(metric::kAction + 2), more = Px(metric::kAction + 2), before = Px(metric::kGap);
+    float name = 0, image = 0;
+    if (assistant.HasProgram()) {
+        const AccountLook look = LookOf(assistant);
+        PushText(nullptr, metric::kSmallText);
+        image = ImGui::CalcTextSize(look.image).x + 2 * Px(metric::kGap);
+        name = image + Px(metric::kGap) + std::min(ImGui::CalcTextSize(look.name.c_str()).x, Px(kWidestName)) + ImGui::CalcTextSize(look.note.c_str()).x;
+        ImGui::PopFont();
+    }
+    const float kept = std::min(tabs, std::max(Px(kTabsRoom), width * kTabsShare)); // tabs that need less leave the rest
+    if (width - before - buttons - name >= kept) m_top = {true, name, before + buttons + name};
+    else if (width - before - more - name >= kept) m_top = {false, name, before + more + name};
+    else if (width - before - more - image >= Px(kFewestTabs)) m_top = {false, image, before + more + image};
+    else m_top = {false, 0, before + more};
+    return m_top.width;
+}
+
+void AssistantView::DrawAccount(App& app, Assistant& assistant) {
+    const AccountLook look = LookOf(assistant);
+    if (m_top.account > 0) {
+        const ImVec2 size{m_top.account, Px(metric::kAction)}, from = ImGui::GetCursorScreenPos(), to{from.x + size.x, from.y + size.y};
+        if (ImGui::InvisibleButton("##account-top", size)) m_opensAccount = m_usedTop = true;
+        const bool isOver = ImGui::IsItemHovered();
+        Tooltip(look.tip.c_str());
+        NameItem("Account");
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        if (isOver) draw->AddRectFilled(from, to, color::kHover, Px(metric::kCorner));
+        PushText(nullptr, metric::kSmallText);
+        const float y = from.y + ImFloor((size.y - ImGui::GetFontSize()) / 2), image = ImGui::CalcTextSize(look.image).x + 2 * Px(metric::kGap);
+        const ImU32 tint = isOver ? color::kText : color::kMuted;
+        const bool hasName = size.x > image;
+        draw->AddText({from.x + Px(metric::kGap), y}, look.isWarning && !hasName ? color::kGold : tint, look.image);
+        if (hasName) {
+            const float note = to.x - Px(metric::kGap) - ImGui::CalcTextSize(look.note.c_str()).x;
+            ImGui::PushStyleColor(ImGuiCol_Text, tint);
+            ImGui::RenderTextEllipsis(draw, {from.x + image, y}, {note, to.y}, note, look.name.c_str(), nullptr, nullptr);
+            ImGui::PopStyleColor();
+            draw->AddText({note, y}, look.isWarning ? color::kGold : tint, look.note.c_str());
+        }
+        ImGui::PopFont();
+    }
+    if (std::exchange(m_opensAccount, false)) {
         ImGui::OpenPopup("##account");
         for (const auto& each : assistant.shared.accounts.All())
             if (each->state == Account::State::Unknown) assistant.shared.accounts.AskStatus(*each);
     }
-    const bool isOver = ImGui::IsItemHovered();
-    Tooltip(isOther ? OtherModelTip(assistant, tab).c_str() : "The account of Claude Code that the conversations of this project use. Click to go on with another one");
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    if (isOver) draw->AddRectFilled(from, {from.x + width, from.y + height}, color::kHover);
-    draw->AddLine({from.x, from.y + height}, {from.x + width, from.y + height}, color::kEdge);
-    PushText(nullptr, metric::kSmallText);
-    const float y = from.y + ImFloor((height - ImGui::GetFontSize()) / 2);
-    const bool isOut = account.state == Account::State::Out, isFull = account.FullUntil(Now()) > 0;
-    const AccountLimit* fullest = account.Fullest(Now());
-    const std::string right = isOther ? CostText(tab.Cost()) : isOut ? "Not logged in" : isFull ? "Limit reached, " + ClockText(account.FullUntil(Now())) : RoomText(account);
-    const float rightWidth = ImGui::CalcTextSize(right.c_str()).x, end = from.x + width - side - rightWidth - Px(metric::kMargin);
-    const std::string name = (isOther ? Labeled(icon::kSparkles, "OpenRouter · " + NameOfOtherModel(tab.ModelOfOthers())) : Labeled(icon::kUser, account.name)) + "  " + icon::kChevronDown;
-    ImGui::PushStyleColor(ImGuiCol_Text, isOver ? color::kText : color::kMuted);
-    ImGui::RenderTextEllipsis(draw, {from.x + side, y}, {end, from.y + height}, end, name.c_str(), nullptr, nullptr);
-    ImGui::PopStyleColor();
-    const ImU32 tint = isOut || isFull ? color::kGold : fullest && fullest->used >= 0.8 ? color::kGold : color::kFaint;
-    draw->AddText({from.x + width - side - rightWidth, y}, tint, right.c_str());
-    ImGui::PopFont();
-    ImGui::SetNextWindowPos({from.x + side, from.y + height + Px(2)});
+    ImGui::SetNextWindowPos({ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + Px(metric::kGap)}, ImGuiCond_Always, {1, 0});
     DrawAccountMenu(app, assistant);
 }
 
-void AssistantView::DrawHeader(App& app, Assistant& assistant) {
-    const float buttons = Px(4 * metric::kAction + 3 * 2), side = Px(metric::kMargin), top = Px(kTabsTop);
-    const ImVec2 corner = ImGui::GetCursorPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    ImGui::SetCursorPos({corner.x + side, corner.y + top});
-    DrawTitle(assistant, width - buttons - 2 * side - Px(metric::kGap));
-    const float y = corner.y + top + (Px(kTab) - Px(metric::kAction)) / 2, x = corner.x + width - side - buttons;
-    ImGui::SetCursorPos({x, y});
-    const bool isWide = IsWide(width), seesWork = isWide ? !m_hidesWork : m_readsWork;
-    if (IconButton("work", icon::kActivity, seesWork ? "Hide the work" : "Show the work", seesWork)) {
-        if (isWide) m_hidesWork = !m_hidesWork, m_readsWork = false;
-        else m_readsWork = !m_readsWork;
+void AssistantView::ShowWork(bool shows, bool isWide) {
+    m_page = Page::Chat;
+    if (isWide) m_hidesWork = !shows;
+    m_readsWork = shows && !isWide;
+}
+
+void AssistantView::DrawTop(App& app, Assistant& assistant, float width) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Px(metric::kGap));
+    const float end = ImGui::GetCursorScreenPos().x + m_top.width - Px(metric::kGap);
+    const bool isWide = IsWide(width), seesWork = m_page == Page::Chat && (isWide ? !m_hidesWork : m_readsWork);
+    const char* work = seesWork ? "Hide the work" : "Show the work";
+    if (m_top.hasButtons) {
+        if (IconButton("work", icon::kActivity, work, seesWork)) ShowWork(!seesWork, isWide), m_usedTop = true;
+        ImGui::SameLine(0, Px(2));
+        if (IconButton("history", icon::kHistory, "Conversations of before")) m_history.Open(assistant), m_usedTop = true;
+        ImGui::SameLine(0, Px(2));
+        if (IconButton("new", icon::kPlus, "New conversation  (Shift+Alt+Y)")) Do(app, assistant, Composer::Asked{ChatCommand::Clear, ""});
+        ImGui::SameLine(0, Px(2));
     }
-    ImGui::SameLine(0, Px(2));
-    if (IconButton("history", icon::kHistory, "Conversations of before")) m_history.Open(assistant);
-    const ImVec2 under{ImGui::GetWindowPos().x + corner.x + width - side, ImGui::GetItemRectMax().y + Px(metric::kGap)};
-    ImGui::SameLine(0, Px(2));
-    if (IconButton("new", icon::kPlus, "New conversation  (Shift+Alt+Y)")) Do(app, assistant, Composer::Asked{ChatCommand::Clear, ""});
-    ImGui::SameLine(0, Px(2));
-    if (IconButton("menu", icon::kEllipsis, "More")) ImGui::OpenPopup("##menu");
-    ImGui::SetNextWindowPos({ImGui::GetItemRectMax().x, under.y}, ImGuiCond_Always, {1, 0});
-    DrawMenu(app, assistant);
-    m_history.Draw(app, assistant, under.x, under.y, std::min(Px(420), width - 2 * side));
+    if (IconButton("menu", icon::kEllipsis, "More")) ImGui::OpenPopup("##menu"), m_usedTop = true;
+    const ImVec2 under{ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y + Px(metric::kGap)};
+    ImGui::SetNextWindowPos(under, ImGuiCond_Always, {1, 0});
+    if (BeginMenuPopup("##menu")) {
+        if (!m_top.hasButtons) {
+            if (MenuEntry(work, icon::kActivity)) ShowWork(!seesWork, isWide);
+            if (MenuEntry("Conversations of before", icon::kHistory)) m_history.Open(assistant);
+            if (MenuEntry("New conversation", icon::kPlus, "Shift+Alt+Y")) Do(app, assistant, Composer::Asked{ChatCommand::Clear, ""});
+            if (m_top.account == 0 && assistant.HasProgram() && MenuEntry("Account...", icon::kUser, LookOf(assistant).note.c_str())) m_opensAccount = true;
+            ImGui::Separator();
+        }
+        DrawMenu(app, assistant);
+        ImGui::EndPopup();
+    }
+    if (m_top.account > 0) ImGui::SameLine(0, Px(2));
+    DrawAccount(app, assistant);
+    m_history.Draw(app, assistant, end, under.y, std::min(Px(420), width - 2 * Px(metric::kMargin)));
     DrawRename(assistant);
-    ImGui::SetCursorPos({corner.x, corner.y + Px(metric::kPanelTitle)});
+    // A click up here is as one in the panel, which gets the keyboard when no menu is open any more.
+    if (!m_usedTop || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    m_usedTop = false, m_takesKeys = ImGui::IsWindowFocused();
 }
 
 // ─── The messages ───────────────────────────────────────────────────────────
@@ -550,16 +596,19 @@ void AssistantView::DrawAgentRow(App& app, Conversation& tab, const RunningAgent
 
 void AssistantView::DrawAgents(App& app, Conversation& tab, float width, float rows, Place* place) {
     const std::vector<RunningAgent>& agents = tab.Lines().Agents();
-    if (agents.empty()) return;
+    const std::vector<const BackgroundTask*> tasks = tab.Lines().Background().Shown();
+    if (agents.empty() && tasks.empty()) return;
     const Card card("##agents", width);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     PushText(nullptr, metric::kSmallText);
-    Tinted(agents.size() == 1 ? "1 agent is working" : std::format("{} agents are working", agents.size()).c_str(), color::kMuted);
+    std::string title = agents.empty() ? "" : agents.size() == 1 ? "1 agent is working" : std::format("{} agents are working", agents.size());
+    if (const std::string behind = BackgroundText(tab.Lines().Background().Working()); !behind.empty()) title += (title.empty() ? "" : ", ") + behind;
+    Tinted(title.empty() ? "Ended in the background" : title.c_str(), color::kMuted);
     ImGui::PopFont();
     ImGui::Dummy({0, Px(metric::kGap)});
     // The rows go as far as the edge of the card at both sides, for the color under the mouse.
     const float side = Px(6), inner = ImGui::GetContentRegionAvail().x;
-    const float shown = rows > 0 ? std::max(rows, Px(kAgentRow)) : static_cast<float>(std::min(agents.size(), kShownAgents)) * Px(kAgentRow);
+    const float shown = rows > 0 ? std::max(rows, Px(kAgentRow)) : static_cast<float>(std::min(agents.size() + tasks.size(), kShownAgents)) * Px(kAgentRow);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() - side);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(side, 0));
     ImGui::BeginChild("##rows", {inner + 2 * side, shown}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
@@ -568,6 +617,11 @@ void AssistantView::DrawAgents(App& app, Conversation& tab, float width, float r
     for (size_t i = 0; i < agents.size(); ++i) {
         ImGui::PushID(agents[i].task.c_str());
         DrawAgentRow(app, tab, agents[i], room, place);
+        ImGui::PopID();
+    }
+    for (const BackgroundTask* task : tasks) {
+        ImGui::PushID(task->id.c_str());
+        DrawTaskRow(tab, *task, room, Px(kAgentRow));
         ImGui::PopID();
     }
     ImGui::Dummy({0, 0});
@@ -771,7 +825,7 @@ void AssistantView::DrawWorkColumn(App& app, Assistant& assistant, Place& place)
     // The agents above and the steps of this conversation below, with a line between them that moves.
     const float split = Px(6), rest = ImGui::GetContentRegionAvail().y - split;
     ImGui::SetCursorPosX(side);
-    if (tab.Lines().Agents().empty()) {
+    if (tab.Lines().Agents().empty() && tab.Lines().Background().Shown().empty()) {
         PushText(nullptr, metric::kSmallText);
         Tinted("No agent is working", color::kFaint);
         ImGui::PopFont();
@@ -828,7 +882,7 @@ void AssistantView::DrawPageTitle(const char* title) {
     ImGui::SameLine(0, Px(6));
     PushText(GetFonts().bold, metric::kSmallText);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImFloor((Px(metric::kAction) - ImGui::GetFontSize()) / 2));
-    ImGui::TextUnformatted(title);
+    ClippedText(title, ImGui::GetContentRegionAvail().x - Px(metric::kAction + 2 * metric::kMargin), color::kText); // a page can have a button at the right
     ImGui::PopFont();
     if (m_hasKeys && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape)) m_page = Page::Chat;
 }
@@ -1039,13 +1093,10 @@ void AssistantView::KeepKeys() {
 void AssistantView::Draw(App& app, Assistant& assistant) {
     m_pictures.Update();
     // A window of its own, to know if the keyboard is here. The rest of the workbench is in the same window as this one.
+    if (std::exchange(m_takesKeys, false)) ImGui::SetNextWindowFocus();
     ImGui::BeginChild("##agent-panel", {0, 0}, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     m_hasKeys = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     m_from = ImGui::GetWindowPos(), m_to = {m_from.x + ImGui::GetWindowWidth(), m_from.y + ImGui::GetWindowHeight()}, m_seen = ImGui::GetFrameCount();
-    if (m_page == Page::Chat || m_page == Page::Rewind) {
-        DrawHeader(app, assistant);
-        if (assistant.HasProgram()) DrawAccountRow(app, assistant);
-    }
     switch (m_page) {
     case Page::Chat: DrawChat(app, assistant); break;
     case Page::Accounts: DrawPageTitle("Accounts"), m_accounts.Draw(app, assistant); break;
@@ -1054,6 +1105,7 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
     case Page::Rewind: DrawPageTitle("Go back"), DrawRewind(app, assistant); break;
     case Page::Agent: DrawAgent(app, assistant); break;
     case Page::Spending: DrawPageTitle("Spending"), m_spending.Draw(app, assistant); break;
+    case Page::Task: DrawTask(assistant.Active()); break;
     }
     KeepKeys();
     ImGui::EndChild();
@@ -1061,8 +1113,8 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
 }
 
 std::string AssistantView::State() const {
-    constexpr const char* kPages[] = {"chat", "accounts", "servers", "context", "rewind", "agent", "spending"};
-    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : m_page == Page::Spending ? ",\"agentSpending\":" + m_spending.State() : "";
+    constexpr const char* kPages[] = {"chat", "accounts", "servers", "context", "rewind", "agent", "spending", "task"};
+    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : m_page == Page::Spending ? ",\"agentSpending\":" + m_spending.State() : m_page == Page::Task ? ",\"agentTaskText\":" + Quoted(m_taskText) : "";
     const char* work = m_hasColumn ? "column" : m_readsWork ? "page" : "hidden";
     std::string frames;
     for (const WorkFrame& each : m_workFrames) frames += std::format("{}[{},{},{},{}]", frames.empty() ? "" : ",", each.frame, each.below, each.first, each.top);

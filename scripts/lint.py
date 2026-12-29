@@ -71,10 +71,18 @@ def setting_rules(sources) -> Iterator[str]:
     yield from (f"settings/editor-default.json: nothing in src reads {id}" for id in sorted(declared) if f'"{id}"' not in everything)
 
 
+def task_rules(tasks) -> Iterator[str]:
+    """A task that is complete and not archived hides what is really left."""
+    for file in sorted(tasks.glob("*/tasks.md")):
+        if not re.search(r"^\s*- \[ \]", file.read_text(encoding="utf-8"), re.M):
+            yield f".rulebook/tasks/{file.parent.name}: no open box is left, so archive it: rulebook task archive {file.parent.name}"
+
+
 def main():
     found = list(files())
     wrong = [problem for name, raw in found for problem in text_rules(name, raw)]
     wrong += setting_rules([(name, raw) for name, raw in found if name.startswith("src/")])
+    wrong += task_rules(ROOT / ".rulebook/tasks")
     print("\n".join(wrong + [f"rules: {len(found)} files, {len(wrong)} problems"]), flush=True)
     codes = [subprocess.run([tool(name), *rest], cwd=ROOT).returncode for name, *rest in (("ruff", "check", "--quiet", "--no-cache", "."), ("codespell", "."), ("actionlint",))]
     return 1 if wrong or any(codes) else 0

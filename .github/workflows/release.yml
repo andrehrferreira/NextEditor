@@ -1,10 +1,11 @@
 name: Release
 
-# A tag such as v0.1.0 becomes a draft of a release, with the installer and a zip of the same build, once every check of the CI
-# passes. Started by hand it does not wait for the checks and publishes nothing: the files are the artifact of the run.
+# A tag such as v0.1.0 becomes a draft of a release, with the installer and the zips of the same build, once every check of the
+# CI passes. Started by hand it does not wait for the checks and publishes nothing: the files are the artifact of the run.
 on:
   push:
-    tags: ["v*"]
+    # Also those that forgot the v, so that they fail and say why.
+    tags: ["v*", "[0-9]*"]
   workflow_dispatch:
 
 permissions:
@@ -16,31 +17,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
-    if: github.event_name == 'push'
-    uses: ./.github/workflows/ci.yml
-
-  release:
-    name: Build, install, remove and pack
-    needs: checks
-    if: ${{ !cancelled() && (needs.checks.result == 'success' || github.event_name == 'workflow_dispatch') }}
-    runs-on: windows-latest
-    timeout-minutes: 60
-    permissions:
-      contents: write # for the draft of the release
+  # First, because a wrong tag should not wait for the checks.
+  version:
+    name: Read the version, which the tag has to name
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
     env:
       TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read the version, which the tag has to name
+      - id: read
         shell: pwsh
         run: |
           $version = [regex]::Match((Get-Content -Raw build.zig.zon), '\.version = "(\d+\.\d+\.\d+)"').Groups[1].Value
           if (-not $version) { throw "build.zig.zon has no version such as 0.1.0" }
+          if ($env:TAG -and $env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw "The tag $env:TAG is no version. It has to be v and three numbers, and for this commit it is v$version" }
           if ($env:TAG -and $env:TAG -cne "v$version") { throw "The tag is $env:TAG, and the version in build.zig.zon is $version. They have to be the same" }
-          "VERSION=$version", "NAME=NextEditor-$version-windows-x64" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+  checks:
+    needs: version
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build, install, remove and pack
+    needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.checks.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # for the draft of the release
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+      VERSION: ${{ needs.version.outputs.version }}
+      NAME: NextEditor-${{ needs.version.outputs.version }}-windows-x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Without a cache, so that nothing of another run is in a release.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
@@ -49,68 +68,30 @@ jobs:
       - run: zig build release -Dtarget=x86_64-windows-gnu --summary failures
       - run: dotnet build tools/installer/NextEditor.wixproj -c Release
 
-      - name: Install it, open the editor, remove it
+      # The same files as an older version, which the installer of the release has to replace.
+      - run: dotnet build tools/installer/NextEditor.wixproj -c Release -p:ProductVersion=0.0.1 "-p:InstallerOut=$PWD\zig-out\installer-old\"
+        shell: pwsh
+
+      - name: Install it over an older version, open the editor, remove it, also without administrator rights
+        shell: pwsh
+        run: ./tools/installer/try_installer.ps1 -New "zig-out/installer/$env:NAME.msi" -Old zig-out/installer-old/NextEditor-0.0.1-windows-x64.msi -Files zig-out/release -Version $env:VERSION -OldVersion 0.0.1
+
+      # The person has no .pdb files, so their report has only numbers for the places.
+      - name: Read a crash report with the symbols
         shell: pwsh
         run: |
-          $msi = "`"$PWD\zig-out\installer\$env:NAME.msi`""
-          $release = "$PWD\zig-out\release"
-          $folder = "$env:LOCALAPPDATA\Programs\NextEditor"
-          $menu = [Environment]::GetFolderPath('Programs')
-          $kept = "$env:APPDATA\NextEditor\kept.txt"
+          $store = "$env:RUNNER_TEMP\store"
+          Start-Process zig-out/release/app/current/nexteditor.exe -ArgumentList '--empty', '--hidden', '--settings', "`"$store`"", '--step', '"break memory"' -Wait
+          $report = @(Get-ChildItem "$store\reports\crashes" -Recurse -Filter crash.txt)
+          if ($report.Count -ne 1) { throw "There are $($report.Count) crash reports" }
+          if (-not (Select-String -Path $report[0] -SimpleMatch "Version: $env:VERSION")) { throw 'The report does not say its version' }
+          $read = python scripts/read_crash.py $report[0].FullName zig-out/release-symbols
+          $read | Select-Object -First 20
+          if (-not ($read -match '^Where:   next::CrashOnPurpose  \(crash_report\.cpp:\d+\)$')) { throw 'The symbols do not name the place' }
 
-          function Invoke-Msi([string] $what) {
-            $log = "$env:RUNNER_TEMP\msi.log"
-            $done = Start-Process msiexec -ArgumentList $what, $msi, '/qn', '/norestart', '/l*v', "`"$log`"" -Wait -PassThru
-            if ($done.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec $what ended with $($done.ExitCode)" }
-          }
-          function Get-Entry { @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction Ignore | Where-Object DisplayName -eq 'NextEditor') }
-          function Get-Shortcut { @(Get-ChildItem $menu -Recurse -Filter 'NextEditor*.lnk') }
-          function Assert-Shortcut([string] $when) {
-            $found = Get-Shortcut
-            if ($found.Count -ne 1) { throw "$when the Start menu has $($found.Count) shortcuts" }
-            $link = (New-Object -ComObject WScript.Shell).CreateShortcut($found[0].FullName)
-            if ($link.TargetPath -ne "$folder\app\current\nexteditor.exe" -or $link.WorkingDirectory.TrimEnd('\') -ne $folder) { throw "$when the shortcut leads to $($link.TargetPath) in $($link.WorkingDirectory)" }
-          }
-
-          New-Item -ItemType File -Force $kept | Out-Null
-          Invoke-Msi '/i'
-          $entry = Get-Entry
-          if ($entry.Count -ne 1 -or $entry[0].DisplayVersion -ne $env:VERSION) { throw "The installed apps have $($entry.Count) entries, with the version $($entry.DisplayVersion)" }
-          $files = Get-ChildItem $release -Recurse -File
-          foreach ($file in $files) {
-            $installed = Join-Path $folder $file.FullName.Substring($release.Length)
-            if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash $installed).Hash) { throw "$installed is not the file of the build" }
-          }
-          Assert-Shortcut 'After the installation'
-
-          # The editor says that its window is ready, as it does to nextupdate.exe, and keeps its shortcut.
-          $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'NextEditorRelease')
-          $editor = Start-Process "$folder\app\current\nexteditor.exe" -ArgumentList '--empty', '--hidden', '--start-menu', "`"$menu`"", '--ready', 'NextEditorRelease' -PassThru
-          if (-not $ready.WaitOne(60000)) { throw 'The installed editor did not open' }
-          Start-Sleep 2
-          $editor.Kill()
-          $editor.WaitForExit()
-          Assert-Shortcut 'After the editor'
-
-          # What an update of the editor leaves goes too, and what the person has stays.
-          New-Item -ItemType File -Force "$folder\app\previous\left.txt" | Out-Null
-          Invoke-Msi '/x'
-          if (Test-Path $folder) { Get-ChildItem $folder -Recurse | Select-Object -First 20; throw 'The folder is still there' }
-          if ((Get-Shortcut).Count -or (Get-Entry).Count) { throw 'The shortcut or the entry of the installed apps is still there' }
-          if (-not (Test-Path $kept)) { throw 'What the editor remembers was removed' }
-          "$($files.Count) files were installed, the editor opened, and nothing stayed"
-
-      - name: Put the installer, the zip and their SHA-256 together
+      - name: Put the installer, the zips and their SHA-256 together
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item "zig-out/installer/$env:NAME.msi" dist
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\zig-out\release", "$PWD\dist\$env:NAME.zip", 'Optimal', $false)
-          # As sha256sum writes it, so that sha256sum -c reads it.
-          $sums = Get-ChildItem dist | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)`n" }
-          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", -join $sums)
-          Get-Content dist/SHA256SUMS.txt
+        run: ./tools/installer/pack.ps1 -Name $env:NAME -Version $env:VERSION
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.NAME }}

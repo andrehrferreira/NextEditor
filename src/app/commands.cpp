@@ -159,6 +159,7 @@ std::vector<Command> BuildCommands() {
         {"mods.new", "Mods: New Mod", icon::kFilePlus, 0, [](App& app) { app.mods.Make(app); }, [](const App& app) { return !app.mods.Folder(app).empty(); }, {}},
         {"mods.folder", "Mods: Open Folder", icon::kFolderOpen, 0, [](App& app) { app.mods.OpenFolder(app); }, [](const App& app) { return !app.mods.Folder(app).empty(); }, {}},
         {"mods.reload", "Mods: Reload All", icon::kRefreshCw, 0, [](App& app) { app.mods.ReloadAll(); }, [](const App& app) { return !app.mods.all.empty(); }, {}},
+        {"tools.board", "Board", icon::kListTodo, 0, [](App& app) { app.OpenDocument(kBoardDocument); }, [](const App&) { return GetSettings().On("agent.board"); }, {}},
         {"tools.learning", "Learning and Memory", icon::kLightbulb, 0, [](App& app) { app.OpenDocument("Learning"); }, {}, {}},
         {"tools.settings", "Settings", icon::kSettings, kCtrl | ImGuiKey_Comma, [](App& app) { app.OpenDocument("Settings"); }, {}, {}},
         {"tools.import-vscode", "Import Settings from VS Code", icon::kDownload, 0, ImportFromVsCode, [](const App&) { return !GetSettings().Path(SettingLayer::Editor).empty(); }, {}},

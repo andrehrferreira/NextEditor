@@ -1,4 +1,5 @@
 #include "platform/files.h"
+#include "platform/host.h"
 #include "platform/process.h"
 #include "update/update.h"
 #include <algorithm>
@@ -117,7 +118,7 @@ std::vector<Window> OthersOf(const Arguments& arguments, const fs::path& program
     return others;
 }
 
-/// Asks the windows of a process to close, as the button does.
+/// Asks the windows of a process to close, as the button does, but without the question about the work, which goes on after.
 void AskToClose(unsigned long process) {
     EnumWindows(
         [](HWND window, LPARAM wanted) -> BOOL {
@@ -125,7 +126,7 @@ void AskToClose(unsigned long process) {
             GetWindowThreadProcessId(window, &owner);
             wchar_t kind[32] = {};
             GetClassNameW(window, kind, static_cast<int>(std::size(kind)));
-            if (owner == static_cast<DWORD>(wanted) && std::wstring_view(kind) == L"NextEditor") PostMessageW(window, WM_CLOSE, 0, 0);
+            if (owner == static_cast<DWORD>(wanted) && std::wstring_view(kind) == L"NextEditor") PostMessageW(window, WM_CLOSE, next::kClosesToReopen, 0);
             return TRUE;
         },
         static_cast<LPARAM>(process));

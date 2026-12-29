@@ -33,6 +33,9 @@ struct WindowPlace {
     bool isMaximized = false;
 };
 
+/// Goes with WM_CLOSE when a program closes the window to open it again, as the updater does, so that it does not ask about the work.
+inline constexpr unsigned kClosesToReopen = 1;
+
 /// The window, the graphics device and the ImGui backends. The only file that knows Windows and Direct3D.
 class Host {
 public:
@@ -55,9 +58,12 @@ public:
     bool Open(const Options& options, const std::filesystem::path& icon);
     /// Runs until the window closes. Draws also while the window is being resized.
     void Run(const std::function<void()>& drawFrame);
-    /// Closes the window, unless `mayClose` says that something has to be decided first.
-    void RequestClose();
+    /// Closes the window, unless `asksFirst` or `mayClose` says that something has to be decided first. `asks` is false when the
+    /// person said yes to the first one already, or when no person closes it.
+    void RequestClose(bool asks = true);
     void CloseNow();
+    /// Asked when a person closes the window. True when it asked the person about it, and the answer decides.
+    std::function<bool()> asksFirst;
     /// Asked before the window closes, by whatever way. Empty when it always may.
     std::function<bool()> mayClose;
     /// Called when Windows shuts down, restarts or logs off. It has to write everything before it returns, because Windows may end

@@ -1,4 +1,5 @@
 #pragma once
+#include "agent/background_tasks.h"
 #include "agent/diff.h"
 #include "agent/markdown.h"
 #include "agent/tokens.h"
@@ -209,6 +210,9 @@ public:
     const std::vector<RunningAgent>& Agents() const { return m_agents; }
     /// In the order in which they ended. One that is called again is not here while it works.
     const std::vector<EndedAgent>& Ended() const { return m_ended; }
+    /// The commands that work behind the answer, and nothing of them for a conversation that is only read.
+    BackgroundTasks& Background() { return m_background; }
+    const BackgroundTasks& Background() const { return m_background; }
     /// What the conversation used, and each agent by the use of the tool that started it. "" is the conversation itself.
     const std::map<std::string, TokenCount>& Tokens() const { return m_tokens; }
     TokenUse TokensOf(const std::string& tool) const;
@@ -258,6 +262,7 @@ private:
     std::vector<TodoStep> m_todos;
     std::vector<RunningAgent> m_agents;
     std::vector<EndedAgent> m_ended;
+    BackgroundTasks m_background;
     /// The use of the tool that began each agent. One that is called again goes on in the same place.
     std::map<std::string, std::string> m_begun;
     /// For the use of a tool that called an agent again, such as SendMessage, the one that began it.

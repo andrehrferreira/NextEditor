@@ -8,6 +8,7 @@ import _winapi
 from datetime import datetime, timedelta
 import re
 import subprocess
+import sys
 import time
 
 from editor import PROGRAM, FolderTest, command, connect, nexteditor, play, wait_until
@@ -161,15 +162,45 @@ class HangTest(ReportTest):
         folder, text = self.only_report()
         self.assertIn("What:    The window stopped answering for 10 s\n", text)
         self.assertRegex(text, r"Where:   next::HangOnPurpose  \(crash_report.cpp:\d+\)")
+        self.assertRegex(text, r"\nVersion: \d+\.\d+\.\d+\n")
         self.assertRegex(text, r"The thread of the window, \d+, calls from the last one to the first\n")
         self.assertRegex(text, r"\nThread \d+, calls")
         self.assertRegex(text, r"\nPrograms that run, \d+ .*\n(  .+ +\d+ +\d+\.\d\d s +\d+ MB +\d+.*\n)+")
         self.assertIn("the window does not answer", text)
         self.assertIn("\nEnd of the log\n", text)
         self.assertEqual((folder / "crash.dmp").read_bytes()[:4], b"MDMP")
-        self.assertTrue(self.recorded("back"))
+        wait_until(lambda: self.recorded("back"), 20, "the recorder did not say that it is back")  # a thread of its own writes the lines
         editor.call("close")
         wait_until(lambda: not self.recorders(), 20, "its file stayed")
+
+    def test_what_the_recorder_gets_while_the_report_is_written_is_in_it(self):
+        """The window writes that it hangs on another thread, and on a full computer only after the report began."""
+        line = "stops   the window does not answer"
+        logs = self.reports / "logs"
+        logs.mkdir(parents=True)
+        (logs / "editor_x.log").write_text("the log\n", encoding="utf-8")
+
+        def is_in_time():
+            """If the line was written before the report read the recorder again. A computer that is too slow for it says nothing."""
+            hung = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+            for close in (hung.stdin.close, hung.wait, hung.kill):
+                self.addCleanup(close)
+            recorder = self.lost(hung.pid, datetime.now())
+            before = set(self.made())
+            report = subprocess.Popen([str(PROGRAM), "--hang-report", f"{hung.pid} 1 10", "--log", str(logs / "editor_x.log")])
+            self.addCleanup(report.wait)
+            self.addCleanup(report.kill)
+            [folder] = wait_until(lambda: [each for each in set(self.made()) - before if (each / "crash.txt").exists()], 60, "the report never began")
+            recorder.write_text(recorder.read_text(encoding="utf-8").rstrip("\n") + f"\n{text_of(datetime.now())}  {line}\n", encoding="utf-8", newline="\n")
+            early = "the calls were not read" in (folder / "crash.txt").read_text(encoding="utf-8")
+            self.assertEqual(report.wait(60), 0)
+            text = (folder / "crash.txt").read_text(encoding="utf-8")
+            self.assertNotIn("the calls were not read", text)
+            if early:
+                self.assertIn(line, text)
+            return early
+
+        self.assertTrue(any(is_in_time() for _ in range(5)), "the line was never written in time")
 
     def test_one_that_is_ended_is_told_at_the_next_start(self):
         process = subprocess.Popen(command("wait 20", "hang 100", folder=self.folder, extra=["--settings", str(self.store)]), stdout=subprocess.DEVNULL)

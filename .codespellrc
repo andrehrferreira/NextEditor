@@ -1,4 +1,4 @@
 [codespell]
-skip = ./thirdparty,./.git,./.tools,./.zig-cache,./zig-out,./app,./.rulebook,./.claude,*.lock,*.png,*.ico,*.ttf
-# Names of the code that look like mistakes in words.
-ignore-words-list = thirdparty,inout,infront,kown,numberin,textin,filetest,ser,crate
+skip = ./thirdparty,./.git,./.tools,./.zig-cache,./zig-out,./app,./.rulebook,./.claude,*.lock,*.png,*.ico,*.ttf,./extension/kinds.js
+# kinds.js has words of three languages. Names of the code, and beginnings of Portuguese and Spanish words in extension/guard.js, that look like mistakes in words.
+ignore-words-list = thirdparty,inout,infront,kown,numberin,textin,filetest,ser,crate,utiliza,delet,acept

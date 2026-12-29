@@ -14,6 +14,19 @@ std::vector<std::string> SplitFields(std::string_view line);
 /// Windows ends this process when the editor ends, however the editor ends.
 void EndWithEditor(void* process);
 
+/// A program without a window that does not run yet, for who holds it alone: its process, its first thread for ResumeThread, and the
+/// ends of its input and output. All of them are to be closed.
+struct WaitingProgram {
+    /// Null when it did not start, and `problem` is the error of Windows.
+    void* process = nullptr;
+    void* thread = nullptr;
+    void* input = nullptr;
+    void* output = nullptr;
+    unsigned long id = 0;
+    unsigned long problem = 0;
+};
+WaitingProgram CreateWaiting(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables);
+
 /// A program started by the editor: an agent, a script or a plugin. It lives in a process of its own, so a crash or an
 /// endless loop there never reaches the editor. Windows ends it when the editor ends, however the editor ends.
 class ChildProcess {

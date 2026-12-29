@@ -4,6 +4,9 @@ import {keepGroups, rules, state} from "./store.js";
 
 const TITLE = "NextEditor", IDLE = 120, KEPT = 300, MOST_FRAMES = 40; // IDLE in seconds
 const sessions = new Map();
+/// The downloads that tabs began while an agent worked in them, and by tab the end of a debugger that is on its way out.
+const began = [], leaving = new Map();
+const LONGEST_BEGIN = 60; // seconds until Chrome asks for the name of a download
 
 /// What the model reads as the reason of a no.
 export class Refusal extends Error {}
@@ -54,23 +57,37 @@ const newWait = () => {
     return {promise, reject};
 };
 
+const detach = id => chrome.debugger.detach({tabId: id}).catch(() => {});
+
 /// Lets go of a tab: the bar of Chrome and the border go.
-export function release(id) {
+export function release(id, why = "The tab was let go") {
     const session = sessions.get(id);
     if (!session) return;
     sessions.delete(id);
     clearTimeout(session.timer);
-    session.broken.reject(new Refusal("The tab was let go"));
+    session.broken.reject(new Refusal(why));
     chrome.scripting.executeScript({target: {tabId: id}, func: () => globalThis.nextPage?.showBorder({isOn: false})}).catch(() => {});
-    chrome.debugger.detach({tabId: id}).catch(() => {});
+    // One that is still on its way in sees that its session is gone, and goes out by itself.
+    const end = Promise.all([detach(id), session.ready.catch(() => {})]).then(() => leaving.get(id) === end && leaving.delete(id));
+    leaving.set(id, end);
 }
-export const releaseAll = () => [...sessions.keys()].forEach(release);
+export const releaseAll = () => [...sessions.keys()].forEach(id => release(id));
+
+/// Lets go of a tab that went to a closed site, also after the last step. One that only a yes opens stays while a call works in it, which asks.
+async function leaveClosed(session, url) {
+    const closed = closedFor(url || "about:blank", await rules());
+    if (closed && !(closed.local && session.isInUse) && sessions.get(session.id) === session) release(session.id, `The page went to another site. ${closed.why}. The tab can only go to another address`);
+}
 
 /// What a page wrote or asked for is kept with the address of that page, because it is read only while its site is open.
 const EVENTS = {
-    "Page.frameNavigated"(session, {frame}) { if (!frame.parentId) session.url = frame.url; },
-    "Runtime.executionContextCreated"(session, {context}) { session.origins.set(context.id, context.origin); },
-    "Runtime.executionContextsCleared"(session) { session.origins.clear(); },
+    // A page that did not load has an address of Chrome, which is closed, and beside it the one that was asked for.
+    "Page.frameNavigated"(session, {frame}) { if (!frame.parentId) session.url = frame.unreachableUrl || frame.url, leaveClosed(session, session.url); },
+    "Runtime.executionContextCreated"(session, {context}) {
+        session.origins.set(context.id, context.origin);
+        if (context.origin === `chrome-extension://${chrome.runtime.id}`) session.worlds.set(context.auxData.frameId, context.id); // where page.js runs
+    },
+    "Runtime.executionContextsCleared"(session) { session.origins.clear(), session.worlds.clear(); },
     "Page.javascriptDialogOpening"(session, {type, message, url}) {
         if (type === "alert") {
             session.said.push({text: message, page: url});
@@ -85,7 +102,7 @@ const EVENTS = {
     "Page.javascriptDialogClosed"(session) {
         if (session.dialog) session.dialog = null, session.broken = newWait();
     },
-    "Page.downloadWillBegin"(session, {url}) { session.downloads.push(url); },
+    "Page.downloadWillBegin"(session, {url}) { began.push({url, session, at: Date.now()}); },
     "Runtime.consoleAPICalled"(session, {type, args, executionContextId: id}) { session.console.push({text: `${type}: ${args.map(each => each.value ?? each.unserializableValue ?? each.description ?? each.type).join(" ")}`, page: session.origins.get(id) || session.url}); },
     "Runtime.exceptionThrown"(session, {exceptionDetails: {text, exception, url, lineNumber, executionContextId: id}}) { session.console.push({text: `exception: ${exception?.description ?? text} ${url ?? ""}:${lineNumber}`, page: session.origins.get(id) || session.url}); },
     "Log.entryAdded"(session, {entry}) { session.console.push({text: `${entry.level}: ${entry.text} ${entry.url ?? ""}`, page: session.url}); },
@@ -113,17 +130,28 @@ chrome.debugger.onEvent.addListener(({tabId}, name, parameters) => {
 async function sessionOf(id) {
     let session = sessions.get(id);
     if (!session) {
-        session = {id, url: "", origins: new Map(), console: [], requests: new Map(), said: [], downloads: [], dialog: null, broken: newWait(), timer: 0};
+        session = {id, url: "", origins: new Map(), worlds: new Map(), console: [], requests: new Map(), said: [], dialog: null, isInUse: true, broken: newWait(), timer: 0};
         sessions.set(id, session);
         session.ready = (async () => {
+            await leaving.get(id);
             await chrome.debugger.attach({tabId: id}, "1.3");
-            session.url = (await chrome.tabs.get(id)).url;
-            for (const domain of ["Page", "Runtime", "Log", "Network"]) await chrome.debugger.sendCommand({tabId: id}, `${domain}.enable`);
-            // A page in the background is used as one that is seen.
-            await chrome.debugger.sendCommand({tabId: id}, "Emulation.setFocusEmulationEnabled", {enabled: true});
+            try {
+                if (sessions.get(id) !== session) throw new Refusal("The tab was let go");
+                session.url = (await chrome.tabs.get(id)).url;
+                // It can have gone somewhere else on the way. Nothing of a closed site is asked for.
+                const closed = closedFor(session.url || "about:blank", await rules());
+                if (closed) throw new Refusal(`${closed.why}. The tab can only go to another address`);
+                for (const domain of ["Page", "Runtime", "Log", "Network"]) await chrome.debugger.sendCommand({tabId: id}, `${domain}.enable`);
+                // A page in the background is used as one that is seen.
+                await chrome.debugger.sendCommand({tabId: id}, "Emulation.setFocusEmulationEnabled", {enabled: true});
+            } catch (failure) {
+                await detach(id); // or nobody can join this tab again
+                throw failure;
+            }
         })();
-        session.ready.catch(() => sessions.delete(id));
+        session.ready.catch(() => sessions.get(id) === session && sessions.delete(id));
     }
+    session.isInUse = true;
     clearTimeout(session.timer); // it is in use
     await session.ready;
     return session;
@@ -140,12 +168,28 @@ export function rest(id) {
     const session = sessions.get(id);
     if (!session) return;
     clearTimeout(session.timer);
+    session.isInUse = false;
     session.timer = setTimeout(() => release(id), IDLE * 1000);
+    leaveClosed(session, session.url);
 }
 
-/// The tab where an agent works that began a download with this address.
-export const isOurDownload = addresses => [...sessions.values()].find(session => session.downloads.some(each => addresses.includes(each)));
+/// Joins a tab that a page of ours opened, before an agent uses it, so that a download which it begins later is known too.
+export async function watch({id, url, pendingUrl}) {
+    if (closedFor(pendingUrl || url || "about:blank", await rules()) || (await state()).isStopped) return;
+    await sessionOf(id);
+    rest(id);
+}
+
+/// The session of the tab that began a download with one of these addresses. Each is given once.
+export function takeDownload(addresses) {
+    while (began.length && began[0].at < Date.now() - LONGEST_BEGIN * 1000) began.shift();
+    const found = began.findIndex(each => addresses.includes(each.url));
+    return found < 0 ? null : began.splice(found, 1)[0].session;
+}
 export const isWorking = () => sessions.size > 0;
+
+// A tab that a page opens loads before the debugger is there, and here Chrome says too where the answer came from.
+chrome.webRequest.onResponseStarted.addListener(({url, ip}) => learnAddress(url, ip), {urls: ["<all_urls>"], types: ["main_frame", "sub_frame"]});
 
 // ─── One tab for one call ───────────────────────────────────────────────────
 

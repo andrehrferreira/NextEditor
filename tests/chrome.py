@@ -37,12 +37,14 @@ PORT = """(() => {
 
 class Chrome:
     def __init__(self, profile):
+        self.is_developing = False
         self.last, self.lock, self.arrived = 0, threading.Lock(), threading.Condition()
         self.profile, self.bridge, self.watched = profile, None, profile.parent / "watched"
         shutil.copytree(EXTENSION, self.watched)
         # Chrome asks a person before it opens a page without https, and the pages of the tests have none.
+        # Its downloads stay in the folder of the test, not in the one of the person.
         (profile / "Default").mkdir(parents=True)
-        (profile / "Default/Preferences").write_text(json.dumps({"https_only_mode_enabled": False, "https_first_balanced_mode_enabled": False, "https_only_mode_auto_enabled": False}), encoding="utf-8")
+        (profile / "Default/Preferences").write_text(json.dumps({"download": {"default_directory": str(profile.parent / "downloads"), "prompt_for_download": False}, "https_only_mode_enabled": False, "https_first_balanced_mode_enabled": False, "https_only_mode_auto_enabled": False}), encoding="utf-8")
         self._start()
 
     def _start(self):
@@ -59,7 +61,8 @@ class Chrome:
         os.close(to_chrome), os.close(from_chrome)
         self.listening = threading.Thread(target=self._listen, args=(self.back,), daemon=True)
         self.listening.start()
-        self.id = self.call("Extensions.loadUnpacked", path=str(EXTENSION))["id"]
+        if not self.is_developing:  # else Chrome loads it by itself, as it does for a person
+            self.call("Extensions.loadUnpacked", path=str(self.watched))
         self.worker = self.attach(lambda each: each["type"] == "service_worker" and each["url"].startswith(ORIGIN))
 
     # ─── The debugger ────────────────────────────────────────────────────────
@@ -122,8 +125,8 @@ class Chrome:
     # ─── The bridge ──────────────────────────────────────────────────────────
 
     def connect(self):
-        """Starts the real bridge, as Chrome would. Its pipe is one that no agent of the person looks for, and it watches a copy of
-        the files of the extension, which a test can change."""
+        """Starts the real bridge, as Chrome would. Its pipe is one that no agent of the person looks for, and it watches the files
+        that Chrome loaded, which are a copy that a test can change."""
         self.bridge = subprocess.Popen([str(PROGRAM.parent / "nextbrowser.exe"), ORIGIN, "--check", str(self.watched)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.pipe = f"NextBrowser-check-{self.bridge.pid}"
         wait_until(lambda: self.pipe in os.listdir(nexteditor.PIPES), 15, "the bridge has no pipe")
@@ -146,6 +149,25 @@ class Chrome:
         self._close_pipes()
         self._start()
         self.connect()
+
+    def load_new_files(self):
+        """Presses "Load the new files" in the window of the extension, and waits until the extension runs again by itself."""
+        settings = self.attach_new("chrome://extensions/")  # a person has this on, or Chrome does not load the folder
+        self.run(settings, "chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})")
+        self.is_developing = True
+        old = {each["targetId"] for each in self.targets()}
+        popup = self.attach_new(ORIGIN + "popup.html")
+        wait_until(lambda: self.run(popup, "document.getElementById('state').textContent === 'Waiting for you.' && !!document.getElementById('useFiles').getClientRects().length"), 10, "the window does not offer the new files")
+        self.run(popup, "document.getElementById('useFiles').click()")
+        self.worker = self.attach(lambda each: each["type"] == "service_worker" and each["url"].startswith(ORIGIN) and each["targetId"] not in old, 20)
+        self._end_bridge()
+        self.connect()
+
+    def attach_new(self, address):
+        target = self.call("Target.createTarget", url=address, background=True)["targetId"]
+        page = self.attach(lambda each: each["targetId"] == target)
+        wait_until(lambda: self.run(page, "document.readyState === 'complete'"), 10, "the page did not open")
+        return page
 
     def _end_bridge(self):
         self.bridge.kill()
@@ -189,7 +211,7 @@ class Chrome:
         """Presses a button of the question as a hand does. Returns what it said."""
         page = self.question()
         said = self.run(page, "document.body.innerText")
-        box = self.run(page, f"JSON.stringify(document.getElementById('{'yes' if is_yes else 'no'}').getBoundingClientRect())")
+        box = self.run(page, f"JSON.stringify(document.getElementById('{is_yes if isinstance(is_yes, str) else 'yes' if is_yes else 'no'}').getBoundingClientRect())")
         box = json.loads(box)
         for kind in ("mousePressed", "mouseReleased"):
             try:

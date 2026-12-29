@@ -26,7 +26,9 @@ constexpr int kDeepestStack = 100000;
 constexpr std::size_t kMostThreads = 64;
 constexpr int kShownBusy = 25, kShownLarge = 10;
 constexpr DWORD kMeasured = 1000; // milliseconds
+constexpr DWORD kLongestEnd = 5000; // milliseconds that a broken program has to be gone, which takes long on a full computer
 constexpr std::size_t kLongestName = 1024;
+constexpr std::size_t kVersionNumbers = 40; // in the version resource, after its sizes and its name
 
 /// The process that broke, stopped in its handler and waiting for the report.
 struct Broken {
@@ -76,12 +78,13 @@ std::string NameOf(HANDLE process, DWORD64 address) {
     module.SizeOfStruct = sizeof module;
     const bool hasModule = SymGetModuleInfo64(process, address, &module);
     DWORD64 offset = 0;
-    if (!SymFromAddr(process, address, &offset, &symbol)) return hasModule ? std::format("{} + 0x{:X}", module.ModuleName, address - module.BaseOfImage) : std::format("0x{:X}", address);
+    const char* program = module.ModuleName; // the array would be written with the zeros after its text
+    if (!SymFromAddr(process, address, &offset, &symbol)) return hasModule ? std::format("{} + 0x{:X}", program, address - module.BaseOfImage) : std::format("0x{:X}", address);
     const char* name = symbol.Name; // the member is declared as an array of one letter
     IMAGEHLP_LINE64 line{};
     line.SizeOfStruct = sizeof line;
     DWORD column = 0;
-    if (!SymGetLineFromAddr64(process, address, &column, &line)) return std::format("{}  ({})", name, hasModule ? module.ModuleName : "?");
+    if (!SymGetLineFromAddr64(process, address, &column, &line)) return std::format("{}  ({})", name, hasModule ? program : "?");
     return std::format("{}  ({}:{})", name, std::filesystem::path(line.FileName).filename().string(), line.LineNumber);
 }
 
@@ -156,8 +159,17 @@ void WriteDump(HANDLE process, DWORD processId, const std::filesystem::path& pat
     CloseHandle(file);
 }
 
+/// "0.1.0". An installed editor has no names for its places, and this says in which release they are (scripts/read_crash.py).
+std::string OwnVersion() {
+    const HRSRC found = FindResourceW(nullptr, MAKEINTRESOURCEW(VS_VERSION_INFO), RT_VERSION);
+    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
+    if (!loaded) return "unknown";
+    const auto& version = *reinterpret_cast<const VS_FIXEDFILEINFO*>(static_cast<const char*>(LockResource(loaded)) + kVersionNumbers);
+    return std::format("{}.{}.{}", HIWORD(version.dwFileVersionMS), LOWORD(version.dwFileVersionMS), HIWORD(version.dwFileVersionLS));
+}
+
 /// The first lines, which ReadCrashSummary reads.
-std::string TopOf(const std::string& what, const std::string& where, const std::string& when) { return std::format("NextEditor, crash report\n\n{}{}\n{}{}\nWhen:    {}\n", kWhat, what, kWhere, where, when.substr(0, 19)); }
+std::string TopOf(const std::string& what, const std::string& where, const std::string& when) { return std::format("NextEditor, crash report\n\n{}{}\n{}{}\nWhen:    {}\nVersion: {}\n", kWhat, what, kWhere, where, when.substr(0, 19), OwnVersion()); }
 
 /// What every report has: the recorder, the log and the dump. Called after crash.txt is there.
 void Finish(const std::filesystem::path& folder, const std::filesystem::path& log, DWORD process, const std::vector<std::string>& recorded) {
@@ -246,6 +258,7 @@ int WriteCrashReport(const std::string& request, const std::filesystem::path& lo
     Finish(folder, log, broken.processId, recorded);
     KeepNewestReports(reports);
     TerminateProcess(broken.process, broken.record.ExceptionCode); // its frozen window goes away before the question
+    WaitForSingleObject(broken.process, kLongestEnd); // and a window that opens now does not take it for one that is still open
     return broken.quiet || OfferToOpenAgain(folder, where, opened, carried) ? EXIT_SUCCESS : kStaysClosed;
 }
 
@@ -257,16 +270,18 @@ int WriteHangReport(const std::string& request, const std::filesystem::path& log
     if (!process) return EXIT_FAILURE;
     const std::string now = TimeText(), what = std::format("{} for {} s", kStopped, seconds);
     const std::filesystem::path reports = log.parent_path().parent_path(), folder = ReportFolder(reports, processId, now);
-    const std::vector<std::string> recorded = LinesOfWindow(reports, processId);
-    const std::string rest = EndOfLog(log) + TextOfRecorder(recorded);
+    std::vector<std::string> recorded = LinesOfWindow(reports, processId);
     // First without the calls, because to read them can take long on a computer that hangs, or never end.
-    WriteWhole(folder / "crash.txt", TopOf(what, "unknown, the calls were not read", now) + rest);
+    WriteWhole(folder / "crash.txt", TopOf(what, "unknown, the calls were not read", now) + EndOfLog(log) + TextOfRecorder(recorded));
     std::string where = "unknown", threads;
     {
         const Symbols symbols(process);
         threads = ThreadsOf(process, processId, threadId, where);
     }
-    WriteWhole(folder / "crash.txt", TopOf(what, where, now) + threads + RunningPrograms() + rest);
+    const std::string programs = RunningPrograms();
+    // Read again: the window writes that it hangs on other threads, only after it started this program.
+    recorded = LinesOfWindow(reports, processId);
+    WriteWhole(folder / "crash.txt", TopOf(what, where, now) + threads + programs + EndOfLog(log) + TextOfRecorder(recorded));
     WriteDump(process, processId, folder / "crash.dmp", nullptr);
     Finish(folder, log, processId, recorded);
     CloseHandle(process);

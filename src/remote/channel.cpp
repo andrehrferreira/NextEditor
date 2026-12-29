@@ -2,6 +2,7 @@
 #include "platform/process.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cwchar>
 #include <filesystem>
 #include <thread>
@@ -23,6 +24,8 @@ constexpr EditorKind kEditors[] = {{kOwnEditor, "NextEditor-"}, {"UzEditor", "Uz
 constexpr const char* kHostName = "NextHost-";
 constexpr size_t kHostIdSize = 16;
 constexpr DWORD kPipeSize = 1 << 16;
+/// Bytes for the names of all pipes. A computer that is full of programs has a thousand of them, with 150 bytes each.
+constexpr size_t kPlaceForPipes = 1 << 21;
 /// Milliseconds that another program has to give a place in its pipe.
 constexpr DWORD kPipeWait = 2000;
 /// A line longer than this is a mistake.
@@ -44,11 +47,11 @@ std::wstring OnlyThisUser() {
     return rule;
 }
 
-HANDLE CreatePipeOf(const std::wstring& name, const std::wstring& rule, bool isFirst) {
+HANDLE CreatePipeOf(const std::wstring& name, const std::wstring& rule, bool isFirst, DWORD flags = 0) {
     SECURITY_ATTRIBUTES security{sizeof security, nullptr, FALSE};
     if (rule.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW(rule.c_str(), SDDL_REVISION_1, &security.lpSecurityDescriptor, nullptr)) return INVALID_HANDLE_VALUE;
     // Bytes, and calls that wait, are what a pipe has when nothing is said.
-    const HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | (isFirst ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0), PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, kPipeSize, kPipeSize, 0, &security);
+    const HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | flags | (isFirst ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0), PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, kPipeSize, kPipeSize, 0, &security);
     LocalFree(security.lpSecurityDescriptor);
     return pipe;
 }
@@ -62,6 +65,24 @@ std::string PipeOf(const EditorKind& kind, unsigned long process) { return std::
 bool HasNameOf(std::string_view editor, unsigned long process) {
     const std::wstring name = ProgramOf(process).stem().wstring();
     return _wcsnicmp(name.c_str(), std::wstring(editor.begin(), editor.end()).c_str(), editor.size()) == 0 && (name.size() == editor.size() || name[editor.size()] == L'_');
+}
+
+/// The pipes of all programs. Windows gives a long list in parts, and continues after as many names as it gave: when a pipe of any
+/// program goes away between two parts, one that is still there is left out. So the place for the list holds all of it at once.
+std::vector<std::wstring> PipeNames() {
+    std::vector<std::wstring> names;
+    const HANDLE folder = CreateFileW(std::wstring(kPipes).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (folder == INVALID_HANDLE_VALUE) return names;
+    std::vector<uint64_t> list(kPlaceForPipes / sizeof(uint64_t));
+    while (GetFileInformationByHandleEx(folder, FileFullDirectoryInfo, list.data(), static_cast<DWORD>(kPlaceForPipes)))
+        for (const auto* at = reinterpret_cast<const unsigned char*>(list.data());;) {
+            const auto* pipe = reinterpret_cast<const FILE_FULL_DIR_INFO*>(at);
+            names.emplace_back(pipe->FileName, pipe->FileNameLength / sizeof(wchar_t));
+            if (!pipe->NextEntryOffset) break;
+            at += pipe->NextEntryOffset;
+        }
+    CloseHandle(folder);
+    return names;
 }
 
 bool WriteAll(HANDLE pipe, const std::string& text) {
@@ -215,9 +236,13 @@ bool RemoteChannel::Open(const std::string& pipeName, std::function<void()> arri
     const HANDLE first = CreatePipeOf(name, rule, true);
     if (first == INVALID_HANDLE_VALUE) return false;
     std::thread([state = m_state, name, rule, first] {
-        for (HANDLE pipe = first; pipe != INVALID_HANDLE_VALUE; pipe = CreatePipeOf(name, rule, false)) {
-            if (ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) std::thread([state, pipe] { state->Serve(pipe); }).detach();
+        for (HANDLE pipe = first; pipe != INVALID_HANDLE_VALUE;) {
+            const bool isConnected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
+            // The next place comes first. Without one, the pipe and with it this editor would not be there after a short request.
+            const HANDLE next = CreatePipeOf(name, rule, false);
+            if (isConnected) std::thread([state, pipe] { state->Serve(pipe); }).detach();
             else CloseHandle(pipe);
+            pipe = next;
         }
     }).detach();
     return true;
@@ -232,6 +257,11 @@ std::vector<std::shared_ptr<RemoteRequest>> RemoteChannel::Take() {
 int RemoteChannel::Clients() const { return m_state ? m_state->clients.load() : 0; }
 void RemoteChannel::SetPatience(double seconds) {
     if (m_state) m_state->patience = seconds;
+}
+
+void* PlaceInPipe(const std::string& name, bool isFirst, unsigned long flags) {
+    const HANDLE pipe = CreatePipeOf(PathOf(name), OnlyThisUser(), isFirst, flags);
+    return pipe == INVALID_HANDLE_VALUE ? nullptr : pipe;
 }
 
 // ─── Asking another program ─────────────────────────────────────────────────
@@ -278,18 +308,12 @@ std::filesystem::path ProgramOf(unsigned long process) {
 
 std::vector<ListeningEditor> ListeningEditors() {
     std::vector<ListeningEditor> found;
-    WIN32_FIND_DATAW pipe{};
-    const HANDLE search = FindFirstFileW((std::wstring(kPipes) + L"*").c_str(), &pipe);
-    if (search == INVALID_HANDLE_VALUE) return found;
-    do {
-        const std::wstring_view name = pipe.cFileName;
+    for (const std::wstring& name : PipeNames())
         for (const EditorKind& kind : kEditors) {
             if (!name.starts_with(std::wstring(kind.pipe.begin(), kind.pipe.end()))) continue;
-            const unsigned long process = std::wcstoul(pipe.cFileName + kind.pipe.size(), nullptr, 10);
+            const unsigned long process = std::wcstoul(name.c_str() + kind.pipe.size(), nullptr, 10);
             if (process && PathOf(PipeOf(kind, process)).ends_with(name) && !std::ranges::contains(found, process, &ListeningEditor::process) && HasNameOf(kind.editor, process)) found.push_back({process, std::string(kind.editor)});
         }
-    } while (FindNextFileW(search, &pipe));
-    FindClose(search);
     std::ranges::sort(found, {}, &ListeningEditor::process);
     return found;
 }

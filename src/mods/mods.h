@@ -62,6 +62,8 @@ struct ModCommand {
     std::string path;
     /// Shows a panel or hides it.
     bool isPanel = false;
+    /// It asked for a button on the board.
+    bool isOnBoard = false;
 };
 struct ModPanelState {
     std::string title;

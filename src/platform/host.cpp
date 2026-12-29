@@ -151,7 +151,7 @@ LRESULT Host::State::Handle(UINT message, WPARAM wide, LPARAM low) {
         return 0;
     }
     case WM_CLOSE:
-        owner->RequestClose();
+        owner->RequestClose(wide != kClosesToReopen);
         return 0;
     case WM_QUERYENDSESSION:
         return !owner->mayClose || owner->mayClose();
@@ -451,9 +451,11 @@ void Host::Run(const std::function<void()>& drawFrame) {
     state.drawFrame = nullptr;
 }
 
-void Host::RequestClose() {
-    if (!mayClose || mayClose()) return CloseNow();
+void Host::RequestClose(bool asks) {
+    const bool isAsked = asks && asksFirst && asksFirst();
+    if (!isAsked && (!mayClose || mayClose())) return CloseNow();
     if (IsIconic(m_state->window)) ShowWindow(m_state->window, SW_RESTORE); // the question is inside the window
+    if (!m_state->hidden) SetForegroundWindow(m_state->window); // the task bar closes one that is behind others
 }
 
 void Host::CloseNow() { m_state->closing = true; }

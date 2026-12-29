@@ -297,6 +297,13 @@ next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& st
     return places;
 }
 
+/// The accounts are those of the person, by default or by name.
+bool IsHomeOfPerson(const fs::path& accounts) {
+    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    std::error_code failed;
+    return accounts.empty() || (home && fs::equivalent(accounts, home, failed));
+}
+
 next::AgentLimits LimitsOfAgents() {
     const next::Settings& settings = next::GetSettings();
     return {settings.Number("agent.cpu-limit"), settings.Number("agent.memory-limit"), settings.Number("agent.program-limit")};
@@ -370,9 +377,15 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
     if (!store.empty()) past.Start([reports = app.reports, log = arguments.window.hidden || !arguments.windowsLog.empty() ? std::optional(arguments.windowsLog) : std::nullopt] { return next::LookBack(reports, log); });
     app.chat.shared.others.Open({store, arguments.host, arguments.window.hidden});
     app.chat.Open(app, AgentPlaces(arguments, store, entry.WasCutOff())); // before the session, whose tabs of the agent are its conversations
+    if (!store.empty()) app.board.Open(store / "boards" / sessions.File().filename(), !arguments.steps.empty() && IsHomeOfPerson(arguments.accounts)); // a step never answers for the person
     sessions.Restore(app);
     for (const fs::path& file : files) app.OpenText(app.Relative(file));
 
+    host.asksFirst = [&] {
+        if (app.chat.Works().empty()) return false;
+        app.leaving = next::Leaving{.then = [](App& left) { left.host.RequestClose(false); }, .only = {}, .isAboutWork = true};
+        return true;
+    };
     // What is not saved is in the session and comes back with it, so closing asks only when the session cannot be written.
     host.mayClose = [&] {
         if (app.Unsaved().empty() || sessions.Follow(app, 0, true)) return true;
@@ -384,6 +397,7 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
         entry.Keep();
         sessions.Follow(app, 0, true);
         app.chat.Save(true);
+        app.board.Keep();
         next::GetSettings().Update(0, true);
         watch.Close(), next::GetGuard().Close(); // they write to the recorder
         recorder.Close(true); // the last one, because it can wait for the disk
@@ -415,8 +429,9 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
     });
     watch.Close();
     next::GetGuard().Close();
-    host.mayClose = nullptr, host.sessionEnds = nullptr;
+    host.asksFirst = nullptr, host.mayClose = nullptr, host.sessionEnds = nullptr;
     app.link.Close();
+    app.board.Keep();
     sessions.Follow(app, 0, true);
     // The settings are written only while no field has the keyboard, so a change such as a zoom from the box of the agent may still wait.
     next::GetSettings().Update(0, true);

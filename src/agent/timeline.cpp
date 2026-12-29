@@ -463,6 +463,10 @@ Timeline::News Timeline::Take(const Json& message, bool isPast) {
     }
     else if (type == "user") TakeUser(message, isInner, news);
     else if (type == "system") TakeSystem(message, isPast);
+    if (!isPast) {
+        const auto find = [&](const std::string& id) -> const ToolUse* { const ChatEntry* entry = FindTool(id); return entry ? &entry->tool : nullptr; };
+        m_background.Take(message, find, TaskClock());
+    }
     if (const int64_t time = isPast ? TimeOf(TextOf(message, "timestamp")) : 0)
         for (size_t i = before; i < m_entries.size(); ++i) m_entries[i].time = m_entries[i].tool.started = time;
     if ((type == "assistant" || type == "user") && !isInner)
@@ -485,13 +489,14 @@ std::vector<LostAgent> Timeline::EndProcess() {
     std::vector<LostAgent> lost;
     for (const RunningAgent& agent : m_agents) lost.push_back({agent.name, agent.task});
     EndAgents([](const RunningAgent&) { return std::optional(End::Stopped); });
+    m_background.Clear();
     ForgetTasks(m_entries);
     EndTurn();
     return lost;
 }
 
 void Timeline::LeaveAgents() {
-    m_agents.clear(), m_ended.clear();
+    m_agents.clear(), m_ended.clear(), m_background.Clear();
     ForgetTasks(m_entries);
     EndTurn();
 }

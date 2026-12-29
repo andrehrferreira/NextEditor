@@ -71,9 +71,10 @@ Each window is a process of its own, with a file in `windows/` that has its proc
 | Case | What happens to the other windows |
 |------|-----------------------------------|
 | Restart without a new build | They stay open. Nothing in them stops |
-| Restart into a new build | The updater asks them to close, as the button does. They write their sessions, and the updater opens each one again in its folder, with `--ready`, so that an agent that was working goes on |
+| Restart into a new build | The updater asks them to close, as the button does, but its message says that they open again (`kClosesToReopen`), so they do not ask about the work in them. They write their sessions, and the updater opens each one again in its folder, with `--ready`, so that an agent that was working goes on |
 | One of them does not close in 30 s | The build is not changed. The ones that closed open again, and the message says why |
-| A window was killed, or the computer lost its power | Its file stays in `windows/`. The next window of that folder sees it, however it is opened, and the agent goes on with its work. After a person closes the window, the agent waits |
+| A window was killed, or the computer lost its power | Its file stays in `windows/`. The next window of that folder sees it, however it is opened, and the agent goes on with its work. After a person closes the window, the agent waits. A window counts as ended from the moment in which it has an exit code, also while Windows still takes it down, which can take seconds on a full computer. One that a person closes took its file away before that |
+| A person closes a window in which Claude, an agent or a command in the background works | It asks first (`Host::asksFirst`), and says what stops. A quiet window closes at once. The question about what is not saved comes after it |
 
 Windows ends everything that an editor started when that editor ends: the shells, Claude Code and what they start. A window that an agent or a terminal opened would end too, so a window that a person can see starts again as a child of the desktop, and the first process ends (`StartApart` in `src/platform/process.cpp`). The hidden editor of an agent stays a child, because it has to end with the agent. The job of the editor does not let children leave it, because Git Bash would then take out everything that it starts.
 

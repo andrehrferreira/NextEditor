@@ -209,6 +209,8 @@ void TerminalScreen::Take(char32_t letter) {
 }
 
 void TerminalScreen::Control(char32_t letter) {
+    if (m_resize && m_mayRedraw && (letter == '\r' || letter == '\n')) return void(m_held += static_cast<char>(letter));
+    ReleaseHeld();
     if (letter == '\r') m_column = 0;
     else if (letter == '\n' || letter == 11 || letter == 12) NextRow();
     else if (letter == '\b') m_column = std::max(0, std::min(m_column, m_columns - 1) - 1);
@@ -217,6 +219,7 @@ void TerminalScreen::Control(char32_t letter) {
 
 void TerminalScreen::Escape(char32_t letter) {
     m_state = State::Text;
+    if (letter != '[' && letter != ']') ReleaseHeld();
     if (letter == '[') m_state = State::Sequence, m_numbers.assign(1, -1), m_mark = 0;
     else if (letter == ']') m_state = State::Title, m_text.clear();
     else if (letter == 'P' || letter == 'X' || letter == '^' || letter == '_') m_state = State::Ignored;
@@ -236,7 +239,8 @@ void TerminalScreen::Escape(char32_t letter) {
 
 void TerminalScreen::Put(char32_t letter) {
     if (IsIn(kNarrow, letter)) return;
-    m_mayRedraw = false;
+    if (m_mayRedraw) ReleaseHeld();
+    if (m_isSizeTold) FinishResize(); // it is not drawn again
     if (letter == kPicture) {
         if (m_column > 0 && m_column < m_columns) {
             std::vector<TerminalCell>& cells = Cells(m_row);
@@ -266,13 +270,18 @@ void TerminalScreen::Put(char32_t letter) {
 
 void TerminalScreen::Sequence(char letter) {
     const int count = Number(0, 1), column = std::min(m_column, m_columns - 1);
-    if (m_mark == '?' && (letter == 'h' || letter == 'l')) return KeepDrawnOver(), SetMode(letter == 'h');
-    // The terminal of Windows tells its new size or goes to the first letter, and draws all of its screen.
-    if (m_resize && (letter == 't' || (letter == 'H' && m_mayRedraw && count == 1 && Number(1, 1) == 1))) {
+    if (m_mark == '?' && (letter == 'h' || letter == 'l')) return KeepDrawnOver(), ReleaseHeld(), SetMode(letter == 'h');
+    // The terminal of Windows goes to the first letter and draws all of its screen. It may tell the new size before that, and go to
+    // the last of the new rows to end one that is still of the old size.
+    if (m_resize && letter == 't') return void(m_isSizeTold = true);
+    const bool goesToRow = m_resize && m_mayRedraw && letter == 'H' && Number(1, 1) == 1;
+    if (goesToRow && count > 1 && count == m_resize->second && m_held.empty()) return void(m_heldRow = count - 1);
+    if (goesToRow && count == 1) {
+        EndHeldRows();
         FinishResize();
-        if (!IsFullScreen()) m_drawnOver.assign(m_screen.begin(), m_screen.begin() + m_row);
+        if (!IsFullScreen()) m_drawnOver.assign(m_screen.begin(), m_screen.begin() + m_row + (LengthOf(m_screen[static_cast<size_t>(m_row)]) ? 1 : 0)), m_drawnAbove = static_cast<size_t>(m_row);
     }
-    m_mayRedraw = false;
+    ReleaseHeld();
     if (m_mark == '>' || m_mark == '=' || m_mark == '<' || m_mark == '!' || m_mark == ' ' || m_mark == '$') return;
     switch (letter) {
     case 'A': return MoveTo(m_row - count, column);
@@ -404,19 +413,56 @@ void TerminalScreen::ForgetOldest() {
     for (; m_past.size() > m_keptRows; ++m_forgotten) m_past.pop_front();
 }
 
-void TerminalScreen::KeepDrawnOver() {
-    const std::vector<TerminalRow> before = std::exchange(m_drawnOver, {});
-    if (before.empty() || (m_row < m_rows - 1 && !LengthOf(m_screen.back()))) return; // there was room for all of it
-    const auto isSame = [](const TerminalRow& one, const TerminalRow& other) { return std::ranges::equal(one.cells, other.cells, {}, &TerminalCell::letter, &TerminalCell::letter); };
-    // The new text moved the rows up by as many as make the most of them the same. None is the same when all of them left.
-    size_t moved = before.size();
-    for (size_t by = before.size(), most = 0; by-- > 0;) {
-        size_t same = 0;
-        for (size_t row = by; row < before.size(); ++row) same += isSame(before[row], m_screen[row - by]);
-        const size_t others = before.size() - by - same;
-        if (same > others && same - others >= most) most = same - others, moved = by;
+void TerminalScreen::ReleaseHeld() {
+    m_mayRedraw = false;
+    if (const std::optional<int> row = std::exchange(m_heldRow, {})) MoveTo(*row, 0);
+    for (const char each : std::exchange(m_held, {})) {
+        if (each == '\r') m_column = 0;
+        else NextRow();
     }
-    for (size_t row = 0; row < moved; ++row) Keep(before[row]);
+}
+
+void TerminalScreen::EndHeldRows() {
+    if (std::exchange(m_heldRow, {})) m_column = 0; // that row counts in the new size, so only its first column is of use here
+    TerminalRow& row = m_screen[static_cast<size_t>(m_row)];
+    // The line of a full row goes on in the next one, as far as is known. When it ended there, the drawn screen shows that.
+    if (m_held.contains('\n') && LengthOf(row) == static_cast<size_t>(m_columns)) row.isWrapped = true;
+    ReleaseHeld();
+}
+
+void TerminalScreen::KeepDrawnOver() {
+    std::vector<TerminalRow> before = std::exchange(m_drawnOver, {});
+    if (before.empty() || (m_row < m_rows - 1 && !LengthOf(m_screen.back()))) return; // there was room for all of it
+    const size_t moved = MovedBy(before);
+    if (moved == before.size()) before.back().isWrapped = false; // what it went on with was never seen
+    for (size_t row = 0; row < moved; ++row) Keep(std::move(before[row]));
+}
+
+size_t TerminalScreen::MovedBy(std::span<const TerminalRow> before) const {
+    const auto isSame = [](const TerminalRow& one, const TerminalRow& other) { return std::ranges::equal(one.cells, other.cells, {}, &TerminalCell::letter, &TerminalCell::letter); };
+    const std::span<const TerminalRow> above = before.first(m_drawnAbove);
+    // The first move with which all rows above the cursor are there, and that of the cursor up to `length`: it may have more text now.
+    const auto findMove = [&](size_t length) {
+        size_t by = 0;
+        const auto fits = [&] {
+            const std::span<const TerminalRow> kept = above.subspan(std::min(by, above.size()));
+            return (length || std::ranges::any_of(kept, [](const TerminalRow& row) { return LengthOf(row) > 0; })) && std::ranges::equal(kept, std::span(m_screen).first(kept.size()), isSame) &&
+                std::ranges::equal(std::span(before.back().cells).first(length), std::span(m_screen[kept.size()].cells).first(length), {}, &TerminalCell::letter, &TerminalCell::letter);
+        };
+        while (by < before.size() && !fits()) ++by;
+        return by;
+    };
+    // Text that only follows leaves all the rows down to the cursor as they were.
+    if (const size_t by = findMove(before.size() > above.size() ? LengthOf(before.back()) : 0); by < before.size()) return by;
+    // Some were written again. A row that is there once says where it is now, but text never moves one down.
+    std::vector<size_t> votes(before.size());
+    for (size_t row = 0; row < before.size(); ++row) {
+        const auto isThis = [&](const TerminalRow& other) { return isSame(before[row], other); };
+        if (!LengthOf(before[row]) || std::ranges::count_if(before, isThis) != 1 || std::ranges::count_if(m_screen, isThis) != 1) continue;
+        if (const auto now = static_cast<size_t>(std::ranges::find_if(m_screen, isThis) - m_screen.begin()); now <= row) ++votes[row - now];
+    }
+    if (const auto most = std::ranges::max_element(votes); *most) return static_cast<size_t>(most - votes.begin());
+    return findMove(0);
 }
 
 void TerminalScreen::JoinLastOfPast() {
@@ -462,8 +508,9 @@ void TerminalScreen::EraseCells(int row, int from, int to) {
 }
 
 void TerminalScreen::Resize(int columns, int rows) {
-    m_resize.reset();
+    m_resize.reset(), m_isSizeTold = false;
     KeepDrawnOver();
+    ReleaseHeld();
     if (columns == m_columns && rows == m_rows) return;
     const bool isFull = IsFullScreen();
     std::vector<TerminalRow>& screen = isFull ? m_saved : m_screen;

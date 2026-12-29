@@ -2,8 +2,6 @@
 
 An agent in the editor, of any account and any AI, works in the Chrome of the person: it opens pages, reads, clicks, types and takes pictures. The limits are in the extension, never in the model.
 
-It cannot be installed yet: `kIsReady` in `src/browser/browser.h` and `IS_READY` in `python/nextbrowser.py` hold it back until each fault of its safety review is corrected with a test. Then both go, with this line.
-
 ## Parts
 
 ```
@@ -44,10 +42,18 @@ They are in the list once Chrome was connected on this computer. A step answers 
 | Closed for good | pages of the browser, the stores of extensions, banks, payments and password managers: the list in `extension/guard.js`, and names that say it (below). The person can add sites, and nobody can take these away in the settings |
 | Closed until the person allows it | addresses of this computer and of the local network (the extension asks once for each), and `file://` (a switch) |
 | Fields for passwords, cards and one-time codes | never read, filled or typed in, and covered in pictures. So is a key that the page shows as text (below) |
-| Buying, sending, publishing, deleting, giving access, accepting terms, saving, creating, uploading, downloading | the extension asks each time, with what will happen and the site of the frame where it happens. No answer in 110 seconds is a no |
-| Keys | Enter in a field asks, but in a search. Space on a box asks as a click does. A letter outside of a field, and alt or ctrl with a letter, can be a shortcut of the page: it asks. The clipboard has no key |
-| Uploads | the question shows the whole path of each file, behind links too. Files with keys and passwords (`.env`, `id_rsa`, `*.pem`, `.ssh/`, a private key in any file, and the like) are refused |
-| Downloads | while an agent works in any tab, each download asks, because Chrome does not say which tab began it. So one of the person can be asked about too. After that, those of the sites that the tabs of the group have |
+| Buying and deleting | the extension asks each time, with what will happen and the site of the frame where it happens. No answer in 110 seconds is a no. Nothing else asks (the owner chose so on 28 December 2026): sending, publishing, saving, giving access, accepting terms, uploads and downloads are done and written in the log of the extension, with their kind |
+| What counts as buying or deleting | the name of the thing, in English, Portuguese and Spanish, with a few words of French, German, Italian and Dutch (`kinds.js`). A name that only agrees, such as "OK", "Confirm" or "Continue", and a button without a name count by the words around them: the box over the page, the form, the text beside it, the title of the page, and what is chosen in the form. In a frame the words around the frame count too. `tests/names_that_ask.js` has the names of every day |
+| The question | the keyboard is on No. Y and N answer, but no key counts in the first 0.7 seconds, nor less than 0.7 seconds after another one, so that who writes in another window answers nothing. For a deletion there is also a yes for all deletions on this site for 1 hour: Stop and a new start of the extension end it. There is none for buying |
+| Clicks | what is at the point counts as much as the ref: a part of the page with a button in its middle asks as the button does. So does the picture or the price in a button that a page made of plain parts, on which the mouse is a hand. It is judged with the mouse on it, because some buttons show only then, and never the Stop button of the extension, which the click goes through. The question names the control that is pressed, and of plain parts the gravest one; a button without a name is shown by its title or class |
+| Deletions that do not ask | what only changes what is seen, or can be put back at once: "Clear filters", "Remove filter", "Reset zoom", a tag taken out of its field, something out of a cart, a list or the favorites |
+| Frames that are bent | no click in a frame that its page shows in another size, turned or mirrored: the point that is judged would be another one than the point that is met. An `object` with a page in it counts as a frame, and nobody clicks in an `embed` |
+| Keys | Enter in a field counts as the button that it presses: the option that the list of the field has marked, or else the first button of its form. The question names it. Space on a button counts as a click. Delete and # on the page, outside of a field, delete. Other shortcuts are only written in the log. The clipboard has no key |
+| Uploads | no question. Files with keys and passwords (`.env`, `id_rsa`, `*.pem`, `.ssh/`, a private key in any file, and the like) are refused, in python/nextbrowser.py before anything goes to Chrome, and again in the extension |
+| Where the files go | the ref is a field for files, its label, or a thing with one such field in it: it gets them, hidden or not. Of anything else the extension holds back the window of Windows for files, clicks, and gives them to the field that asked, also one that is in no document. When none asked in 3 seconds, the files are dropped there, if the page takes a drop. In a frame of another site nothing is clicked, because the window cannot be held back there |
+| The window of Windows for files | held back from the first step that presses something (click, double, drag, key, fill, upload) until 5.5 seconds after the call, also from a click of the person in that tab. A step that would open it says to use `upload` |
+| Large files | up to 690 KB in the call itself. Larger ones go first in parts of that size (`browser_part`, which is in no list of tools), at most 100 MB in one call. The extension forgets them after the call, or after 10 minutes |
+| Downloads | no question. One that begins while a call of an agent works, or up to 5 seconds after it, is written in the log. Chrome does not say which tab began it, so one of the person can be there too. Later only one that the debugger saw a tab of the group begin |
 | Questions of the page (`confirm`, `prompt`) and permissions of Chrome | the person answers |
 | JavaScript | off, until the person turns it on for a site. It does not run while a secret field of the page has something in it |
 | Cookies, storage, headers and bodies of requests | no tool gives them |
@@ -73,17 +79,19 @@ A bank whose name says nothing and that is not in the list is open. The person c
 
 ## Names that lead home
 
-A name such as `127.0.0.1.nip.io` leads to this computer. One with such an address in it asks before it is opened. For the others Chrome says only with the answer where it came from: then the page is shut until the person says yes, but the one request for it was made. Behind a proxy the address is the one of the proxy, known by its port, and nothing is asked.
+A name such as `127.0.0.1.nip.io` leads to this computer. One with such an address in it asks before it is opened. For the others Chrome says only with the answer where it came from: then the page is shut until the person says yes, but the one request for it was made. `webRequest` says it also for a tab that a page opened, which loads before the debugger is there. Behind a proxy the address is the one of the proxy, which the debugger knows by its port, and nothing is asked. `webRequest` has no port: it leaves out an address that was seen as a proxy, so a name that leads to the same address as a proxy of this computer is not found in such a tab.
 
 ## Secrets as text
 
-A page can show a password with an eye, or a key once after it made it. These are taken out of all text and covered in pictures: what a secret field of that page had in it, keys with a known beginning (`sk_live_`, `ghp_`, `AKIA`, a private key…), and a row of 16 letters and digits or more beside words such as "API key", "token" or "password". A field named only "code" is secret, but not one for a postal, promotion, product or such a code.
+A page can show a password with an eye, or a key once after it made it. These are taken out of all text and covered in pictures: what a secret field of that page had in it, keys with a known beginning (`sk_live_`, `ghp_`, `AKIA`, a private key…), and a row of 16 letters and digits or more beside words such as "API key", "token" or "password". A field named only "code" is secret, but not one for a postal, promotion, product or such a code. The same for "card", "credit card" and the like, and for a field with a number of 13 to 19 digits in it, but not in a search or when its name says phone, tax number, barcode or tracking.
 
 What stays open: a password or short code that the page writes as text and that was never in a field, a secret in an image or a canvas, and a field whose names say nothing.
 
 ## What the files of the extension protect, and what not
 
 The extension is loaded unpacked, from a folder of the person. The bridge tells the extension a mark of the texts of its files. When it is another one than the person agreed to, nothing works until they press "Load the new files" on the extension, which says that the files changed. This is so after an update of the editor that changed them, and also when Chrome started again and loaded them by itself. Before, a change of a file was loaded by itself.
+
+The editor brings its own files there at its start, when the bridge or any file of the extension beside it is newer than the copy (`nextbrowser --refresh`). An older editor does not write over the files of a newer one. The person has nothing to do in chrome://extensions: a click on the icon, which says "new", and "Load the new files".
 
 - It protects against what happens by accident or in passing: a build, a tool that writes in the folder, a page that talks a model into a small change of `guard.js`. It is seen, and the person decides.
 - It does **not** protect against a program that wants to get around it. An agent with a shell can write all that the person can: the files together with this check, the bridge, the mark that Chrome keeps, or start a Chrome of its own with the profile. After the next start of Chrome such files run, and nothing here can prove that they are the right ones. The limits hold for the tools of the browser, not for a shell.
@@ -96,11 +104,11 @@ An agent does not write in that folder. It is a rule in the words of the tools, 
 A page can tell the model to carry what it read elsewhere in an address. Done against it:
 
 - Every page is framed as data.
-- `go` to another site asks the person, with the whole address, when it can carry data: more than 150 letters after the host, an e-mail address, 8 digits or more in a row, or a very long name of host.
+- `go` to another site does not ask. In the log it is "address with data" when it can carry data: more than 150 letters after the host, an e-mail address, 8 digits or more in a row, or a very long name of host.
 - Closed sites stay closed however they are reached, also after a redirect and inside of a frame of an allowed page.
 - The log shows each site.
 
-What stays open: a few words in a short address, words typed in a field of a page that sends by itself, and a button with a harmless name that does something else. The names of buttons are known in English, Portuguese and Spanish; a button without a name is asked about. Links that say "add" or "create" only open a page and do not ask. Programs outside of these tools, such as a shell of the agent, are not held by the extension. JavaScript that the person turned on runs in the page and can do what the page can: cookies and storage are hidden from it and their values are taken out of the answer, which stops an accident and not an attack. The page says so where it is turned on.
+What stays open: what a page shows only more than 150 ms after the mouse came (`HOVER` in `extension/tools.js`), a few words in a short address, words typed in a field of a page that sends by itself, and a button with a harmless name that does something else. The names of buttons are known in English, Portuguese and Spanish; a button without a name is asked about. Links that say "add" or "create" only open a page and do not ask. Programs outside of these tools, such as a shell of the agent, are not held by the extension. JavaScript that the person turned on runs in the page and can do what the page can: cookies and storage are hidden from it and their values are taken out of the answer, which stops an accident and not an attack. A script can also wait in the page for a password that is typed later, and nothing here corrects that. The notice says so where it is turned on.
 
 ## Checks
 

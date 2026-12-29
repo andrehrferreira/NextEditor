@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -124,8 +125,14 @@ private:
     TerminalRow BlankRow() const { return {std::vector<TerminalCell>(static_cast<size_t>(m_columns), Blank()), false}; }
     void Keep(TerminalRow row);
     void ForgetOldest();
+    /// Does what was held, because the screen is not drawn again.
+    void ReleaseHeld();
+    /// Does the ends of rows that were held, which are of the size of before.
+    void EndHeldRows();
     /// Keeps the rows that left the screen of Windows by text that nobody had seen before it was drawn again.
     void KeepDrawnOver();
+    /// By how many rows that text moved them up. All of them when none is on the screen any more.
+    size_t MovedBy(std::span<const TerminalRow> before) const;
     /// Wraps the last line of the past again. Its rows had two widths, because a part of it was still on the screen.
     void JoinLastOfPast();
     std::vector<TerminalCell>& Cells(int row) { return m_screen[static_cast<size_t>(row)].cells; }
@@ -142,10 +149,17 @@ private:
     bool m_isPastBroken = false;
     /// The size that the terminal of Windows was asked for, until it draws with it.
     std::optional<std::pair<int, int>> m_resize;
-    /// The rows above the cursor when the terminal of Windows began to draw its screen again, until that is done.
+    /// The rows down to the cursor when the terminal of Windows began to draw its screen again, until that is done.
     std::vector<TerminalRow> m_drawnOver;
+    /// How many of them were above the cursor.
+    size_t m_drawnAbove = 0;
     /// The cursor was hidden and nothing was written since, as before the whole screen is drawn again.
     bool m_mayRedraw = false;
+    /// The terminal of Windows told the size of `m_resize`.
+    bool m_isSizeTold = false;
+    /// What came since the cursor was hidden, while the screen may be drawn again: the row where it went, and the ends of rows.
+    std::optional<int> m_heldRow;
+    std::string m_held;
     int m_row = 0;
     int m_column = 0;
     int m_savedRow = 0;

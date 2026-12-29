@@ -19,6 +19,8 @@ struct ModFunctionOf {
     bool isStopped = false;
     /// For a panel: it asked for a window of its own.
     bool isFloating = false;
+    /// For a command: it has a button on the board.
+    bool isOnBoard = false;
 };
 
 /// An operation that takes several frames.

@@ -406,6 +406,17 @@ bool Moves(IWICBitmapDecoder* decoder) {
     return SUCCEEDED(decoder->GetContainerFormat(&kind)) && (kind == GUID_ContainerFormatGif || kind == GUID_ContainerFormatWebp) && SUCCEEDED(decoder->GetFrameCount(&count)) && count > 1;
 }
 
+bool IsWebp(std::string_view bytes) { return bytes.starts_with("RIFF") && bytes.substr(std::min<size_t>(bytes.size(), 8)).starts_with("WEBP"); }
+
+/// If Windows reads WebP here. Without its extension there is still a reader in name, and what that one says about a good picture
+/// is not the same on each Windows, so one of 1 x 1 is tried.
+bool ReadsWebp(IWICImagingFactory* factory) {
+    static const std::vector<unsigned char> kOne = {'R', 'I', 'F', 'F', 0x1a, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L', 0x0d, 0, 0, 0, 0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0};
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    return SUCCEEDED(Open(factory, kOne, decoder)) && SUCCEEDED(decoder->GetFrame(0, &frame)) && ReadFrame(factory, frame.Get(), WICBitmapTransformRotate0).problem.empty();
+}
+
 PictureRead Read(const std::vector<unsigned char>& file, int moment) {
     const std::string_view bytes(reinterpret_cast<const char*>(file.data()), file.size());
     if (file.empty()) return Problem("This file is empty", "There is no picture in it");
@@ -414,10 +425,10 @@ PictureRead Read(const std::vector<unsigned char>& file, int moment) {
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return Problem("This picture cannot be shown", "Windows does not give its reader of pictures");
     if (const std::string_view root = RootOf(bytes); !root.empty()) return ReadDrawing(factory.Get(), bytes, root);
     if (IsCut(bytes)) return Problem("This picture is not complete", "The end of the file is missing");
+    if (IsWebp(bytes) && !ReadsWebp(factory.Get())) return Problem("Windows cannot read WebP here", "It needs the WebP Image Extensions of the Microsoft Store");
     ComPtr<IWICBitmapDecoder> decoder;
     if (const HRESULT opened = Open(factory.Get(), file, decoder); FAILED(opened)) {
         if (opened != WINCODEC_ERR_COMPONENTNOTFOUND && opened != WINCODEC_ERR_UNKNOWNIMAGEFORMAT) return Damaged();
-        if (bytes.starts_with("RIFF") && bytes.substr(8, 4) == "WEBP") return Problem("Windows cannot read WebP here", "It needs the WebP Image Extensions of the Microsoft Store");
         constexpr std::string_view kStarts[] = {"\x89PNG", "\xff\xd8\xff", "GIF8", "II*", "MM"};
         if (std::ranges::any_of(kStarts, [&](std::string_view start) { return bytes.starts_with(start); })) return Damaged();
         return Problem("This file is not a picture", "Its name says that it is one, but its content is something else");

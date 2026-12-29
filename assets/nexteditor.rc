@@ -1,1 +1,28 @@
+#include <windows.h>
+
+#define TEXT_OF(words) #words
+#define WORDS_OF(name) TEXT_OF(name)
+
 1 ICON "icon.ico"
+
+// build.zig gives the version. The Explorer shows it, a crash report says it.
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "ProductName", "NextEditor"
+            VALUE "ProductVersion", WORDS_OF(VERSION)
+            VALUE "FileVersion", WORDS_OF(VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

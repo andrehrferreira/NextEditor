@@ -5,6 +5,7 @@ Build first (zig build), then: python -m unittest test_pictures.py
 import base64
 import ctypes
 from ctypes import wintypes
+import functools
 import json
 import os
 import shutil
@@ -91,6 +92,13 @@ def blink(*times, size=(30, 20), after=1):
     return gif(*size, *((0, 0, *size, 1 + i % 2, time, after, None) for i, time in enumerate(times)))
 
 
+@functools.cache
+def reads_webp():
+    """Windows reads WebP with an extension of the Microsoft Store, which a Windows Server, such as the one of the CI, does not have."""
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "@(Get-AppxPackage Microsoft.WebpImageExtension).Count"], capture_output=True, encoding="utf-8", timeout=120, check=False)
+    return done.stdout.strip() not in ("", "0")
+
+
 class PictureTest(FolderTest):
     def put(self, name, content):
         file = self.folder / name
@@ -107,9 +115,9 @@ class PictureTest(FolderTest):
         self.assertLess(state["slowestWork"], SLOWEST)
         self.assertLess(state["slowest"], LONGEST)
 
-    def refusal(self, name, content):
+    def refusal(self, name, content, begins="This"):
         self.put(name, content)
-        state = self.play(f"open {name}", 'until "pictureProblem":"This', "state")[0]
+        state = self.play(f"open {name}", 'until "pictureProblem":"' + begins, "state")[0]
         self.assert_fast(state)
         self.assertEqual((state["versions"], state["textureSize"]), (0, [0, 0]))
         return state["pictureProblem"], state["pictureDetail"]
@@ -120,6 +128,9 @@ class KindTest(PictureTest):
         for name, content, size in (("a.png", png(30, 20), [30, 20]), ("a.JPG", jpeg(40, 24), [40, 24]), ("a.jpeg", jpeg(24, 40), [24, 40]), ("a.gif", GIF, [1, 1]), ("a.bmp", bmp(30, 20), [30, 20]),
                                     ("a.webp", WEBP, [1, 1]), ("a.ico", ico(16, 48, 32), [48, 48]), ("a.tif", tiff(30, 20), [30, 20]), ("a.tiff", tiff(20, 30), [20, 30]), ("a.svg", SVG, [40, 20])):
             with self.subTest(name):
+                if name == "a.webp" and not reads_webp():
+                    self.assertEqual(self.refusal(name, content, "Windows"), ("Windows cannot read WebP here", "It needs the WebP Image Extensions of the Microsoft Store"))
+                    continue
                 state = self.show(content, name=name)
                 self.assertEqual((state["picture"], state["pictureSize"], state["pictureProblem"]), (name, size, ""))
 
@@ -327,6 +338,8 @@ class MovingTest(PictureTest):
         self.assertEqual((stopped["paused"], going["paused"], going["fits"]), (True, False, True))
 
     def test_webp_moves_too(self):
+        if not reads_webp():
+            self.skipTest("Windows cannot read WebP here")
         self.put("a.webp", MOVES)
         state = self.play("open a.webp", READY, 'until "steps">=4', "state")[0]
         self.assertEqual((state["pictureSize"], state["moments"], state["round"]), ([40, 20], 3, 3))
@@ -423,6 +436,8 @@ class PixelTest(unittest.TestCase):
         self.assertEqual(self.ask("read", gif(65535, 65535, (0, 0, 1, 1, 1, 10, 1, None), (0, 0, 1, 1, 2, 10, 1, None)), 0)["problem"], "This picture is too large to show")
 
     def test_webp_is_whole_at_each_step(self):
+        if not reads_webp():
+            self.skipTest("Windows cannot read WebP here")
         count, shown = self.play(MOVES, 4)
         self.assertEqual((count, [time for _, time, _ in shown]), (3, [100, 300, 50, 100]))
         self.assertEqual([rows[6] for _, _, rows in shown], ["R" * 9 + "." * 31, "." * 10 + "G" * 9 + "." * 21, "." * 20 + "B" * 9 + "." * 11, "R" * 9 + "." * 31])

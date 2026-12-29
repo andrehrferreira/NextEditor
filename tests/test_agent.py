@@ -22,7 +22,7 @@ NOTES, SPIN = "notes.txt", "src/spin.py"
 OPEN = (f"open {NOTES}", "run agent.focus", "wait 5")
 SEND, NEW, HISTORY = "key enter", "run agent.new", 'click "Conversations of before"'
 ASKS, ENDS = 'until "agentHears":true', 'until "agentAnswering":false'
-ACCOUNT_ROW = 'click "The account of Claude Code that the conversations of this project use. Click to go on with another one"'
+ACCOUNT_ROW = 'click "Account"'
 
 # Each use puts one more mark at the end of the first line of the notes, where the cursor is.
 MARK = "use change_code " + json.dumps({"path": NOTES, "label": "Add a mark", "changes": [{"old": "one", "new": "one!"}]})
@@ -297,7 +297,7 @@ class ProgramTest(AgentTest):
     def test_what_the_settings_and_the_menus_chose_reaches_claude_code(self):
         said = self.talk("options", ENDS, extra=("--set", "agent.model=haiku", "--set", "agent.effort=high", "--set", "agent.permission=Plan mode"))[-1]
         self.assertEqual(said["agentLast"], "model haiku, effort high, mode plan, account .claude")
-        self.talk("say one", ENDS, 'click "The model, and how much it thinks"', "wait 5", 'click "Opus"', "wait 5", "run agent.focus", "wait 3", "key shift+tab", "wait 5")
+        self.talk("say one", ENDS, 'click "The model, and how much it thinks"', "wait 5", 'click "Opus"', "wait 5", "run agent.focus", "wait 3", "key shift+tab", *say("say two"), ENDS)  # its answer comes after what was asked before it
         self.assertEqual([each["model"] for each in self.asked("set_model")], ["opus"])
         self.assertEqual([each["mode"] for each in self.asked("set_permission_mode")], ["acceptEdits"])
 
@@ -406,6 +406,45 @@ class RunningAgentsTest(AgentTest):
         told = self.panel(*say("do t"), self.BOTH, ENDS, *self.leave("Studio"), *say("told"), 'until "agentMessages":7', ENDS)[-1]["agentLast"]
         self.assertIn('ended: "castle". They will not report, and their transcripts are kept', told)
         self.assertIn('Also: "farm". They will not report and cannot be resumed', told)
+
+
+def background(description, **more):
+    return "background " + json.dumps({"description": description, **more})
+
+
+class BackgroundTest(AgentTest):
+    """The commands that go on after the answer, such as a long check. The clock of their rows is moved with "later"."""
+    LONG = background("Long check", seconds=60) + "|say begun"
+    WORKS = 'until "agentBackground":["Long check: Working"]'
+
+    def test_row_stays_after_the_answer_opens_the_output_and_stops(self):
+        after, opened, stopped, gone = self.talk(
+            self.LONG, self.WORKS, ENDS, "state", 'click "Long check"', 'until "agentTaskText":"line 1\\nline 2', "state", "key escape", "wait 5",
+            'click "Stop this command"', 'until "agentBackground":["Long check: Stopped"]', "state", "later 25", 'until "agentBackground":[]', "wait 5")
+        self.assertEqual((after["agentAnswering"], after["agentLast"], after["agentBackground"], after["agentRunning"]), (False, "begun", ["Long check: Working"], []))
+        self.assertEqual((opened["agentPage"], stopped["agentPage"], len(self.asked("stop_task"))), ("task", "chat", 1))
+        told, = (line for line in gone["agentLines"] if line.startswith("relayed: "))
+        self.assertRegex(told, '^relayed: "Long check" in the background: Stopped, after [0-9]+s$')
+        self.assertEqual([line for line in gone["agentLines"] if line.startswith("person: ")], ["person: do t"])
+        self.assertNotIn("in the background: ", json.dumps(self.parts(gone["agentSession"])), "nothing of it is written to the conversation")
+
+    def test_end_shows_the_exit_code_for_a_while(self):
+        ended, gone = self.talk(background("Good check") + "|" + background("Bad check", code=3) + "|say begun", 'until "Bad check: Failed with exit code 3"', 'until "Good check: Done with exit code 0"', "state",
+                                "later 25", 'until "agentBackground":[]', "wait 5")
+        self.assertEqual(ended["agentBackground"], ["Good check: Done with exit code 0", "Bad check: Failed with exit code 3"])
+        self.assertEqual(len([line for line in gone["agentLines"] if line.startswith("relayed: ")]), 2)
+
+    def test_silence_is_told_and_what_is_written_is_not_silence(self):
+        quiet = self.talk(background("Quiet check", seconds=60, silent=True) + "|" + self.LONG, ENDS, "wait 30", "later 200", 'until "Quiet check: No output for 3 min"', 'until "Long check: Working"')[-1]
+        self.assertEqual(quiet["agentBackground"], ["Quiet check: No output for 3 min", "Long check: Working"])
+
+    def test_row_ends_with_its_process_and_a_fork_has_none(self):
+        fork = self.talk(self.LONG, self.WORKS, ENDS, *say("/fork"), 'until "agentTabs":2', "wait 20")[-1]
+        self.assertEqual((fork["agentBackground"], fork["agentLines"]), ([], ["person: do t", "text: begun"]))
+        self.scripts(b="break")
+        broken = self.talk(self.LONG, self.WORKS, ENDS, *say("do b"), 'until "agentBackground":[]', ENDS)[-1]
+        self.assertEqual([line for line in broken["agentLines"] if line.startswith("relayed: ")], [])
+        self.assertEqual(self.panel("wait 30")[-1]["agentBackground"], [], "none after a restart")
 
 
 def face(name):
@@ -629,7 +668,7 @@ class HistoryTest(AgentTest):
         self.talk("say Marks.", ENDS, *say("/rename Paint"), "wait 200")
         before = self.transcripts()
         self.assertEqual(self.panel(HISTORY, 'until "agentHistory":["')[-1]["agentHistory"], ["Paint"])
-        gone, back = self.panel(HISTORY, 'until "agentHistory":["', 'move "Paint:3"', "wait 3", 'click "Archive. Nothing is deleted"', "wait 5", "state", 'click "Show the archived too (1)"', "wait 5", 'move "Paint:3"', "wait 3", 'click "Put it back in the list"', "wait 5")
+        gone, back = self.panel(HISTORY, 'until "agentHistory":["', 'move "Paint:2"', "wait 3", 'click "Archive. Nothing is deleted"', "wait 5", "state", 'click "Show the archived too (1)"', "wait 5", 'move "Paint:2"', "wait 3", 'click "Put it back in the list"', "wait 5")
         self.assertEqual((gone["agentHistory"], back["agentHistory"]), ([], ["Paint"]))
         self.assertEqual(self.transcripts(), before)
 
@@ -1265,6 +1304,38 @@ class ChatAndWorkTest(AgentTest):
         own = ["Stop hook feedback:\nThe tests did not run.", "Continue from where you left off.", "[Image: source: C:/pictures/ref.png]", "Base directory for this skill: C:/skills/paint"]
         self.scripts(t="|".join("relay " + json.dumps({"text": text, "isMeta": True}) for text in own) + "|say done")
         self.assertEqual(self.panel(*say("do t"), ENDS)[-1]["agentLines"], ["person: do t", "text: done"])
+
+
+class TopTest(AgentTest):
+    """The conversation in front has its buttons and its account in the row of the tabs, and no row of its own."""
+    NARROW = 'drag "##workbench/##group-edge" 1300 500', "wait 5", 'click "center2/agent:1:1"', "wait 5"
+
+    def places(self, state, block="center2"):
+        return {name: where for panel, name, *where in state["names"] if panel == block}
+
+    def test_buttons_and_account_are_in_the_row_of_the_tabs(self):
+        self.scripts(t="say done")
+        places = self.places(self.panel(*say("do t"), ENDS, "wait 10", "names")[-2])
+        row = [places[name] for name in ("Show the work", "Conversations of before", "New conversation", "More", "Account", "Split Editor Right")]
+        self.assertEqual([x for x, _ in row], sorted(x for x, _ in row))
+        self.assertEqual({y for _, y in row}, {row[0][1]})
+
+    def test_a_narrow_group_has_the_buttons_in_the_menu(self):
+        self.scripts(t="say done")
+        closed, opened, work = self.panel(*self.NARROW, *say("do t"), ENDS, "wait 10", "names", 'click "More"', "wait 5", "names", 'click "Show the work"', "wait 5")[-3:]
+        self.assertNotIn("Show the work", self.places(closed))
+        self.assertLess(self.places(closed)["More"][0], self.places(closed)["Account"][0])
+        self.assertLessEqual({"Show the work", "Conversations of before", "New conversation"}, {each[1] for each in opened["names"]})
+        self.assertEqual(work["agentWork"], "page")
+
+    def test_a_long_title_leaves_the_button_that_closes_the_tab_in_sight(self):
+        steps = [step for name in "abc" for step in (NEW, "wait 5", *say(f"say {name} long title of a conversation"), ENDS)]
+        places = self.places(self.panel(*self.NARROW, *steps, "wait 10", "names")[-2])
+        self.assertLess(places["Close. The conversation stays in the list"][0], places["More"][0])
+
+    def test_the_keyboard_goes_to_the_panel_after_a_click_beside_the_tabs(self):
+        stopped = self.talk("say Begun.|wait", 'until "agentLast":"Begun."', 'click "Show the work"', "wait 10", "key escape", ENDS)[-1]
+        self.assertFalse(stopped["agentAnswering"])
 
 
 class CompactionTest(AgentTest):

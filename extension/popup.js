@@ -15,7 +15,8 @@ async function show() {
     at("site").textContent = tab?.host ?? "";
     at("scripts").hidden = !tab?.host;
     at("scripts").textContent = isOn ? "Turn JavaScript of agents off here" : "Let agents run JavaScript here";
-    at("scripts").title = "A script can do what the page can: also use what you are signed in to, buy or send without a question";
+    at("scriptsNote").hidden = !tab?.host || isOn;
+    at("scriptsLeft").hidden = !tab?.host || !isOn;
     at("scripts").onclick = () => change("change", {list: "scripts", host: tab.host, isIn: !isOn});
 }
 const change = async (name, more) => (await ask(name, more), show());

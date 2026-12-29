@@ -12,6 +12,14 @@ globalThis.nextSecrets ??= (() => {
         + "language|lang|idioma|currency|moeda|moneda|bar|barras|qr|error|erro|status|airport|course|curso|class|stock|project|projeto|proyecto|tax|fiscal|tracking|rastreio|rastreamento|seguimiento|booking|reservation|reserva|order|pedido|customer|cliente|department|departamento|swift|iata|ncm|cfop|cnae|iso"; // codespell:ignore erro,cliente
     const CODE = /\b(code|codigo|cod)\b/, NO_SECRET = new RegExp(`\\b(${ORDINARY})\\W{0,3}(code|cod)\\b|\\b(codigo|cod)\\W{0,3}((do|da|de|del|dos|das|de la)\\W+)?(${ORDINARY})\\b|search|busca|pesquis`);
 
+    /// Names of the fields of a card. "Card" alone is one, and not as a part of another name, such as "Card title".
+    const CARD = new RegExp("\\b(credit|debit|payment|bank).?card|\\bcart(ao|oes) (de )?(credito|debito)|\\btarjetas? (de )?(credito|debito)|kreditkarte|kartennummer|\\bcarte (bancaire|de credit)|\\bnumero de (la )?carte\\b|\\bcarta di credito|\\bnumero (della )?carta\\b|"
+        + "\\bcard.?(holder|exp|valid|security|digits)|\\bcc.?(no|exp|name|month|year)\\b|\\b(validade|vencimento|vencimiento|titular) (do|de la|del) (cartao|tarjeta)|\\bmm ?/ ?(yy|aa|jj)"); // codespell:ignore validade
+    const CARD_ALONE = /^\W*((the|your|my|new|o|seu|su|la|tu) )?(card|cartao|tarjeta|cc)( ?\d)?\W*$/;
+    const SEARCH = /(?<!re)search|busca|pesquis|filt(er|r)/;
+    /// Long numbers that are of no card.
+    const OTHER_NUMBER = /\b(cnpj|cpf|phone|telefone|telefono|celular|mobile|whatsapp|tel|ean|gtin|upc|isbn|imei|barcode|barras|tracking|rastreio|rastreamento|seguimiento)\b/;
+
     const plain = text => (text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     /// cardCvv, OTPCode and pin_1 as words, after the name as it is written.
     const words = name => {
@@ -22,10 +30,14 @@ globalThis.nextSecrets ??= (() => {
         HIDDEN,
         hide: text => text.replace(KEYS, HIDDEN),
         isName: text => NAMES.test(plain(text)),
-        /// If the names that a field has are those of a secret one.
-        isField(names, isLine) {
-            const all = names.map(words).join(" | ");
-            return NAMES.test(all) || (isLine && CODE.test(all) && !NO_SECRET.test(all));
+        /// If a text is as long as the number of a card, and nothing else.
+        isCardNumber: text => /^\s*(\d[ -]?){12,18}\d\s*$/.test(text ?? ""),
+        /// If the names that a field has are those of a secret one, or what is in it is the number of a card.
+        isField(names, isLine, value) {
+            const each = names.map(words), all = each.join(" | ");
+            if (NAMES.test(all) || (isLine && CODE.test(all) && !NO_SECRET.test(all))) return true;
+            if (SEARCH.test(all)) return false;
+            return (isLine && (CARD.test(all) || each.some(name => name.split(" | ").some(part => CARD_ALONE.test(part))))) || (this.isCardNumber(value) && !OTHER_NUMBER.test(all));
         },
     };
 })();

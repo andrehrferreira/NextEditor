@@ -32,7 +32,7 @@ After a crash (`--after-crash`) the mods wait until the person turns them on, be
 
 | Name | Does |
 |------|------|
-| `command(id, title, run)` | Adds a command to the palette. `run` takes no arguments |
+| `command(id, title, run, board=False)` | Adds a command to the palette. `run` takes no arguments. With `board=True` it is also a button on the [board](board.md), such as to open a program of the project |
 | `panel(title, draw, floating=False)` | Adds a panel, as a tab beside the conversation ([Panels](#panels)). `draw` runs in every frame while it is on the screen, and not while it is closed or behind another tab. The palette gets **Show** / **Hide** *title*, with the id `<mod>/panel/<title>` |
 | `on(event, run)` | Calls `run` when something happens (table below) |
 | `call(operation, then=None, **parameters)` | An operation of the editor, one of `nexteditor --operations`, and returns its answer |
@@ -80,7 +80,7 @@ The controls of a panel raise `Error` outside of a panel. A picture is a path fr
 | Of a conversation | Is |
 |-------------------|----|
 | `title`, `session` | Its name, and the id of its session, empty before the first answer |
-| `state` | `working`, `idle`, `waits for the person`, `interrupted` or `stopped at the limit of the account` |
+| `state` | `working`, `idle`, `1 running in the background` (instead of `idle`, with their number, while commands work behind the answer), `waits for the person`, `interrupted` or `stopped at the limit of the account` |
 | `active` | True for the one in which the person writes |
 | `agents` | Those that work, the first one first, and then the ones that ended since the conversation opened in this window, the last one first |
 

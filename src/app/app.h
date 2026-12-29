@@ -1,5 +1,6 @@
 #pragma once
 #include "agent/assistant.h"
+#include "agent/board.h"
 #include "app/editor.h"
 #include "app/groups.h"
 #include "code/copy_picture.h"
@@ -103,11 +104,16 @@ struct LogLine {
     long long number = 0;
 };
 
-/// What waits until the person decides about the work that is not saved.
+/// What waits until the person decides about the work that is not saved, or that goes on.
 struct Leaving {
     std::function<void(App&)> then;
     /// Name of the only document that goes away, empty when the whole editor does.
     std::string only;
+    /// The question is about what works in this window, and the one about what is not saved comes after it.
+    bool isAboutWork = false;
+
+    /// What the person is asked, for who has to wait for the answer.
+    const char* Question() const { return isAboutWork ? "if the window closes while Claude works" : "what to do with the unsaved work"; }
 };
 
 /// What is open around the document, with the sizes at 100 percent scale.
@@ -268,6 +274,8 @@ public:
     PythonTools pythonTools;
     /// Directives and lessons of the folder, for every agent.
     Rulebook rulebook;
+    /// What waits for the person and what comes next.
+    Board board;
     /// Newer builds of the editor, and the restart into them.
     Updates updates;
 
@@ -298,7 +306,7 @@ public:
     /// Folders of the explorer whose insides are shown.
     std::set<std::string> openFolders;
 
-    /// Set while the person has to decide about unsaved work.
+    /// Set while the person has to decide about unsaved work, or about work that goes on.
     std::optional<Leaving> leaving;
     /// What the person is choosing in the dialogs of Windows.
     Later<std::filesystem::path> pickedFolder;

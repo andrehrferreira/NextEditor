@@ -42,7 +42,7 @@ PyRef AddCommand(const ModArguments& given) {
     const auto isOf = [&](const Mod& mod) { return &mod != &now.mod && mod.version && std::ranges::contains(mod.version->commands, id, &ModFunctionOf::name); };
     const auto isOfPlugin = [&](const Plugin& plugin) { return std::ranges::contains(plugin.commands, id, &PluginCommand::id); };
     if (id.empty() || FindCommand(id) || std::ranges::any_of(now.app.mods.all, isOf) || std::ranges::any_of(now.app.plugins.all, isOfPlugin)) throw std::runtime_error("The id of the command is taken: " + id);
-    Put(now.version.commands, {id, given.Text(1), Function(given, 2)});
+    Put(now.version.commands, {id, given.Text(1), Function(given, 2), false, false, given.Bool(3)});
     return None();
 }
 

@@ -24,6 +24,7 @@ queue or merged is a line of done.jsonl, and the server remembers it. Whatever e
 """
 import io
 import json
+import msvcrt
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,23 @@ REST_PAGE = 100
 def fail(text, code=1):
     print(text, file=sys.stderr)
     sys.exit(code)
+
+
+def append(file, value):
+    """Writes a line. The editor asks for several things at once, and two programs that add to a file of Windows at the same moment
+    write over each other, so one waits for the other. The lock is on a byte far behind the text, which stays free to read."""
+    with file.open("a", encoding="utf-8") as out, file.open("rb+") as lock:
+        lock.seek(1 << 30)
+        while True:
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except PermissionError:
+                time.sleep(0.005)
+        out.write(json.dumps(value) + "\n")
+        out.flush()
+        lock.seek(1 << 30)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def lines(file):
@@ -146,8 +164,7 @@ def gitlab(pull, question):
 def do(program, pull, deed, commit, **more):
     """Does it only as the server may, and writes it down."""
     def write(**result):
-        with DONE.open("a", encoding="utf-8") as file:
-            file.write(json.dumps({"pull": f"{pull['repository']}#{pull['number']}", "deed": deed, "commit": commit, **result}) + "\n")
+        append(DONE, {"pull": f"{pull['repository']}#{pull['number']}", "deed": deed, "commit": commit, **result})
 
     if deed in pull.get("before", {}):
         pull = {**pull, **pull["before"][deed]}
@@ -289,8 +306,7 @@ def send(program, host, world, address, said):
         fail("glab: 400 Bad request (HTTP 400)")
     if before >= pull.get("late", 1000):
         time.sleep(30)  # the window closes before this one is there
-    with SENT.open("a", encoding="utf-8") as file:
-        file.write(json.dumps({"address": address, **said}) + "\n")
+    append(SENT, {"address": address, **said})
     time.sleep(pull.get("slow", 0))
     print("{}")
 
@@ -314,8 +330,7 @@ def status(program, world):
 
 def main():
     program, *arguments = sys.argv[1:]
-    with CALLS.open("a", encoding="utf-8") as file:
-        file.write(json.dumps([program, *arguments]) + "\n")
+    append(CALLS, [program, *arguments])
     host = value_of(arguments, "--hostname")
     world = world_of(host)
     if arguments in (["auth", "status", "--json", "hosts"], ["auth", "status", "--all"]):

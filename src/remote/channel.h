@@ -56,6 +56,10 @@ private:
     std::shared_ptr<State> m_state;
 };
 
+/// A place in the pipe with this name, for one program of this user and nobody else, with more flags of CreateNamedPipeW. Null when
+/// another program has the pipe, for the first place, or when Windows refuses.
+void* PlaceInPipe(const std::string& name, bool isFirst, unsigned long flags);
+
 // ─── Asking another program ─────────────────────────────────────────────────
 
 /// Name of the pipe of the editor in this process.

@@ -269,7 +269,7 @@ class WindowOperationTest(ControlTest):
         ed = self.start()
         window = ed.window(search="a.txt")
         self.assertEqual([each[0] for each in window["panels"]["side"]], ["a.txt"])
-        answer = ed.window_input(steps=['click "side/a.txt"', "until center/a.txt", "wait 5", "type x"])
+        answer = ed.window_input(steps=['double "side/a.txt"', "until center/a.txt", "wait 5", "type x"])
         self.assertEqual((answer["document"], ed.read("a.txt")), ("a.txt", "xa\n\n"))
         ed.window_input(steps=['click "##title/Edit"', "until Redo", "key escape"])
         ed.window_input(steps=["key ctrl+s"])
@@ -437,7 +437,7 @@ class McpTest(ControlTest):
 
     def serve(self, *arguments, **environment):
         """The server that is beside the program, which starts that program."""
-        environment = {**{name: value for name, value in os.environ.items() if name != "NEXTEDITOR"}, "APPDATA": str(self.store), **environment}
+        environment = {**{name: value for name, value in os.environ.items() if name != "NEXTEDITOR"}, "APPDATA": str(self.store), "NEXTBROWSER": "none", **environment}  # not the Chrome of the person
         server = subprocess.Popen([sys.executable, str(PROGRAM.parent / "python/nexteditor_mcp.py"), *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env=environment)
         self.addCleanup(server.stdout.close)
         self.addCleanup(server.wait)

@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import subprocess
+import time
 import unittest
 import zlib
 
@@ -209,6 +210,117 @@ class ExplorerTest(FolderTest):
         self.write("made outside.txt", "")
         (self.folder / "notes.txt").unlink()
         wait_until(lambda: "made outside.txt" in files() and "notes.txt" not in files(), 10)
+
+
+# The explorer has done all that it was asked to do with files.
+FILES_DONE = 'until "fileWork":false'
+
+
+class ExplorerFilesTest(FolderTest):
+    """Copy, cut, paste, duplicate and drag in the tree. A hidden editor has a clipboard of its own."""
+    def setUp(self):
+        super().setUp()
+        self.write("src/main.txt", "main\n")
+        self.write("notes.txt", "notes\n")
+
+    def tree(self):
+        return {file.relative_to(self.folder).as_posix(): file.read_text(encoding="utf-8") for file in self.folder.rglob("*") if file.is_file()}
+
+    def test_file_that_a_click_opened_is_copied_and_pasted_by_keys(self):
+        state = self.play("see side/src", 'click "side/notes.txt"', "wait 5", "key ctrl+c", 'click "side/src"', "wait 5", "key ctrl+v", FILES_DONE, "see side/notes.txt:2", "names", "state")
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n", "src/notes.txt": "notes\n"})
+        self.assertEqual((state[1]["document"], state[1]["dirty"]), ("notes.txt", False), "the keys went to the text")
+        self.assertEqual(names(state[0], "side").count("notes.txt"), 2)
+
+    def test_double_click_goes_on_to_write_in_the_file(self):
+        state = self.play("see side/notes.txt", 'double "side/notes.txt"', "wait 10", "type new ", "wait 5", "state")[0]
+        self.assertEqual((state["document"], state["lineText"]), ("notes.txt", "new notes"))
+
+    def test_cut_moves_the_file_with_its_tab_and_what_was_not_saved_and_only_once(self):
+        state = self.play("open notes.txt", "wait 5", "type new ", 'right "side/notes.txt"', 'click "Cut"', "wait 5", 'right "side/src"', 'click "Paste"', FILES_DONE, "state",
+                          'right "side/src"', 'click "Paste"', FILES_DONE, "key ctrl+s", "wait 5")[0]
+        self.assertEqual((state["documents"], state["unsaved"], state["lineText"]), (["src/notes.txt"], ["src/notes.txt"], "new notes"))
+        self.assertEqual(self.tree(), {"src/main.txt": "main\n", "src/notes.txt": "new notes\n"})
+
+    def test_folder_moves_with_all_that_is_inside_and_its_tabs(self):
+        self.write("deep/er/x.txt", "x\n")
+        state = self.play("open deep/er/x.txt", "wait 5", "type new ", "see side/src", 'right "side/deep"', 'click "Cut"', "wait 5", 'right "side/src"', 'click "Paste"', FILES_DONE, "state")[0]
+        self.assertEqual((state["documents"], state["unsaved"]), (["src/deep/er/x.txt"], ["src/deep/er/x.txt"]))
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n", "src/deep/er/x.txt": "x\n"})
+
+    def test_copy_beside_itself_and_duplicate_take_a_free_name(self):
+        self.play("see side/src", 'right "side/notes.txt"', 'click "Duplicate"', "see side/notes copy.txt", 'right "side/notes.txt"', 'click "Copy"', "wait 5", 'right "side/notes.txt"', 'click "Paste"', "see side/notes copy 2.txt",
+                  'right "side/src"', 'click "Duplicate"', FILES_DONE)
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "notes copy.txt": "notes\n", "notes copy 2.txt": "notes\n", "src/main.txt": "main\n", "src copy/main.txt": "main\n"})
+
+    def paste_over(self, *steps, how="Copy"):
+        self.write("src/notes.txt", "old\n")
+        return self.play("see side/src", 'right "side/notes.txt"', f'click "{how}"', "wait 5", 'right "side/src"', 'click "Paste"', "see The name exists already/Cancel", "names", *steps, FILES_DONE, "state")
+
+    def test_name_that_exists_is_asked_about(self):
+        asked, _ = self.paste_over('click "The name exists already/Cancel"')
+        self.assertIn("Replace", names(asked, "The name exists already"))
+        self.assertEqual(self.tree()["src/notes.txt"], "old\n")
+
+    def test_both_files_can_stay(self):
+        self.paste_over('click "Keep Both"', how="Cut")
+        self.assertEqual(self.tree(), {"src/main.txt": "main\n", "src/notes.txt": "old\n", "src/notes copy.txt": "notes\n"})
+
+    def test_file_is_replaced_when_the_person_says_so(self):
+        self.paste_over('click "Replace"')
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n", "src/notes.txt": "notes\n"})
+        self.paste_over('click "Replace"', how="Cut")
+        self.assertEqual(self.tree(), {"src/main.txt": "main\n", "src/notes.txt": "notes\n"})
+
+    def test_file_with_changes_that_are_not_saved_is_not_replaced(self):
+        self.write("src/notes.txt", "old\n")
+        state = self.play("open src/notes.txt", "wait 5", "type mine ", "see side/notes.txt:2", 'right "side/notes.txt:2"', 'click "Cut"', "wait 5", 'right "side/src"', 'click "Paste"', "see Replace", 'click "Replace"', FILES_DONE, "state")[0]
+        self.assertEqual(state["log"], "notes.txt was not moved: src/notes.txt has changes that are not saved")
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n", "src/notes.txt": "old\n"})
+        self.assertEqual(state["unsaved"], ["src/notes.txt"])
+
+    def test_folder_does_not_go_into_itself(self):
+        self.write("src/in/x.txt", "x\n")
+        state = self.play("see side/src", 'right "side/src"', 'click "Copy"', "wait 5", 'click "side/src"', "see side/in", 'right "side/in"', 'click "Paste"', FILES_DONE, "state")[0]
+        self.assertEqual(state["log"], "src was not copied: a folder cannot go into itself")
+
+    def test_files_of_the_explorer_of_windows_are_pasted(self):
+        outside = self.place / "outside"
+        outside.mkdir()
+        (outside / "photo.txt").write_text("photo\n", encoding="utf-8")
+        self.play("see side/src", f"copied {outside / 'photo.txt'}", 'click "side/src"', "wait 5", "key ctrl+v", FILES_DONE)
+        self.assertEqual(self.tree()["src/photo.txt"], "photo\n")
+        self.assertTrue((outside / "photo.txt").exists())
+
+    def test_drag_asks_and_moves_and_with_ctrl_copies(self):
+        kept, moved = self.play("see side/src", 'drag "side/notes.txt" "side/src"', "see Move?/Cancel", 'click "Move?/Cancel"', FILES_DONE, "state", 'click "side/src"', "see side/main.txt", 'drag "side/main.txt" "side/notes.txt"',
+                                "see Move?/Move", 'click "Move?/Move"', FILES_DONE, "state", "hold ctrl", 'drag "side/notes.txt" "side/src"', "release ctrl", FILES_DONE)
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "main.txt": "main\n", "src/notes.txt": "notes\n"})
+
+    def test_paste_waits_for_a_program_that_holds_the_clipboard(self):
+        self.play("see side/src", 'right "side/notes.txt"', 'click "Cut"', FILES_DONE, "hold-clipboard 300", 'right "side/src"', 'click "Paste"', FILES_DONE)
+        self.assertEqual(self.tree(), {"src/main.txt": "main\n", "src/notes.txt": "notes\n"})
+
+    def test_paste_that_cannot_wait_longer_says_so_and_moves_nothing(self):
+        state = self.play("see side/src", 'right "side/notes.txt"', 'click "Cut"', FILES_DONE, "hold-clipboard 600000", 'right "side/src"', 'click "Paste"', FILES_DONE, "state")[0]
+        self.assertEqual(state["log"], "Not pasted: another program holds the clipboard. Try it again")
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n"})
+
+    def test_copy_that_failed_does_not_paste_what_was_there_before(self):
+        state = self.play("see side/src", 'right "side/notes.txt"', 'click "Cut"', FILES_DONE, 'click "side/src"', "see side/main.txt", "hold-clipboard 600000", 'right "side/main.txt"', 'click "Copy"',
+                  'right "side/src"', 'click "Paste"', FILES_DONE, "state")[0]
+        self.assertEqual(state["log"], "Not copied: another program holds the clipboard. Try it again")
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n"})
+
+    def test_large_folder_goes_to_its_last_file(self):
+        for number in range(8000):
+            (self.folder / f"many {number:05}.txt").touch()
+        ed = self.start(remembers=False)
+        start = time.monotonic()
+        ed.open(path="many 07999.txt")
+        ed.window_input(steps=["until side/many 07999.txt"])
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertLess(len(ed.window()["panels"]["side"]), 200, "rows out of sight are drawn")
 
 
 class SearchTest(FolderTest):

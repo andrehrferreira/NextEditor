@@ -481,7 +481,7 @@ std::vector<ModCommand> Mods::Commands() const {
     std::vector<ModCommand> commands;
     for (const Mod& mod : all) {
         if (!mod.version) continue;
-        for (const ModFunctionOf& command : mod.version->commands) commands.push_back({command.name, command.title, mod.name, mod.path});
+        for (const ModFunctionOf& command : mod.version->commands) commands.push_back({command.name, command.title, mod.name, mod.path, false, command.isOnBoard});
         for (const ModPanelState& panel : PanelsOf(mod)) commands.push_back({mod.name + kPanelMark + panel.title, (IsShown(panel) ? "Hide " : "Show ") + panel.title, mod.name, mod.path, true});
     }
     return commands;

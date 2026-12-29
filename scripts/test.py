@@ -3,12 +3,16 @@
     python scripts/test.py                    all of them
     python scripts/test.py session update     only tests/test_session.py and tests/test_update.py
     python scripts/test.py --again            what failed runs once more, alone, and has to pass then
+    python scripts/test.py --part 1/4         the first of 4 parts, which have each class once together
 
 Build first (zig build). NEXTEDITOR_PROGRAM names another build. A second run in this folder waits for the first.
 
 --again is for a push from a computer on which much else runs, where a test can fail only because it waited too long. What passed only
 the second time is said at the end and kept in zig-out/unstable-tests.txt, because the cause has to go. The CI has no second time.
+
+--part is for the CI, where each part has a computer of its own.
 """
+import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -38,6 +42,18 @@ def classes(names):
         for item in ast.parse(file.read_text(encoding="utf-8")).body:
             if isinstance(item, ast.ClassDef) and any(isinstance(each, ast.FunctionDef) and each.name.startswith("test_") for each in item.body):
                 yield f"{file.stem}.{item.name}"
+
+
+def part(text):
+    found = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not found or not 1 <= int(found[1]) <= int(found[2]):
+        raise argparse.ArgumentTypeError(f"{text} is not a part, such as 1/4")
+    return int(found[1]), int(found[2])
+
+
+def of_part(every, number, count):
+    """Each class goes to the next part in turn, because those of one file, one after the other here, take about as long as each other."""
+    return list(every)[number - 1::count]
 
 
 @contextmanager
@@ -97,22 +113,26 @@ def again(failed):
     return still
 
 
-def main():
-    names = [name for name in sys.argv[1:] if name != "--again"]
+def main(options):
     failed, count, start = [], 0, time.monotonic()
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        for work in as_completed([pool.submit(run, name) for name in classes(names)]):
+        for work in as_completed([pool.submit(run, name) for name in of_part(classes(options.names), *options.part)]):
             name, code, said, seconds = work.result()
             count += told(name, code, said, seconds)
             if code:
                 failed.append(name)
-    if "--again" in sys.argv and 0 < len(failed) <= MOST_AGAIN:
+    if options.again and 0 < len(failed) <= MOST_AGAIN:
         failed = again(failed)
     print(f"{count} tests in {time.monotonic() - start:.0f} s, " + (f"failed: {', '.join(failed)}" if failed else "all passed"))
     return 1 if failed or not count else 0
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--again", action="store_true")
+    parser.add_argument("--part", type=part, default=(1, 1))
+    asked = parser.parse_args()
     with turn():
-        code = main()
+        code = main(asked)
     sys.exit(code)

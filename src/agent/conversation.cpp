@@ -333,6 +333,10 @@ void Conversation::Update(App& app) {
         for (const RunningAgent& agent : m_timeline.Agents()) agents.push_back({agent.task, agent.tool});
         m_agentFiles.Update(m_file.parent_path() / PathFrom(m_session), agents, [&](const std::string& tool, const Json& message) { m_timeline.CountTokens(tool, message); });
     }
+    for (const BackgroundTask& task : m_timeline.Background().Update(TaskClock())) { // for the person only, in the work, when Claude Code did not say it there
+        const auto isSaid = [&](const ChatEntry& entry) { return entry.kind == Kind::Relayed && entry.text.contains("<task-id>" + task.id + "<"); };
+        if (std::ranges::none_of(m_timeline.Entries(), isSaid)) m_timeline.Add(Kind::Relayed, EndText(task)).from = "Task";
+    }
     if (m_rewinds) GiveBack(RewindTo(*std::exchange(m_rewinds, {})));
     if (m_stopBy > 0 && !m_isStuck && ImGui::GetTime() > m_stopBy) { // its agents would end with its process, so the person decides that
         m_isStuck = true;
@@ -684,10 +688,12 @@ void Conversation::ReconnectServer(const std::string& name) { m_process.Ask({{"s
 void Conversation::StopTask(const std::string& task) {
     for (RunningAgent& agent : m_timeline.Agents())
         if (agent.task == task) agent.isStopping = true;
+    m_timeline.Background().SetStopping(task, true);
     m_process.Ask({{"subtype", "stop_task"}, {"task_id", task}}, [this, task](const Json&, const std::string& problem) {
         if (problem.empty()) return;
         for (RunningAgent& agent : m_timeline.Agents())
             if (agent.task == task) agent.isStopping = false;
+        m_timeline.Background().SetStopping(task, false);
     });
 }
 

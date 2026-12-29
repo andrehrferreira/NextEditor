@@ -1,0 +1,18 @@
+{
+  "id": "2026-12-28T23-22-40-a-fault-of-the-terminal-that-comes-only-sometimes-record-the-bytes-of-conpty-first",
+  "title": "A fault of the terminal that comes only sometimes: record the bytes of ConPTY first",
+  "content": "Cause: a test with a real shell failed 5 of 10 times and said nothing about where the line was lost. Fix: record what ConPTY sends and the place of each resize, and play it into TerminalScreen alone. The same bytes lose the same line each time, so the cause is read in them: the end of a row of the old size comes after the size message, and equal rows of a log cannot tell how far the screen moved.",
+  "source": "manual",
+  "relatedTask": "phase3_terminal-line-lost-at-a-resize",
+  "tags": [
+    "terminal",
+    "conpty",
+    "test"
+  ],
+  "createdAt": "2026-12-28T23:22:40.292Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-28T23:22:40.292Z",
+  "technique": "native-editor",
+  "check": "test_terminal.StreamTest plays the recorded forms with no program and no clock; a new form goes there",
+  "proven": true
+}

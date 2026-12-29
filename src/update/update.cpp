@@ -69,14 +69,16 @@ std::vector<Entry> EntriesOf(const fs::path& folder) {
 }
 
 /// Returns if the window that wrote the entry is still there. Windows gives the number of a process that ended to another program,
-/// and to another editor too, which began after the entry.
+/// and to another editor too, which began after the entry. One that was ended has its exit code at once, but on a full computer it
+/// can take seconds until Windows took its memory away and says that it is gone.
 bool IsThere(const Entry& entry) {
     const HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.process);
     if (!process) return false;
     wchar_t program[MAX_PATH] = {};
     DWORD size = MAX_PATH;
+    DWORD code = 0;
     FILETIME began{}, other{};
-    const bool isThere = WaitForSingleObject(process, 0) == WAIT_TIMEOUT && GetProcessTimes(process, &began, &other, &other, &other) && TimeOf(began) <= entry.written + kClocksDiffer &&
+    const bool isThere = WaitForSingleObject(process, 0) == WAIT_TIMEOUT && GetExitCodeProcess(process, &code) && code == STILL_ACTIVE && GetProcessTimes(process, &began, &other, &other, &other) && TimeOf(began) <= entry.written + kClocksDiffer &&
                          QueryFullProcessImageNameW(process, 0, program, &size) && _wcsicmp(fs::path(program).filename().c_str(), OwnProgram().filename().c_str()) == 0;
     CloseHandle(process);
     return isThere;

@@ -1,5 +1,6 @@
 #pragma once
 #include "agent/accounts_page.h"
+#include "agent/background_tasks.h"
 #include "agent/spending_page.h"
 #include "agent/composer.h"
 #include "agent/draw_entries.h"
@@ -33,10 +34,17 @@ public:
     void Mention(Assistant& assistant) { m_composer.OpenList(assistant, "@"); }
     /// The page of the accounts and their limits.
     void OpenAccounts(App& app, Assistant& assistant) { OpenPage(app, assistant, Page::Accounts); }
+    /// The room that the buttons and the account take beside the tabs of a group, in a row of this width whose tabs need `tabs`.
+    /// Without room for all of it, the buttons go into the menu first, then the name of the account.
+    float FitTop(const Assistant& assistant, float width, float tabs);
+    /// Draws them there. The panel under them is `width` wide.
+    void DrawTop(App& app, Assistant& assistant, float width);
+    /// The person gives the conversation another name.
+    void AskName() { m_opensRename = m_usedTop = true; }
     std::string State() const;
 
 private:
-    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending };
+    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending, Task };
     /// What the screen remembers of each conversation.
     struct Place {
         TextPage page;
@@ -63,12 +71,9 @@ private:
         std::vector<std::string> workChips;
     };
 
-    void DrawHeader(App& app, Assistant& assistant);
-    /// The name of the conversation, which a double click changes.
-    void DrawTitle(Assistant& assistant, float width);
     void DrawMenu(App& app, Assistant& assistant);
     void DrawRename(Assistant& assistant);
-    void DrawAccountRow(App& app, Assistant& assistant);
+    void DrawAccount(App& app, Assistant& assistant);
     void DrawAccountMenu(App& app, Assistant& assistant);
 
     void DrawChat(App& app, Assistant& assistant);
@@ -79,6 +84,7 @@ private:
     void DrawWork(App& app, Assistant& assistant, Place& place, float height);
     /// Over the steps: all of them, those of the conversation, or those of one agent that works now.
     void DrawWorkFilter(Conversation& tab, Place& place, float width);
+    void ShowWork(bool shows, bool isWide);
     /// If the work has room for a column of its own, at this width of the panel.
     static bool IsWide(float width);
     /// The message whose answer is being read, over the top of it when it is out of sight.
@@ -93,11 +99,12 @@ private:
     void DrawTrustCard(Assistant& assistant);
     void DrawAgainCard(App& app, Conversation& tab);
     void DrawTodos(const Conversation& tab, Place& place, float width);
-    /// The agents that work now: what each one does, for how long, and a button to stop it.
+    /// The agents and the commands that work now: what each one does, for how long, and a button to stop it.
     /// `rows` is the height of the list, 0 for a few rows.
     /// With a place, a click on an agent shows only its steps in the work, and a button opens its conversation.
     void DrawAgents(App& app, Conversation& tab, float width, float rows = 0, Place* place = nullptr);
     void DrawAgentRow(App& app, Conversation& tab, const RunningAgent& agent, float width, Place* place);
+    void DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height);
 
     void DrawPageTitle(const char* title);
     void DrawServers(App& app, Assistant& assistant);
@@ -105,6 +112,8 @@ private:
     void DrawRewind(App& app, Assistant& assistant);
     /// The conversation of one agent, while it works and after.
     void DrawAgent(App& app, Assistant& assistant);
+    /// What a command in the background writes, while it works. What was read stays when it is gone.
+    void DrawTask(Conversation& tab);
 
     void Do(App& app, Assistant& assistant, const Composer::Asked& asked);
     void Do(App& app, Assistant& assistant, const EntryAction& action);
@@ -135,6 +144,12 @@ private:
     /// What is in it, for the checks of the editor.
     std::string m_agentLines;
     Place m_agentPlace;
+    /// The command whose output is open, as it was seen last, with the end of what it wrote.
+    BackgroundTask m_task;
+    std::string m_taskText;
+    uintmax_t m_taskSize = 0;
+    double m_taskLooks = 0;
+    Place m_taskPlace;
     /// What the work shows and the faces of who did it, for the checks of the editor.
     std::string m_workState;
     /// For the checks: how the work moved on the screen, one line for each frame that is unlike the one before it.
@@ -153,7 +168,18 @@ private:
     /// Height of what is under the messages, as it was in the frame before.
     float m_bottom = 120;
     bool m_opensRename = false;
+    bool m_opensAccount = false;
     std::string m_name;
+    /// What has room beside the tabs. The account is 0 wide when it is in the menu.
+    struct Top {
+        bool hasButtons = true;
+        float account = 0;
+        float width = 0;
+    };
+    Top m_top;
+    /// The person clicked beside the tabs, and then the panel takes the keyboard.
+    bool m_usedTop = false;
+    bool m_takesKeys = false;
     ImVec2 m_from;
     ImVec2 m_to;
     int m_seen = -10;

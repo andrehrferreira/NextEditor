@@ -3,6 +3,7 @@
 #include "agent/conversation.h"
 #include "platform/later.h"
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -54,6 +55,10 @@ public:
     void Update(App& app);
     /// Draws the conversation of a tab of the workbench, by the name of the tab, with the panel of its own.
     void Draw(App& app, std::string_view tab);
+    /// What this conversation has beside the tabs of its group: the room for it, and then the buttons and the account.
+    float FitTop(std::string_view tab, float width, float tabs);
+    void DrawTop(App& app, std::string_view tab, float width);
+    void AskName(std::string_view tab);
     /// Members of a JSON object for the checks.
     std::string State() const;
     /// What each conversation used, and each of its agents, for who watches over them.
@@ -157,6 +162,8 @@ public:
     void DrawTrust(App& app);
     /// The person trusts the folder of this window, as far as this window knows.
     bool IsTrusted() const;
+    /// What works in this window and ends with it, one line for each conversation. Empty when it is quiet.
+    std::vector<std::string> Works() const;
     /// The open conversations for the others: title, session, name of the account and what each one does.
     Json Describe() const;
     /// Gives a message of another window to a conversation, the active one without a `session`. `inARow` is how many went between
@@ -177,6 +184,8 @@ public:
     bool showsEnd = false;
 
 private:
+    /// Does this with the panel of a conversation, which is the active one meanwhile.
+    void WithPanel(Conversation& conversation, const std::function<void(AssistantView&)>& work);
     /// What the editor remembers of a conversation, besides the file of Claude Code.
     struct Note {
         std::string name;
@@ -207,6 +216,8 @@ private:
     /// Opens the tab of a conversation, beside the other conversations, and brings it to the front.
     void Reveal(App& app, const Conversation& conversation);
     void FollowNews(App& app);
+    /// Claude answers there, or goes on by itself in a moment.
+    bool GoesOn(const Conversation& tab) const { return tab.IsWorking() || (tab.IsBlocked() && m_change.IsLooking()); }
     AccountFolders AllFolders() const;
 
     /// The panel of each conversation, made when it is first drawn.

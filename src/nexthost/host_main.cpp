@@ -1,3 +1,4 @@
+#include "nexthost/keep/keeper.h"
 #include "nexthost/models/address.h"
 #include "nexthost/places.h"
 #include "nexthost/server.h"
@@ -19,6 +20,7 @@
 ///   --editor <program>     the editor whose windows it serves; without it, the one beside this program
 ///   --set <name>=<value>   a setting for this time
 ///   --models <port>        is only the address of nexthost/models/address.h, on this port if it is free, 0 for any
+///   --keep <name>          keeps one program for the windows instead (nexthost/keep/keeper.h), for --idle seconds without one
 ///
 /// For checks:
 ///   --owner <process>      ends with this process, and takes the windows that nobody sees
@@ -36,7 +38,7 @@ constexpr DWORD kLooksForBreak = 50; // milliseconds
 struct Arguments {
     next::HostServer::Options host;
     std::vector<std::string> forced;
-    std::string crashReport;
+    std::string crashReport, keeps;
     fs::path log, breaksAt;
     std::string openRouter = next::models::kOpenRouter;
     int modelsPort = -1;
@@ -65,6 +67,7 @@ Arguments Parse() {
         else if (name == L"--editor") arguments.host.editor = fs::absolute(value);
         else if (name == L"--owner") arguments.host.owner = std::wcstoul(values[i], nullptr, 10);
         else if (name == L"--idle") arguments.host.idle = std::wcstod(values[i], nullptr);
+        else if (name == L"--keep") arguments.keeps = text;
         else if (name == L"--set") arguments.forced.push_back(text);
         else if (name == L"--crash-report") arguments.crashReport = text;
         else if (name == L"--log") arguments.log = value;
@@ -102,6 +105,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (arguments.openRouter != next::models::kOpenRouter && (!isCheck || !next::IsOwnComputer(arguments.openRouter))) return kWrongUse;
     if (arguments.modelsPort >= 0) return next::models::RunAddress({host.store / "host/services/keys.dat", arguments.openRouter, static_cast<unsigned short>(arguments.modelsPort)});
     if (host.editor.empty()) host.editor = next::OwnProgram().parent_path() / "nexteditor.exe";
+    if (!arguments.keeps.empty()) return next::keep::RunKeeper({arguments.keeps, host.store, host.editor, host.owner, host.idle});
 
     // They are of the window that started it, and what the host starts is not of that window.
     for (const wchar_t* name : {L"NEXTEDITOR", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);

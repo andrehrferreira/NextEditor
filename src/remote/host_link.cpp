@@ -5,6 +5,7 @@
 #include "platform/host.h"
 #include "platform/process.h"
 #include "remote/channel.h"
+#include "remote/host_copy.h"
 #include "settings/settings.h"
 #include <algorithm>
 #include <chrono>
@@ -213,20 +214,6 @@ struct HostLink::Shared {
         return builds;
     }
 
-    /// Puts the host of this editor in its folder of the user profile, so that it never holds the folder of the editor.
-    void Copy() const {
-        const std::string build = nexthost::BuildOf(OwnHost());
-        std::error_code failed;
-        if (build.empty() || fs::exists(ProgramOfBuild(build), failed)) return;
-        const fs::path to = folder / build, defaults = to / nexthost::kDefaults;
-        fs::create_directories(defaults.parent_path(), failed);
-        // The program comes last, because a folder with it counts as whole. Windows keeps its time, which is the name of the build.
-        fs::copy_file(OwnProgram().parent_path() / nexthost::kDefaults, defaults, fs::copy_options::overwrite_existing, failed);
-        const fs::path unfinished = to / "unfinished.exe";
-        if (failed || !CopyFileW(OwnHost().c_str(), unfinished.c_str(), FALSE)) return;
-        fs::rename(unfinished, ProgramOfBuild(build), failed);
-    }
-
     /// Starts the newest build that works. Only with the turn.
     bool Start(DWORD& rest) {
         Life life = Life::Read(LifeFile());
@@ -244,7 +231,7 @@ struct HostLink::Shared {
             WriteLog("warning", "Host", "The host fell");
         }
         std::erase_if(life.falls, [](int64_t time) { return time < Seconds() - kFallsCount; });
-        Copy();
+        CopyOfHost(folder.parent_path());
         std::vector<std::string> builds = Builds(life);
         const std::string newest = builds.empty() ? "" : builds.front();
         if (life.falls.size() >= kMostFalls && life.stopped.empty()) life.stopped = "The host fell 3 times in 5 minutes", life.stoppedBuild = newest;
@@ -281,13 +268,14 @@ struct HostLink::Shared {
         return greeting == Greeting::Known;
     }
 
-    /// Leaves the build that runs, and the one before it.
+    /// Leaves the build that runs, the one before it, and those that a keeper runs from.
     void Clean(const std::vector<std::string>& builds, size_t running) const {
         std::error_code failed;
         for (const fs::directory_entry& entry : fs::directory_iterator(folder, failed)) {
             const std::string name = PathText(entry.path().filename());
             const bool isKept = name == builds[running] || (running + 1 < builds.size() && name == builds[running + 1]);
-            if (!isKept && fs::exists(entry.path() / nexthost::kProgram, failed)) fs::remove_all(entry.path(), failed);
+            // The program goes first. Windows does not take one that runs, as a keeper of an older build does, and then its folder stays whole.
+            if (!isKept && fs::remove(entry.path() / nexthost::kProgram, failed)) fs::remove_all(entry.path(), failed);
         }
     }
 
@@ -297,7 +285,7 @@ struct HostLink::Shared {
             const FileTurn turn(LifeFile(), kTurn);
             if (!turn.IsMine()) return;
             const std::string own = nexthost::BuildOf(OwnHost());
-            Copy();
+            CopyOfHost(folder.parent_path());
             const Life life = Life::Read(LifeFile());
             std::error_code failed;
             if (own.empty() || life.IsBroken(own) || !fs::exists(ProgramOfBuild(own), failed)) return void(isOlder = false); // it goes on with the one that works

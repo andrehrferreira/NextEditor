@@ -209,19 +209,26 @@ bool ChildProcess::StartWithChildren(const std::filesystem::path& program, const
 bool ChildProcess::Begin(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables, bool withChildren, void (*hold)(void* process)) {
     m_state = std::make_unique<State>();
     if (withChildren) m_state->family = CreateJobObjectW(nullptr, nullptr);
-    HANDLE childInput = nullptr, childOutput = nullptr;
-    if (!CreatePipeFor(childInput, m_state->input, true) || !CreatePipeFor(m_state->output, childOutput, false)) return false;
-
-    PROCESS_INFORMATION information{};
-    const bool started = CreateHidden(program, arguments, folder, variables, childInput, childOutput, childOutput, information);
-    Close(childInput);
-    Close(childOutput);
-    if (!started) {
+    const WaitingProgram started = CreateWaiting(program, arguments, folder, variables);
+    m_state->input = started.input, m_state->output = started.output;
+    if (!started.process) {
         m_state.reset();
         return false;
     }
-    Adopt(information.hProcess, information.hThread, information.dwProcessId, hold);
+    Adopt(started.process, started.thread, started.id, hold);
     return true;
+}
+
+WaitingProgram CreateWaiting(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
+    WaitingProgram made;
+    HANDLE childInput = nullptr, childOutput = nullptr;
+    PROCESS_INFORMATION information{};
+    if (CreatePipeFor(childInput, made.input, true) && CreatePipeFor(made.output, childOutput, false) && CreateHidden(program, arguments, folder, variables, childInput, childOutput, childOutput, information))
+        made.process = information.hProcess, made.thread = information.hThread, made.id = information.dwProcessId;
+    else made.problem = GetLastError();
+    Close(childInput);
+    Close(childOutput);
+    return made;
 }
 
 bool ChildProcess::StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables) {

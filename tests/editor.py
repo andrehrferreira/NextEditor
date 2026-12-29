@@ -26,6 +26,7 @@ os.environ["GIT_CEILING_DIRECTORIES"] = str(FOLDERS)  # the folder of a test is 
 HIDDEN = ["--hidden", "--scale", "1", "--size", "1600x1000", "--github", "off", "--set", "rulebook.install=Never"]
 # For what only Windows has, or what the editor does not have on Linux yet: docs/linux.md lists it.
 on_windows = unittest.skipUnless(os.name == "nt", "only on Windows")
+LONGEST_WORDS = 6000  # of the state in the message of a test that failed
 LOST = ("nothing on the window", "never saw", "unknown step", "there is no key", "command not available")
 
 
@@ -64,7 +65,7 @@ def play(*steps, folder=None, extra=(), seconds=90):
     states = [json.loads(line) for line in done.stdout.split("\n") if line.startswith("{")]  # splitlines also cuts inside of a text
     lost = [state["error"] for state in states if state.get("error", "").startswith(LOST)]
     if lost:
-        raise AssertionError("; ".join(lost))
+        raise AssertionError("; ".join(lost) + f"\nThe last that it said: {states[-1]}"[-LONGEST_WORDS:])
     return states
 
 

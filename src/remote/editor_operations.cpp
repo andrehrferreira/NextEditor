@@ -26,7 +26,7 @@ Json Status(App& app) {
     const std::string* undo = editor ? editor->UndoLabel() : nullptr;
     status["undo"] = undo ? Json(*undo) : Json();
     status["hidden"] = app.host.IsHidden();
-    if (app.leaving) status["asksThePerson"] = "what to do with the unsaved work";
+    if (app.leaving) status["asksThePerson"] = app.leaving->Question();
     if (app.updates.HasNew()) status["newBuild"] = "The command app.restart opens it, with everything as it is now";
     if (Json tokens = app.chat.Tokens(); !tokens.empty()) status["agentTokens"] = std::move(tokens);
     status["log"] = app.NextMessage();

@@ -1,10 +1,12 @@
 #include "platform/clipboard.h"
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <windows.h>
 
 #include <shellapi.h>
+#include <shlobj.h>
 
 namespace next {
 namespace {
@@ -28,6 +30,13 @@ struct OwnClipboard {
     std::mutex mutex;
     std::vector<unsigned char> png;
     std::vector<unsigned char> bitmap;
+    std::vector<unsigned char> files;
+    bool isCut = false;
+    unsigned long version = 1;
+    /// Until then it answers as if another program had it.
+    std::chrono::steady_clock::time_point heldUntil;
+
+    bool IsHeld() const { return std::chrono::steady_clock::now() < heldUntil; }
 };
 
 OwnClipboard& Own() {
@@ -83,20 +92,112 @@ void WriteBitmap(unsigned char* to, const std::vector<unsigned char>& rgba, int 
     }
 }
 
-} // namespace
+struct FreeMemory {
+    void operator()(void* memory) const { GlobalFree(memory); }
+};
+using GlobalMemory = std::unique_ptr<void, FreeMemory>;
 
-std::vector<std::filesystem::path> ClipboardFiles() {
+GlobalMemory MemoryOf(const void* bytes, size_t size) {
+    GlobalMemory memory(GlobalAlloc(GMEM_MOVEABLE, size));
+    void* to = memory ? GlobalLock(memory.get()) : nullptr;
+    if (!to) return {};
+    std::memcpy(to, bytes, size);
+    GlobalUnlock(memory.get());
+    return memory;
+}
+
+/// A list of files as the Explorer gives it: a header, then each path with a zero at its end, and one more zero.
+std::vector<unsigned char> DropOf(const std::vector<std::filesystem::path>& files) {
+    std::wstring names;
+    for (const std::filesystem::path& file : files) names += std::filesystem::path(file).make_preferred().wstring() + L'\0';
+    names += L'\0';
+    DROPFILES header{};
+    header.pFiles = sizeof header;
+    header.fWide = TRUE;
+    std::vector<unsigned char> bytes(sizeof header + names.size() * sizeof(wchar_t));
+    std::memcpy(bytes.data(), &header, sizeof header);
+    std::memcpy(bytes.data() + sizeof header, names.data(), names.size() * sizeof(wchar_t));
+    return bytes;
+}
+
+UINT EffectFormat() {
+    static const UINT format = RegisterClipboardFormatW(L"Preferred DropEffect");
+    return format;
+}
+
+std::vector<std::filesystem::path> FilesOf(HDROP drop) {
     std::vector<std::filesystem::path> files;
-    if (Own().isUsed || !IsClipboardFormatAvailable(CF_HDROP)) return files;
-    const OpenedClipboard clipboard;
-    const auto drop = clipboard.isOpen ? static_cast<HDROP>(GetClipboardData(CF_HDROP)) : nullptr;
-    if (!drop) return files;
     for (UINT i = 0, count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0); i < count; ++i) {
         std::wstring path(DragQueryFileW(drop, i, nullptr, 0), L'\0');
         DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size()) + 1);
         files.emplace_back(std::move(path));
     }
     return files;
+}
+
+/// For who has locked it.
+std::vector<std::filesystem::path> OwnFiles() {
+    if (Own().files.empty()) return {};
+    const GlobalMemory memory = MemoryOf(Own().files.data(), Own().files.size());
+    return memory ? FilesOf(static_cast<HDROP>(memory.get())) : std::vector<std::filesystem::path>();
+}
+
+} // namespace
+
+std::vector<std::filesystem::path> ClipboardFiles() {
+    if (Own().isUsed) {
+        const std::scoped_lock lock(Own().mutex);
+        return OwnFiles();
+    }
+    if (!IsClipboardFormatAvailable(CF_HDROP)) return {};
+    const OpenedClipboard clipboard;
+    const auto drop = clipboard.isOpen ? static_cast<HDROP>(GetClipboardData(CF_HDROP)) : nullptr;
+    return drop ? FilesOf(drop) : std::vector<std::filesystem::path>();
+}
+
+std::optional<FilesToPaste> TakeFiles() {
+    if (Own().isUsed) {
+        const std::scoped_lock lock(Own().mutex);
+        if (Own().IsHeld()) return std::nullopt;
+        FilesToPaste taken{OwnFiles(), Own().isCut};
+        if (taken.isCut) Own().files.clear(), Own().isCut = false, ++Own().version;
+        return taken;
+    }
+    if (!IsClipboardFormatAvailable(CF_HDROP)) return FilesToPaste();
+    const OpenedClipboard clipboard;
+    const auto drop = clipboard.isOpen ? static_cast<HDROP>(GetClipboardData(CF_HDROP)) : nullptr;
+    if (!drop) return std::nullopt;
+    FilesToPaste taken{FilesOf(drop), false};
+    DWORD effect = 0;
+    if (const std::vector<unsigned char> bytes = BytesOf(GetClipboardData(EffectFormat())); bytes.size() >= sizeof effect) std::memcpy(&effect, bytes.data(), sizeof effect);
+    taken.isCut = (effect & DROPEFFECT_MOVE) && !(effect & DROPEFFECT_COPY);
+    if (taken.isCut && !EmptyClipboard()) return std::nullopt;
+    return taken;
+}
+
+bool GiveFiles(const std::vector<std::filesystem::path>& files, bool isCut, void* window) {
+    const std::vector<unsigned char> list = DropOf(files);
+    if (Own().isUsed) {
+        const std::scoped_lock lock(Own().mutex);
+        if (Own().IsHeld()) return false;
+        Own().files = list, Own().isCut = isCut, ++Own().version;
+        Own().png.clear(), Own().bitmap.clear();
+        return true;
+    }
+    const DWORD effect = isCut ? DROPEFFECT_MOVE : DROPEFFECT_COPY | DROPEFFECT_LINK;
+    GlobalMemory drop = MemoryOf(list.data(), list.size()), how = MemoryOf(&effect, sizeof effect);
+    if (!drop || !how) return false;
+    const OpenedClipboard clipboard(static_cast<HWND>(window));
+    if (!clipboard.isOpen || !EmptyClipboard()) return false;
+    // Windows has the memory of what it took. The effect goes first: without it a cut would be pasted as a copy.
+    const auto give = [](UINT format, GlobalMemory& memory) { return SetClipboardData(format, memory.get()) && memory.release(); };
+    return give(EffectFormat(), how) && give(CF_HDROP, drop);
+}
+
+unsigned long ClipboardVersion() {
+    if (!Own().isUsed) return GetClipboardSequenceNumber();
+    const std::scoped_lock lock(Own().mutex);
+    return Own().version;
 }
 
 std::vector<unsigned char> ClipboardPicture() {
@@ -131,6 +232,7 @@ bool PictureToCopy::Give(void* window) {
     if (Own().isUsed) {
         const std::scoped_lock lock(Own().mutex);
         Own().png = BytesOf(m_png.get()), Own().bitmap = BytesOf(m_bitmap.get());
+        Own().files.clear(), Own().isCut = false, ++Own().version;
         return true;
     }
     const OpenedClipboard clipboard(static_cast<HWND>(window));
@@ -142,5 +244,10 @@ bool PictureToCopy::Give(void* window) {
 }
 
 void KeepClipboardApart() { Own().isUsed = true; }
+
+void HoldClipboard(int milliseconds) {
+    const std::scoped_lock lock(Own().mutex);
+    Own().heldUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+}
 
 } // namespace next
