@@ -95,8 +95,11 @@ is_right_zig() {
 
 stage=""
 download=""
+old=""
 # What this script made on the way goes away, also when it fails.
 clean() {
+    # Stopped between the two renames, the one that was there comes back.
+    [[ -z "$old" ]] || exists "$installed" || mv -- "$old" "$installed"
     [[ -z "$stage" ]] || rm -rf -- "$stage"
     [[ -z "$download" ]] || rm -rf -- "$download"
 }
@@ -134,7 +137,6 @@ echo "Building NextEditor"
 chmod +x -- "$stage/bin/bin/next"
 printf 'Installed by scripts/install_linux.sh, which may replace or remove this folder.\n' >"$stage/bin/$mark"
 
-old=""
 if exists "$installed"; then
     old="$stage/old"
     mv -- "$installed" "$old"

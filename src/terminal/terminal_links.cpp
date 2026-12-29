@@ -1,5 +1,6 @@
 #include "terminal/terminal_links.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include <algorithm>
 #include <cwctype>
 #include <format>
@@ -48,10 +49,10 @@ int ReadNumber(std::u32string_view text, size_t& at) {
     return number;
 }
 
-/// The file of a path as programs write it, also those of Git Bash and of WSL. Empty when there is none.
+/// The file of a path as programs write it, also those of Git Bash and of WSL on Windows. Empty when there is none.
 fs::path FileOf(std::string path, const fs::path& folder) {
-    if (path.starts_with("/mnt/")) path.erase(0, 4);
-    if (path.size() > 2 && path[0] == '/' && IsLetter(static_cast<unsigned char>(path[1])) && path[2] == '/') path = std::string{path[1], ':'} + path.substr(2); // "/c/work" is "c:/work"
+    if (*kProgramEnding && path.starts_with("/mnt/")) path.erase(0, 4);
+    if (*kProgramEnding && path.size() > 2 && path[0] == '/' && IsLetter(static_cast<unsigned char>(path[1])) && path[2] == '/') path = std::string{path[1], ':'} + path.substr(2); // "/c/work" is "c:/work"
     if (path.empty() || path.starts_with("//") || path.starts_with("\\\\")) return {};
     const auto exists = [](const fs::path& file) {
         std::error_code problem;

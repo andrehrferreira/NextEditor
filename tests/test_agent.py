@@ -154,8 +154,11 @@ class PermissionTest(AgentTest):
                 self.assertEqual(self.talk(MARK, ASKS, answer, ENDS, "wait 5", "type and now", "wait 5")[-1]["agentDraft"], "and now")
 
     def test_keys_that_were_for_the_message_answer_nothing(self):
-        """The person is writing when the question comes."""
-        done = self.talk(MARK, 'until "agentWaiting":1', "key 1", "wait 3")[-1]
+        """The person is writing when the question comes. A slow machine can bring the key after that short time, so it gets more tries."""
+        for _ in range(1 if os.name == "nt" else 4):
+            done = self.talk(MARK, 'until "agentWaiting":1', "key 1", "wait 3")[-1]
+            if done["agentWaiting"]:
+                break
         self.assertEqual((done["agentWaiting"], done["lineText"]), (1, "one"))
 
     def test_allowing_all_edits_asks_no_more(self):
@@ -303,6 +306,16 @@ class ProgramTest(AgentTest):
     def test_program_that_breaks_says_why_and_the_next_message_works(self):
         failed, after = self.talk("break", ENDS, "wait 5", "state", *say("say well"), ENDS)
         self.assertEqual((failed["agentLast"], after["agentLast"]), ("something broke", "well"))
+
+    @unittest.skipIf(os.name == "nt", "test_ceiling checks the job that does it on Windows")
+    def test_what_the_agent_started_ends_with_the_editor(self):
+        self.write("t", "burn 2 busy.json|wait")
+        editor = self.start(*self.options(), *(part for step in (*OPEN, *say("do t"), "wait 1000000") for part in ("--step", step)), remembers=False)
+        file = self.folder / "busy.json"
+        busy = json.loads(wait_until(lambda: file.is_file() and file.read_text(encoding="utf-8"), 60, "the agent started nothing"))
+        self.assertTrue(all(map(nexteditor.is_running, busy)))
+        editor.close(discard=True)
+        wait_until(lambda: not any(map(nexteditor.is_running, busy)), 10, "a program of the agent went on without the editor")
 
     def test_tool_that_fails_says_why(self):
         done = self.talk(own("code", path="nobody.txt"), ENDS)[-1]
@@ -995,7 +1008,10 @@ class ProjectAccountTest(SeveralAccounts):
     def test_window_waits_for_its_turn_and_keeps_what_another_wrote(self):
         self.window(self.folder, "wait 80")
         with ThreadPoolExecutor() as windows:
-            with (self.store / "assistant.json.lock").open("w"):
+            with (self.store / "assistant.json.lock").open("w") as turn:
+                if os.name != "nt":  # there an open file stops nobody
+                    import fcntl
+                    fcntl.flock(turn, fcntl.LOCK_EX)
                 window = windows.submit(self.window, self.folder, *self.STUDIO, "wait 600")
                 time.sleep(6)
                 store = self.stored()

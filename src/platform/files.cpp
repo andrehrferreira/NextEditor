@@ -38,6 +38,14 @@ std::string WriteWhole(const std::filesystem::path& file, const std::string& tex
     return problem.message();
 }
 
+bool CanWriteIn(const std::filesystem::path& folder) {
+    const std::filesystem::path file = folder / (".nexteditor-" + std::to_string(GetCurrentProcessId()) + ".tmp");
+    const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(handle);
+    return true;
+}
+
 FileTurn::FileTurn(const std::filesystem::path& file, unsigned long wait) {
     std::error_code problem;
     std::filesystem::create_directories(file.parent_path(), problem);
@@ -60,5 +68,11 @@ std::string PathText(const std::filesystem::path& path) {
 }
 
 std::filesystem::path PathFrom(const std::string& text) { return std::u8string(text.begin(), text.end()); }
+
+std::filesystem::path LongPath(const std::filesystem::path& path) {
+    std::error_code problem;
+    const std::wstring whole = std::filesystem::absolute(path, problem).lexically_normal().make_preferred().wstring();
+    return whole.empty() || whole.starts_with(L"\\\\") ? path : std::filesystem::path(L"\\\\?\\" + whole);
+}
 
 } // namespace next

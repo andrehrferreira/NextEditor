@@ -7,12 +7,13 @@ import base64
 import ctypes
 import json
 import os
+import signal
 import struct
 import subprocess
 import sys
 import unittest
 
-from editor import PROGRAM, FolderTest, nexteditor, remove, wait_until
+from editor import PROGRAM, FolderTest, nexteditor, on_windows, remove, wait_until
 
 SCRIPT = "import nexteditor\ned = nexteditor.connect()\n"
 
@@ -163,7 +164,7 @@ class DocumentOperationTest(ControlTest):
         for reason, parameters in (("in 2 places", {"changes": [{"old": "green", "new": "x"}, {"old": "red", "new": ""}]}), ("is not in the file as it is in the editor", {"changes": [{"old": "nothing like this", "new": ""}]}),
                                  ("old is empty", {"changes": [{"old": "", "new": "x"}]}), ("Each change has old and new", {"changes": ["x"]}), ("Pass changes, or text", {}),
                                  ("Pass changes, or text", {"text": "", "changes": []}), ("is not in the open folder", {"path": "../out.txt", "text": ""}),
-                                 ("is not in the open folder", {"path": "C:/Windows/win.ini", "text": ""}), ("There is no file none.txt. Pass text to make it", {"path": "none.txt", "changes": []})):
+                                 ("is not in the open folder", {"path": "C:/Windows/win.ini" if os.name == "nt" else "/etc/hosts", "text": ""}), ("There is no file none.txt. Pass text to make it", {"path": "none.txt", "changes": []})):
             with self.subTest(reason=reason):
                 self.refuses(reason, self.ed.call, "change_code", **{"path": "a.txt", **parameters})
         self.assertEqual((self.ed.read("a.txt"), self.ed.status()["unsaved"], (self.place / "out.txt").exists()), ("red green\nred blue\n\n", [], False))
@@ -294,6 +295,7 @@ class WindowOperationTest(ControlTest):
 
     def test_terminal_is_refused(self):
         ed = self.start()
+        ed.window()  # a panel that opens in the first frames leaves the keys to the document
         ed.command("panel.terminal")
 
         def is_refused():
@@ -360,6 +362,7 @@ class PluginOperationTest(ControlTest):
         self.assertEqual(ed.plugin(id="try", do="remove"), [])
         self.assertFalse((self.folder / ".nexteditor/plugins/try").exists())
 
+    @on_windows  # Linux removes a file that is open
     def test_message_of_windows_keeps_its_accents(self):
         """In a Windows in another language the message has letters that are not UTF-8, and the answer has to stay JSON."""
         self.allow()
@@ -482,7 +485,7 @@ class McpTest(ControlTest):
 
     def test_server_goes_on_after_the_editor_ends(self):
         process = self.open_hidden()["process"]
-        subprocess.run(["taskkill", "/f", "/pid", str(process)], capture_output=True, check=True)
+        os.kill(process, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)  # both end it at once
         another = PROGRAM.parent / "reports-of-checks/crashes/2026-01-01_00-00-00_1"
         another.mkdir(parents=True, exist_ok=True)
         self.addCleanup(remove, another)

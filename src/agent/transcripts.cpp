@@ -21,14 +21,6 @@ constexpr size_t kLongestTitle = 120;
 /// Letters of a title made from a message, as a tab and the list have room for.
 constexpr size_t kShortTitle = 40;
 
-/// The folder of a conversation has the whole path of its project in its name, so the file can pass the 260 letters of
-/// Windows. What starts like this has no such end.
-fs::path LongPath(const fs::path& path) {
-    std::error_code problem;
-    const std::wstring whole = fs::absolute(path, problem).lexically_normal().make_preferred().wstring();
-    return whole.empty() || whole.starts_with(L"\\\\") ? path : fs::path(L"\\\\?\\" + whole);
-}
-
 /// Part of a file. What was asked for beyond its end is not there.
 std::string ReadPart(std::ifstream& file, uintmax_t from, uintmax_t size) {
     std::string text(static_cast<size_t>(size), '\0');
@@ -106,6 +98,7 @@ std::vector<fs::path> ProjectFolders(const fs::path& account, const fs::path& fo
     constexpr size_t kWholeName = 200;
     const std::string name = ProjectName(folder);
     std::error_code problem;
+    // The name has the whole path of the project in it.
     const fs::path projects = LongPath(account / "projects");
     if (name.size() <= kWholeName) return {projects / PathFrom(name)};
     std::vector<fs::path> folders;

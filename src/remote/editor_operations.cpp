@@ -167,12 +167,12 @@ std::vector<RemoteOperation> EditorOperations() {
         {"plugins", "The plugins, of the open folder in .nexteditor/plugins and of the user: state, commands, panels and the error that stopped one. Each folder has a plugin.json. "
                     "One in the state 'waiting' runs only after the person allows it in the editor. Saving a file of one that runs starts it again.",
          "{}", {}, RemoteEffect::Reads, ListPlugins},
-        {"plugin", "Starts a plugin again, turns it off, or takes it out, which moves its folder to the bin of Windows. Only the person allows one to run or turns it on.",
+        {"plugin", "Starts a plugin again, turns it off, or takes it out, which moves its folder to the bin of the system. Only the person allows one to run or turns it on.",
          R"({"id": {"type": "string"}, "do": {"type": "string", "enum": ["restart", "off", "remove"]}})", {"id", "do"}, RemoteEffect::Changes, ManagePlugin},
         {"mods", "The mods: Python inside of the editor, which changes it while it runs. State, commands, panels, and the error with file and line. They are files .py, or folders with __init__.py, "
                  "in .nexteditor/mods of the open folder and in the folder of the user. Saving one puts its new version to use at once, and one with an error leaves the version of before running. "
                  "Ask for this after writing one. One of the folder in the state 'waiting' runs only after the person allows it in the editor.",
-         "{}", {}, RemoteEffect::Reads, ListMods},
+         "{}", {}, RemoteEffect::Reads, ListMods, !kHasMods},
         {"log", "Messages of the editor, of its plugins and of its tools. Pass the 'next' of the last answer as 'since' to get only the new ones.",
          R"({"since": {"type": "integer"}, "level": {"type": "string", "enum": ["info", "warning", "error"], "description": "The lowest level"}, "limit": {"type": "integer", "description": "The newest ones, 50 by default"}})",
          {}, RemoteEffect::Reads, ReadLog},

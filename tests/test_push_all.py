@@ -88,6 +88,7 @@ class PushTest(FolderTest):
         file = Path(folder) / "hooks" / name
         file.parent.mkdir(exist_ok=True)
         file.write_text(HOOK + text, encoding="utf-8", newline="\n")
+        file.chmod(0o755)  # git runs no hook without it on Linux
 
     def refuse(self, name):
         self.hook(self.remote(name), "pre-receive", "echo not today >&2; exit 1\n")
@@ -381,10 +382,21 @@ class HttpsTest(PushTest):
     def test_same_repository_of_github_goes_by_ssh(self):
         notes = self.place / "ssh.txt"
         self.stand_for_ssh(f"import subprocess, sys\nopen({str(notes)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\nsys.exit(subprocess.run(['git', 'receive-pack', {str(self.remote('core'))!r}]).returncode)\n")
-        for own_address in (False, True):
-            with self.subTest(own_address=own_address):
-                if own_address:  # one that the person gave only for the push
+        for given in ("url", "short", "pushurl", "login"):
+            with self.subTest(given=given):
+                if given == "short":  # git makes it the whole address, and that is not what stands in the settings
+                    self.git(self.place, "config", "--global", f"url.{self.address.removesuffix('owner/core.git')}.insteadOf", "gh:")
+                    self.git(self.folder / "core", "remote", "set-url", "origin", "gh:owner/core.git")
+                    self.commit("core")
+                if given == "pushurl":  # one that the person gave only for the push
+                    self.git(self.folder / "core", "config", "remote.origin.pushurl", "gh:owner/core.git")
+                    self.commit("core")
+                if given == "login":  # it has the password, and the hook shows what it got
                     self.git(self.folder / "core", "config", "remote.origin.pushurl", self.address)
+                    hook = self.folder / ".git/modules/core/hooks/pre-push"
+                    hook.parent.mkdir(exist_ok=True)
+                    hook.write_text("#!/bin/sh\nenv | grep ^GIT_CONFIG_VALUE >&2\n", encoding="utf-8", newline="\n")
+                    hook.chmod(0o755)
                     self.commit("core")
                 before = (self.folder / ".git/modules/core/config").read_text(encoding="utf-8")
                 said, lines = self.push()
@@ -393,7 +405,8 @@ class HttpsTest(PushTest):
                 self.assertEqual(self.arrived("core"), ["core"])
                 self.assertEqual((self.folder / ".git/modules/core/config").read_text(encoding="utf-8"), before)
                 self.assertNotIn("secret", json.dumps(said) + self.log())
-        self.assertEqual(notes.read_text(encoding="utf-8").splitlines(), [f"{self.SERVER} git-receive-pack 'owner/core.git'"] * 2)
+        self.assertEqual(notes.read_text(encoding="utf-8").splitlines(), [f"{self.SERVER} git-receive-pack 'owner/core.git'"] * 4)
+        self.assertIn("=https://github.com/owner/core.git", self.log())
 
     def test_says_what_to_do_when_neither_works(self):
         self.stand_for_ssh(f"import sys\nsys.exit('{self.SERVER}: Permission denied (publickey).')\n")
@@ -401,11 +414,20 @@ class HttpsTest(PushTest):
         said, lines = self.push()
         self.assertLess(time.monotonic() - began, 30)
         self.assertFalse(said["ok"])
-        self.assertIn("git has no login that may write to https://github.com/owner/core.git, and git@github.com:owner/core.git did not work either: the server did not accept the SSH key", lines["core"])
+        self.assertIn("git has no login that may write to https://github.com/owner/core.git, and the push with git@github.com:owner/core.git in its place failed too: the server did not accept the SSH key", lines["core"])
         self.assertIn("because its submodule core was not", lines["folder"])
         self.git(self.folder / "core", "remote", "set-url", "origin", "https://git.example.com/owner/core.git")
         _, lines = self.again()
         self.assertIn("git has no login that may write to https://git.example.com/owner/core.git. Push it once in the terminal to log in", lines["core"])
+        with (self.folder / ".git/modules/core/config").open("ab") as file:
+            file.write(b'[remote "origin"]\n\tpushurl = https://x:\xff@github.com/owner/core.git\n')
+        _, lines = self.again()
+        self.assertIn("git has no login that may write to https://github.com/owner/core.git", lines["core"])
+        self.git(self.folder / "core", "config", "--unset-all", "remote.origin.pushurl")
+        for address in ("https://github.com/owner/core", "https://github.com/owner/core-mirror"):  # what changes the first would change the second
+            self.git(self.folder / "core", "config", "--add", "remote.origin.pushurl", address)
+        _, lines = self.again()
+        self.assertIn("git has no login that may write to https://github.com/owner/core. Push it once in the terminal to log in", lines["core"])
 
 
 @unittest.skipUnless(TOOLS, "the ssh of Git is not on this computer")

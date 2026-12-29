@@ -235,19 +235,23 @@ bool RemoteChannel::Open(const std::string& pipeName, std::function<void()> arri
     m_state->arrived = std::move(arrived);
     const fs::path folder = FolderOfSockets();
     sockaddr_un address;
-    if (folder.empty() || !AddressOf(folder / PathFrom(pipeName), address)) return false;
-    const fs::path file = folder / PathFrom(pipeName);
+    const fs::path file = folder / PathFrom(pipeName), unready = folder / ("." + std::to_string(getpid()));
+    if (folder.empty() || !AddressOf(file, address) || !AddressOf(unready, address)) return false;
     const int listening = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listening < 0) return false;
-    const auto bound = [&] { return bind(listening, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0; };
-    bool isBound = bound();
-    if (!isBound && errno == EADDRINUSE) {
+    // It listens before it gets its name. Others take a file that nobody listens at for one that was left, and remove it.
+    unlink(unready.c_str());
+    const bool listens = bind(listening, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0 && listen(listening, SOMAXCONN) == 0;
+    const auto named = [&] { return link(unready.c_str(), file.c_str()) == 0; };
+    bool isOpen = listens && named();
+    if (listens && !isOpen && errno == EEXIST) {
         const int other = Connect(file, kPipeWait);
         // A file that nobody listens at is what a process left that ended without closing.
         if (other >= 0) close(other);
-        else if (errno == ECONNREFUSED) unlink(file.c_str()), isBound = bound();
+        else if (errno == ECONNREFUSED) unlink(file.c_str()), isOpen = named();
     }
-    if (!isBound || listen(listening, SOMAXCONN) != 0) {
+    unlink(unready.c_str());
+    if (!isOpen) {
         close(listening);
         return false;
     }
@@ -262,8 +266,10 @@ bool RemoteChannel::Open(const std::string& pipeName, std::function<void()> arri
                 continue;
             }
             const int problem = errno;
-            const std::scoped_lock lock(state->mutex);
-            if (state->isClosed) break;
+            {
+                const std::scoped_lock lock(state->mutex);
+                if (state->isClosed) break;
+            }
             if (problem != EINTR && problem != ECONNABORTED) std::this_thread::sleep_for(std::chrono::milliseconds(100)); // too many are open
         }
         close(listening);

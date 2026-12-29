@@ -51,6 +51,7 @@ std::vector<std::string> Walk(const fs::path& folder) {
         if (entry->is_directory(problem) && (name.starts_with('.') || name == "build" || name == "node_modules")) entry.disable_recursion_pending();
         else if (entry->is_regular_file(problem)) files.push_back(PathText(entry->path().lexically_relative(folder)));
     }
+    if (!*kProgramEnding) std::ranges::sort(files); // Windows gives them by name
     return files;
 }
 

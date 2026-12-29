@@ -1,15 +1,20 @@
 #include "git/push_all.h"
 #include "app/app.h"
+#include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <ranges>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -74,8 +79,18 @@ std::string ReasonOf(const std::vector<std::string>& lines, unsigned long code) 
 
 /// The address without a name or a password in it.
 std::string PlainAddress(const std::string& address) {
-    const size_t start = address.find("://"), at = address.find('@'), path = start == std::string::npos ? start : address.find('/', start + 3);
-    return start == std::string::npos || at == std::string::npos || at > path ? address : address.substr(0, start + 3) + address.substr(at + 1);
+    const size_t start = address.find("://"), path = start == std::string::npos ? start : address.find('/', start + 3), at = address.rfind('@', path); // the last, one in a password may stand as it is
+    return start == std::string::npos || at == std::string::npos || at < start ? address : address.substr(0, start + 3) + address.substr(at + 1);
+}
+
+/// The line without what stands before the @ of its http addresses. A hook can print the variables that it got.
+std::string WithoutLogins(std::string line) {
+    for (size_t at = line.find("://"); at != std::string::npos; at = line.find("://", at + 3)) {
+        const std::string_view before = std::string_view(line).substr(0, at);
+        const size_t start = at + 3, end = std::min(line.find_first_of("/ \t'\"", start), line.size()), login = line.rfind('@', end);
+        if ((before.ends_with("http") || before.ends_with("https")) && login != std::string::npos && login >= start) line.erase(start, login + 1 - start);
+    }
+    return line;
 }
 
 bool IsHttp(const std::string& address) { return address.starts_with("https://") || address.starts_with("http://"); }
@@ -90,6 +105,16 @@ std::string SshOf(const std::string& address) {
     if (path.ends_with(".git")) path.resize(path.size() - 4);
     const bool isRepository = std::ranges::count(path, '/') == 1 && !path.starts_with('/') && !path.ends_with('/');
     return isRepository ? "git@github.com:" + path + ".git" : "";
+}
+
+/// The variables that give git a setting for one command. An address can have a password in it, and what is in the line of a
+/// command, as after -c, can be read by others. Those that the person gave stay before this one.
+/// None for a text that is not UTF-8.
+std::vector<std::wstring> OneSetting(const std::string& name, const std::string& value) {
+    const int count = std::max(0, std::atoi(Variable("GIT_CONFIG_COUNT").c_str()));
+    try {
+        return {std::format(L"GIT_CONFIG_COUNT={}", count + 1), std::format(L"GIT_CONFIG_KEY_{}={}", count, PathFrom(name).wstring()), std::format(L"GIT_CONFIG_VALUE_{}={}", count, PathFrom(value).wstring())};
+    } catch (const std::runtime_error&) { return {}; }
 }
 
 } // namespace
@@ -168,11 +193,12 @@ private:
         std::string way, hint;
         if (end.code && !m_run.stops && NeedsLogin(end.lines)) {
             const std::string address = AddressOf(repository);
-            if (const std::string ssh = SshOf(address); !ssh.empty()) {
+            const std::string ssh = SshOf(address);
+            if (const std::vector<std::wstring> instead = ssh.empty() ? std::vector<std::wstring>() : Instead(repository, ssh); !instead.empty()) {
                 m_run.Say(std::format("{} has no login for {}, so it goes to {}", repository.name, PlainAddress(address), ssh));
                 way = std::format(", by {} because git has no login for its https address", ssh);
-                hint = std::format("git has no login that may write to {}, and {} did not work either: ", PlainAddress(address), ssh);
-                end = Git(repository, ssh);
+                hint = std::format("git has no login that may write to {}, and the push with {} in its place failed too: ", PlainAddress(address), ssh);
+                end = Git(repository, instead);
             } else if (IsHttp(address)) hint = std::format("git has no login that may write to {}. Push it once in the terminal to log in, or give it an ssh address with git remote set-url --push. It said: ", PlainAddress(address));
         }
         if (m_run.stops) step.outcome = PushOutcome::Stopped, step.text = "stopped in the middle. If the remote already had all of it, it stays there";
@@ -182,21 +208,16 @@ private:
         if (end.code) step.output.assign(end.lines.end() - static_cast<std::ptrdiff_t>(std::min(end.lines.size(), kLinesOfFailure)), end.lines.end());
     }
 
-    /// Runs the push of one repository until it ends, also when that takes hours.
-    GitEnd Git(const Repository& repository, const std::string& address) {
-        std::vector<std::string> arguments;
-        if (!address.empty()) { // for this push only. The empty one takes the configured ones off the list
-            const std::string name = "remote." + repository.remote + ".pushurl=";
-            arguments = {"-c", name, "-c", name + address};
-        }
+    /// Runs the push of one repository until it ends, also when that takes hours. The variables are for this push only.
+    GitEnd Git(const Repository& repository, const std::vector<std::wstring>& own) {
         // Another revision of a submodule than one of its remote is refused. A rehearsal sent none of them before.
-        arguments.insert(arguments.end(), {"push", "--porcelain", m_isRehearsal ? "--recurse-submodules=no" : "--recurse-submodules=check"});
+        std::vector<std::string> arguments = {"push", "--porcelain", m_isRehearsal ? "--recurse-submodules=no" : "--recurse-submodules=check"};
         if (m_isRehearsal) arguments.emplace_back("--dry-run");
         // The branch by its name on both sides, so that no setting of the repository adds others or a "+" to it.
         arguments.insert(arguments.end(), {"--", repository.remote, "refs/heads/" + repository.branch + ":" + repository.target});
         GitEnd end;
         ChildProcess git;
-        if (m_git.empty() || !git.StartWithChildren(m_git, arguments, repository.root, QuietGit(m_isSilent))) {
+        if (m_git.empty() || !git.StartWithChildren(m_git, arguments, repository.root, QuietGit(m_isSilent, own))) {
             end.lines = {m_git.empty() ? "fatal: Git was not found on this computer" : "fatal: Git could not be started"};
             return end;
         }
@@ -204,7 +225,7 @@ private:
         for (bool isRunning = true; isRunning;) {
             isRunning = git.IsRunning(); // before the reading, so that its last lines are not lost
             for (std::vector<std::string> lines = git.ReadLines(); !lines.empty(); lines = git.ReadLines())
-                for (std::string& line : lines) m_run.Say(repository.name + ": " + line), end.lines.push_back(std::move(line));
+                for (std::string& line : lines) m_run.Say(repository.name + ": " + (line = WithoutLogins(std::move(line)))), end.lines.push_back(std::move(line));
             if (m_run.stops) return end;
             if (isRunning) std::this_thread::sleep_for(kReadEvery);
         }
@@ -216,6 +237,20 @@ private:
         const ProgramResult said = RunProgram(m_git, {"remote", "get-url", "--push", repository.remote}, repository.root, {}, QuietGit());
         const std::string address = said.output.substr(0, said.output.find_first_of("\r\n"));
         return said.started && !said.code ? address : "";
+    }
+
+    /// The variables that make a push go to the other address. None when another address of the repository would change with it.
+    std::vector<std::wstring> Instead(const Repository& repository, const std::string& other) const {
+        const std::string name = "remote." + repository.remote + ".pushurl";
+        const ProgramResult said = RunProgram(m_git, {"config", "--get-all", name}, repository.root, {}, QuietGit());
+        if (!said.started || said.code > 1) return {};
+        std::vector<std::string> given; // as the person wrote them, because git compares insteadOf with that
+        for (const auto part : std::views::split(said.output, '\n'))
+            if (std::string line(part.begin(), part.end()); !line.empty()) given.push_back(line.ends_with('\r') ? line.substr(0, line.size() - 1) : line);
+        if (given.empty()) return OneSetting(name, other);
+        // A second pushurl would only be one more place to push to, and git compares insteadOf with the start of an address.
+        if (std::ranges::any_of(given.begin() + 1, given.end(), [&](const std::string& each) { return each.starts_with(given.front()); })) return {};
+        return OneSetting("url." + other + ".insteadOf", given.front());
     }
 
     PushAll::Run& m_run;

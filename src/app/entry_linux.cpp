@@ -25,6 +25,10 @@ const SystemWords kSystemWords = {
     .noMenu = "the folder of applications is not known",
     .sessionEnds = "The session ends",
     .graphics = "OpenGL 3.3 is required.",
+    .bin = "the Trash",
+    .moveToBin = "Move to Trash",
+    .reveal = "Open in File Manager",
+    .agentLimit = "",
 };
 
 bool Print(const std::string& text) {

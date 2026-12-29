@@ -6,7 +6,7 @@
             "settings": [
                 {"id": "appearance.text-size", "title": "Text size", "detail": "Of menus, panels and lists. 13 is the size in VS Code", "type": "number", "default": 13, "minimum": 10, "maximum": 24, "step": 1, "unit": "px"},
                 {"id": "appearance.rows", "title": "Space between rows", "detail": "Compact shows more of the details, lists and trees without scrolling", "type": "choice", "default": "Compact", "options": ["Compact", "Comfortable"]},
-                {"id": "appearance.font", "title": "Font", "detail": "Of everything except code", "type": "choice", "default": "Segoe UI", "options": ["Segoe UI", "Bahnschrift"]},
+                {"id": "appearance.font", "title": "Font", "detail": "Of everything except code", "type": "choice", "default": "Segoe UI", "options": ["Segoe UI", "Bahnschrift"], "linux": {"default": "System", "options": ["System"], "isHidden": true}},
                 {"id": "appearance.scale", "title": "Size of the interface", "detail": "Over the scale of the monitor. Text, icons and spaces grow together", "type": "number", "default": 100, "minimum": 70, "maximum": 200, "step": 5, "unit": "%"},
                 {"id": "appearance.tooltip-delay", "title": "Wait before a tooltip", "detail": "", "type": "number", "default": 500, "minimum": 0, "maximum": 2000, "step": 50, "unit": "ms"}
             ]
@@ -26,7 +26,7 @@
         {
             "title": "Terminal",
             "settings": [
-                {"id": "terminal.shell", "userOnly": true, "title": "Program", "detail": "Of a new terminal", "type": "choice", "default": "PowerShell", "options": ["PowerShell", "Command Prompt", "Git Bash", "WSL"]},
+                {"id": "terminal.shell", "userOnly": true, "title": "Program", "detail": "Of a new terminal", "type": "choice", "default": "PowerShell", "options": ["PowerShell", "Command Prompt", "Git Bash", "WSL"], "linux": {"default": "Login shell", "options": ["Login shell", "bash", "zsh", "fish", "sh"]}},
                 {"id": "terminal.text-size", "title": "Text size", "detail": "Of the terminal, apart from the rest of the editor", "type": "number", "default": 14, "minimum": 9, "maximum": 28, "step": 1, "unit": "px"},
                 {"id": "terminal.kept-lines", "title": "Lines kept", "detail": "The oldest go away first. Changes new terminals", "type": "number", "default": 1000, "minimum": 100, "maximum": 100000, "step": 100, "unit": "lines"}
             ]
@@ -34,7 +34,7 @@
         {
             "title": "Source control",
             "settings": [
-                {"id": "ssh.unlock-hours", "userOnly": true, "title": "Keep SSH passphrases", "detail": "How long a passphrase typed once opens the SSH key for git push, pull and fetch, here and for the agents. For every window, also after a restart, in a file that Windows encrypts for you", "type": "number", "default": 24, "minimum": 0.001, "maximum": 24, "step": 1, "unit": "h"}
+                {"id": "ssh.unlock-hours", "userOnly": true, "title": "Keep SSH passphrases", "detail": "How long a passphrase typed once opens the SSH key for git push, pull and fetch, here and for the agents. For every window, also after a restart, in a file that Windows encrypts for you", "type": "number", "default": 24, "minimum": 0.001, "maximum": 24, "step": 1, "unit": "h", "linux": {"isHidden": true}}
             ]
         },
         {
@@ -47,22 +47,22 @@
         {
             "title": "Mods",
             "settings": [
-                {"id": "mods.start", "title": "Start with the editor", "detail": "Off leaves all of them stopped until you turn them on. Counts from the next time the editor opens", "type": "switch", "default": true},
-                {"id": "mods.patience", "title": "Time that a mod can take", "detail": "The window waits for a mod. One that takes longer is stopped until its file is saved", "type": "number", "default": 2, "minimum": 0.5, "maximum": 60, "step": 0.5, "unit": "s"}
+                {"id": "mods.start", "title": "Start with the editor", "detail": "Off leaves all of them stopped until you turn them on. Counts from the next time the editor opens", "type": "switch", "default": true, "linux": {"isHidden": true}},
+                {"id": "mods.patience", "title": "Time that a mod can take", "detail": "The window waits for a mod. One that takes longer is stopped until its file is saved", "type": "number", "default": 2, "minimum": 0.5, "maximum": 60, "step": 0.5, "unit": "s", "linux": {"isHidden": true}}
             ]
         },
         {
             "title": "Scripts and agents",
             "settings": [
-                {"id": "remote.enabled", "userOnly": true, "title": "Let other programs control the editor", "detail": "Scripts in Python, and agents through MCP. Only programs of your user of Windows, on this computer", "type": "switch", "default": true},
+                {"id": "remote.enabled", "userOnly": true, "title": "Let other programs control the editor", "detail": "Scripts in Python, and agents through MCP. Only programs of your user of Windows, on this computer", "type": "switch", "default": true, "linux": {"detail": "Scripts in Python, and agents through MCP. Only programs of your user, on this computer"}},
                 {"id": "remote.patience", "userOnly": true, "title": "Longest wait for an answer", "detail": "After it, the program that asked is told that it took too long", "type": "number", "default": 120, "minimum": 5, "maximum": 600, "step": 5, "unit": "s"}
             ]
         },
         {
             "title": "Host",
             "settings": [
-                {"id": "host.enabled", "userOnly": true, "title": "Keep one program for all the windows", "detail": "It is alive while no window is, and runs the assistant and the AI services. Off: none of them", "type": "switch", "default": false},
-                {"id": "host.with-windows", "userOnly": true, "title": "Start it with Windows", "detail": "When you sign in. It counts only with the assistant on", "type": "switch", "default": true}
+                {"id": "host.enabled", "userOnly": true, "title": "Keep one program for all the windows", "detail": "It is alive while no window is, and runs the assistant and the AI services. Off: none of them", "type": "switch", "default": false, "linux": {"isHidden": true}},
+                {"id": "host.with-windows", "userOnly": true, "title": "Start it with Windows", "detail": "When you sign in. It counts only with the assistant on", "type": "switch", "default": true, "linux": {"isHidden": true}}
             ]
         },
         {
@@ -70,9 +70,9 @@
             "settings": [
                 {"id": "agent.permission", "userOnly": true, "title": "What it can do by itself", "detail": "In a new conversation. The box of the message changes it at any time, and Shift+Tab too", "type": "choice", "default": "Ask before edits", "options": ["Ask before edits", "Edit automatically", "Plan mode", "Auto mode"]},
                 {"id": "agent.bypass", "userOnly": true, "title": "Offer the mode that never asks", "detail": "With it Claude runs any command and changes any file without a question. Only for a folder that you can lose", "type": "switch", "default": false},
-                {"id": "agent.cpu-limit", "userOnly": true, "title": "Most of the processor that they use", "detail": "All the agents of all the windows together, with the programs that they start, such as a build. Of the whole computer, and 0 is no limit", "type": "number", "default": 40, "minimum": 0, "maximum": 100, "step": 5, "unit": "%"},
-                {"id": "agent.memory-limit", "userOnly": true, "title": "Most of the memory that they use", "detail": "All the agents of all the windows together, with the programs that they start. Of the memory of the computer, and 0 is no limit. A program that asks for more is told that there is none, and ends with an error", "type": "number", "default": 75, "minimum": 0, "maximum": 90, "step": 5, "unit": "%"},
-                {"id": "agent.program-limit", "userOnly": true, "title": "Most programs that they have open", "detail": "All the agents of all the windows together. It stops a program that starts itself again and again, and a big build stays far below. 0 is no limit", "type": "number", "default": 800, "minimum": 0, "maximum": 5000, "step": 50, "unit": "programs"},
+                {"id": "agent.cpu-limit", "userOnly": true, "title": "Most of the processor that they use", "detail": "All the agents of all the windows together, with the programs that they start, such as a build. Of the whole computer, and 0 is no limit", "type": "number", "default": 40, "minimum": 0, "maximum": 100, "step": 5, "unit": "%", "linux": {"default": 0, "isHidden": true}},
+                {"id": "agent.memory-limit", "userOnly": true, "title": "Most of the memory that they use", "detail": "All the agents of all the windows together, with the programs that they start. Of the memory of the computer, and 0 is no limit. A program that asks for more is told that there is none, and ends with an error", "type": "number", "default": 75, "minimum": 0, "maximum": 90, "step": 5, "unit": "%", "linux": {"default": 0, "isHidden": true}},
+                {"id": "agent.program-limit", "userOnly": true, "title": "Most programs that they have open", "detail": "All the agents of all the windows together. It stops a program that starts itself again and again, and a big build stays far below. 0 is no limit", "type": "number", "default": 800, "minimum": 0, "maximum": 5000, "step": 50, "unit": "programs", "linux": {"default": 0, "isHidden": true}},
                 {"id": "agent.model", "title": "Model", "detail": "In a new conversation, by the name that Claude Code takes, such as opus or sonnet. Empty is the one that you chose in Claude Code", "type": "text", "default": ""},
                 {"id": "agent.effort", "title": "How much it thinks", "detail": "In a new conversation. Not every model has all of them", "type": "choice", "default": "As the model does by itself", "options": ["As the model does by itself", "low", "medium", "high", "xhigh", "max"]},
                 {"id": "agent.attach", "title": "Tell it what is open and selected", "detail": "The document and the selected code go with each message", "type": "switch", "default": true},
@@ -82,7 +82,7 @@
                 {"id": "agent.timestamps", "title": "Show the time of the messages", "detail": "Under each message and at the end of each answer", "type": "switch", "default": true},
                 {"id": "agent.pin-message", "title": "Keep your message in sight", "detail": "At the top, while you read what Claude answered to it", "type": "switch", "default": true},
                 {"id": "agent.escape-stops", "title": "Esc stops the work", "detail": "Without it only the button does. Esc still says no to a question, and closes a list", "type": "switch", "default": true},
-                {"id": "agent.call", "title": "Call when you are in another window", "detail": "The button of the editor blinks in the task bar when a conversation is done or needs an answer", "type": "switch", "default": false},
+                {"id": "agent.call", "title": "Call when you are in another window", "detail": "The button of the editor blinks in the task bar when a conversation is done or needs an answer", "type": "switch", "default": false, "linux": {"detail": "The desktop marks the window of the editor when a conversation is done or needs an answer"}},
                 {"id": "agent.messages", "userOnly": true, "title": "Let conversations of other windows send messages", "detail": "A conversation in one window can see the ones that are open in another, also in UzEditor, and send them a message. Only between folders that you trust, and Claude is told that the message is not from you", "type": "switch", "default": true},
                 {"id": "agent.focus-view", "title": "Focus view", "detail": "Hides the thinking and the tools that ended", "type": "switch", "default": false},
                 {"id": "agent.context-warning", "title": "Show how full its memory is", "detail": "From this part on, beside the box of the message", "type": "number", "default": 50, "minimum": 0, "maximum": 100, "step": 5, "unit": "%"}

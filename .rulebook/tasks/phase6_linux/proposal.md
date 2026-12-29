@@ -11,9 +11,11 @@ XWayland.
 - `scripts/install_linux.sh` builds it, installs it for the current user, and adds the entry in the menu of applications and the
   command `next`.
 - The continuous integration builds and tests it on Ubuntu.
-- Nothing changes on Windows.
+- On Windows the editor works as before. Two things that both systems share change there too: a program is looked for only in the
+  folders of `PATH`, never in the current folder, and a push that goes by ssh for lack of a login no longer has the address in its
+  command line.
 
 ## Not in this task
-Each of these is absent on Linux, says so where a person would look for it, and is listed in `docs/linux.md`: mods, the vault of SSH
+Each of these is absent on Linux, is not offered there, and is listed in `docs/linux.md`: mods, the vault of SSH
 passphrases (the agent of the desktop does it), nexthost, updates from a build, the ceilings of processor, memory and programs for the
 agents, and packages such as .deb.

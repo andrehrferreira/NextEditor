@@ -23,7 +23,6 @@ constexpr Family kFamilies[] = {{"NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "N
                                 {"LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf", "LiberationSans-BoldItalic.ttf"},
                                 {"Ubuntu[wdth,wght].ttf", "", "Ubuntu-Italic[wdth,wght].ttf", ""}};
 constexpr const char* kMono[] = {"UbuntuMono-R.ttf", "UbuntuMono[wght].ttf", "DejaVuSansMono.ttf", "NotoSansMono-Regular.ttf", "LiberationMono-Regular.ttf"};
-constexpr const char* kNarrow[] = {"Ubuntu-C.ttf", "DejaVuSansCondensed.ttf", "LiberationSansNarrow-Regular.ttf"};
 
 /// Every font of the system by the name of its file, because each distribution has its own folders.
 const std::map<std::string, fs::path>& Installed() {
@@ -92,7 +91,7 @@ FontFile FindFont(Face face) {
     case Face::Italic: path = OfFamily(&Family::italic); break;
     case Face::BoldItalic: path = OfFamily(&Family::boldItalic); break;
     case Face::Mono: path = FirstOf(kMono); break;
-    case Face::Narrow: path = FirstOf(kNarrow); break;
+    case Face::Narrow: break; // none comes with Ubuntu, so the settings do not offer it
     }
     return path.empty() ? FontFile() : FontFile{path, LineOf(path)};
 }

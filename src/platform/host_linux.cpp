@@ -336,6 +336,11 @@ void Host::State::InitBackends() {
         ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) { copied = text; };
         ImGui::GetPlatformIO().Platform_GetClipboardTextFn = [](ImGuiContext*) { return copied.c_str(); };
     }
+    // The one of ImGui takes a program of the current folder when PATH says so, and the window waits for it.
+    ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* address) {
+        const fs::path opener = FindInPath("xdg-open");
+        return !opener.empty() && OpenProgram(opener, {address});
+    };
 }
 
 void Host::State::ShutdownBackends() {
@@ -659,30 +664,32 @@ std::vector<fs::path> AskForItems(Ask what, const std::string& name, std::string
     std::ranges::replace(patterns, ';', ' ');
     if (patterns == "*.*") patterns = "*"; // here it would leave out names without a point
     std::vector<std::string> arguments;
+    std::string between = "//"; // no path has it, and a name can have a line break
     fs::path program = FindInPath("zenity");
     if (!program.empty()) {
         arguments = {"--file-selection"};
         if (!name.empty()) arguments.push_back("--title=" + name), arguments.push_back("--file-filter=" + name + " | " + patterns);
         if (what == Ask::SaveFile) arguments.insert(arguments.end(), {"--save", "--confirm-overwrite"});
-        if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separator=\n"});
+        if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separator=//"});
         if (what == Ask::Folder) arguments.push_back("--directory");
     } else if (program = FindInPath("kdialog"); !program.empty()) {
         const char* const kind = what == Ask::SaveFile ? "--getsavefilename" : what == Ask::Folder ? "--getexistingdirectory" : "--getopenfilename";
         arguments = {kind, PathText(HomeFolder())};
         if (what != Ask::Folder) arguments.push_back(name + " (" + patterns + ")");
-        if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separate-output"});
+        if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separate-output"}), between = "\n";
         if (!name.empty()) arguments.insert(arguments.end(), {"--title", name});
     } else {
         WriteLog("warning", "Dialog", "There is no zenity and no kdialog, so no file can be chosen in a dialog");
         return {};
     }
-    const ProgramResult result = RunProgram(program, arguments, {});
+    ProgramResult result = RunProgram(program, arguments, {});
     std::vector<fs::path> chosen;
     if (!result.started || result.code != 0) return chosen;
+    if (result.output.ends_with('\n')) result.output.pop_back();
     for (size_t from = 0; from < result.output.size();) {
-        const size_t end = std::min(result.output.find('\n', from), result.output.size());
+        const size_t end = what == Ask::Files ? std::min(result.output.find(between, from), result.output.size()) : result.output.size();
         if (end > from) chosen.push_back(PathFrom(result.output.substr(from, end - from)));
-        from = end + 1;
+        from = end + between.size();
     }
     return chosen;
 }

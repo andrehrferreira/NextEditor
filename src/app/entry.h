@@ -33,6 +33,12 @@ struct SystemWords {
     const char* noMenu;
     const char* sessionEnds;
     const char* graphics;
+    /// Where a file goes that is deleted, and the button that sends it there.
+    const char* bin;
+    const char* moveToBin;
+    const char* reveal;
+    /// After what the agents use of the processors.
+    const char* agentLimit;
 };
 extern const SystemWords kSystemWords;
 

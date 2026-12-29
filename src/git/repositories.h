@@ -39,7 +39,7 @@ std::string Counted(size_t count, const char* one);
 /// knows of the remotes: nothing goes over the network. Runs git, so not on the thread of the window.
 std::vector<Repository> FindRepositories(const std::filesystem::path& root);
 /// Variables for a git that never waits for a window or a terminal. The ssh of the editor still asks through its vault, unless
-/// `isSilent`.
-std::wstring QuietGit(bool isSilent = false);
+/// `isSilent`. The own ones, as "NAME=value", take the place of those with the same name.
+std::wstring QuietGit(bool isSilent = false, const std::vector<std::wstring>& own = {});
 
 } // namespace next

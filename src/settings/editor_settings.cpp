@@ -75,6 +75,7 @@ void SettingsEditor::Draw(App& app) {
 }
 
 bool SettingsEditor::IsShown(const Setting& setting) const {
+    if (setting.isHidden) return false;
     if (setting.userOnly && m_layer == SettingLayer::Project) return false;
     if (m_onlyChanged && !IsChanged(setting)) return false;
     return Matches(setting.title, m_filter) || Matches(setting.detail, m_filter) || Matches(setting.id, m_filter);
@@ -94,6 +95,7 @@ void SettingsEditor::Reset(const Setting& setting) {
 void SettingsEditor::DrawSections() {
     const std::vector<SettingSection>& sections = GetSettings().Sections();
     for (size_t i = 0; i < sections.size(); ++i) {
+        if (std::ranges::all_of(sections[i].settings, &Setting::isHidden)) continue;
         const auto changed = std::ranges::count_if(sections[i].settings, [&](const Setting& setting) { return IsChanged(setting); });
         if (ImGui::Selectable(sections[i].title.c_str(), i == m_section && m_filter.empty() && !m_onlyChanged)) m_section = i, m_filter.clear(), m_onlyChanged = false;
         if (changed == 0) continue;

@@ -18,6 +18,7 @@ from editor import PROGRAM, ROOT, FolderTest, command, on_windows, play, wait_un
 
 # The repositories of these tests know nothing of the person.
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+BIN = "Move to Recycle Bin" if os.name == "nt" else "Move to Trash"
 
 
 def names(state, panel):
@@ -194,7 +195,7 @@ class ExplorerTest(FolderTest):
 
     def test_delete_asks_first_and_closes_the_tab(self):
         kept, deleted = self.play("open src/main.txt", "open notes.txt", "wait 5", 'right "side/src"', 'click "Delete"', "wait 5", 'click "Delete?/Cancel"', "wait 5", "state",
-                                  'click "side/src"', "key delete", "wait 5", 'click "Move to Recycle Bin"', "wait 10", "state")
+                                  'click "side/src"', "key delete", "wait 5", f'click "{BIN}"', "wait 10", "state")
         self.assertEqual((kept["documents"], deleted["documents"]), (["src/main.txt", "notes.txt"], ["notes.txt"]))
         self.assertEqual(self.tree(), ["notes.txt"])
 
@@ -340,6 +341,7 @@ class SourceControlTest(FolderTest):
     def test_commit_that_a_hook_refuses_keeps_the_message(self):
         (self.folder / ".git/hooks").mkdir(exist_ok=True)
         (self.folder / ".git/hooks/pre-commit").write_text("#!/bin/sh\necho no way >&2\nexit 1\n", encoding="utf-8", newline="\n")
+        (self.folder / ".git/hooks/pre-commit").chmod(0o755)  # git runs no hook without it on Linux
         self.play(*self.SHOW, 'click "side/Stage All Changes"', "see side/Staged Changes (2)", 'click "side/##message"', "type Try", 'click "side/Commit"', "see side/no way",
                   "wait 5", "run side.files")
         self.assertEqual(self.git("log", "--format=%s"), "First")
@@ -444,9 +446,10 @@ class SettingsTest(FolderTest):
 
     def test_folder_does_not_decide_who_controls_the_editor_or_what_a_terminal_runs(self):
         # An agent can write the file of the folder: with these it would let other programs in, or choose the program of a terminal.
-        self.user.write_text('{"remote.enabled": false, "terminal.shell": "Command Prompt"}', encoding="utf-8")
-        self.own.write_text('{"remote.enabled": true, "remote.patience": 600, "terminal.shell": "WSL", "code.minimap": false}', encoding="utf-8")
-        self.assertEqual(self.values(), {"remote.enabled": False, "terminal.shell": "Command Prompt", "code.minimap": False})
+        chosen, other = ("Command Prompt", "WSL") if os.name == "nt" else ("bash", "sh")
+        self.user.write_text(json.dumps({"remote.enabled": False, "terminal.shell": chosen}), encoding="utf-8")
+        self.own.write_text(json.dumps({"remote.enabled": True, "remote.patience": 600, "terminal.shell": other, "code.minimap": False}), encoding="utf-8")
+        self.assertEqual(self.values(), {"remote.enabled": False, "terminal.shell": chosen, "code.minimap": False})
 
     def test_zoom_makes_the_whole_interface_larger_and_stays(self):
         def zoom(*keys):

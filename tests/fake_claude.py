@@ -59,7 +59,9 @@ SUMMARY = ("This session is being continued from a previous conversation that ra
 
 
 def in_shell(place, command):
-    """The line that starts it from a shell: Git Bash, which takes its children out of a job that lets it, or the one of Windows."""
+    """The line that starts it from a shell: Git Bash, which takes its children out of a job that lets it, or the one of Windows. On Linux it is sh."""
+    if os.name != "nt":
+        return ["sh", "-c", '"$@"; exit', "sh", *command]
     bash = pathlib.Path(shutil.which("git") or "git").parent.parent / "bin/bash.exe"
     return [*([str(bash), "-c", '"$@"; exit', "bash"] if place % 2 == 0 and bash.is_file() else [os.environ["COMSPEC"], "/c", "call"]), *command]
 

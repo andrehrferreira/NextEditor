@@ -1,6 +1,7 @@
 #include "settings/settings.h"
 #include "platform/crash_report.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -40,7 +41,9 @@ Json ToJson(const SettingValue& value) {
     return std::visit([](const auto& any) { return Json(any); }, value);
 }
 
-Setting ReadSetting(const Json& from) {
+/// What is different on one system stands in the setting under the name of the system.
+Setting ReadSetting(Json from) {
+    if (const Json own = from.value(kSystem, Json::object()); !own.empty()) from.update(own);
     constexpr std::string_view kTypes[] = {"switch", "number", "choice", "keys", "text"};
     Setting setting;
     setting.id = from.at("id"), setting.title = from.at("title"), setting.detail = from.at("detail");
@@ -49,7 +52,7 @@ Setting ReadSetting(const Json& from) {
     setting.type = static_cast<SettingType>(type - std::begin(kTypes));
     if (setting.type == SettingType::Number) setting.minimum = from.at("minimum"), setting.maximum = from.at("maximum"), setting.step = from.at("step"), setting.unit = from.at("unit");
     if (setting.type == SettingType::Choice) setting.options = from.at("options").get<std::vector<std::string>>();
-    setting.userOnly = from.value("userOnly", false);
+    setting.userOnly = from.value("userOnly", false), setting.isHidden = from.value("isHidden", false);
     const std::optional<SettingValue> standard = Fit(setting, from.at("default"));
     if (!standard) throw std::runtime_error(setting.id + " has a default that does not fit its type");
     setting.standard = *standard;

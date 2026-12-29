@@ -144,8 +144,6 @@ struct ChildProcess::State {
     pid_t process = -1;
     std::unique_ptr<PipeFeeder> input;
     int output = -1;
-    /// Kill ends what the program started too.
-    bool withChildren = false;
     bool isEnded = false;
     unsigned long code = 0;
     std::string pending;
@@ -156,7 +154,8 @@ struct ChildProcess::State {
     }
 
     ~State() {
-        if (IsRunning()) KillAndReap(process, withChildren);
+        // What it started goes too: no job of Windows takes that later, when the editor ends.
+        if (IsRunning()) KillAndReap(process, true);
         CloseDescriptor(output);
     }
 };
@@ -174,14 +173,14 @@ bool ChildProcess::StartWithChildren(const fs::path& program, const std::vector<
     return Begin(program, arguments, folder, variables, true, EndWithEditor);
 }
 
-bool ChildProcess::Begin(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder, const std::wstring& variables, bool withChildren, void (*hold)(void* process)) {
+bool ChildProcess::Begin(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder, const std::wstring& variables, bool, void (*hold)(void* process)) {
     m_state = std::make_unique<State>();
-    m_state->withChildren = withChildren;
     int childInput = -1, input = -1, childOutput = -1;
     pid_t process = -1;
     if (OpenPipe(childInput, input) && OpenPipe(m_state->output, childOutput)) {
         fcntl(input, F_SETPIPE_SZ, kPipeSize);
         process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = Lines(variables), .input = childInput, .output = childOutput, .errors = childOutput,
+                              .endSignal = SIGTERM, // when the editor breaks, the program can still end what it started
                               .hold = [hold](pid_t child) { hold(HandleOf(child)); }});
     }
     CloseDescriptor(childInput), CloseDescriptor(childOutput);
@@ -323,7 +322,11 @@ void ComeFirst(bool) {}
 
 unsigned long OwnId() { return static_cast<unsigned long>(getpid()); }
 
-fs::path OwnProgram() { return ExeOf(getpid()); }
+fs::path OwnProgram() {
+    // An update puts another file in this place while the editor runs, and Linux would say then that this one is deleted.
+    static const fs::path own = ExeOf(getpid());
+    return own;
+}
 
 fs::path FindPython() { return FindInPath("python3"); }
 

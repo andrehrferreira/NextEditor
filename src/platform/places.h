@@ -5,11 +5,17 @@
 
 namespace next {
 
-/// End of the name of a program.
+/// End of the name of a program, and the name of the system in settings/editor-default.json.
 #ifdef _WIN32
 inline constexpr const char* kProgramEnding = ".exe";
+inline constexpr const char* kSystem = "windows";
+/// What who looks after the computer decided for Claude Code.
+/// @ref https://code.claude.com/docs/en/managed-settings
+inline constexpr const char* kClaudeRules = "C:/Program Files/ClaudeCode/managed-settings.json";
 #else
 inline constexpr const char* kProgramEnding = "";
+inline constexpr const char* kSystem = "linux";
+inline constexpr const char* kClaudeRules = "/etc/claude-code/managed-settings.json";
 #endif
 
 /// A variable of this process, empty when it has none.
@@ -24,8 +30,11 @@ void ForgetVariable(const std::string& name);
 std::filesystem::path HomeFolder();
 /// Where programs keep what they remember of the person: %APPDATA%, or ~/.config. Empty when the computer does not say it.
 std::filesystem::path SettingsFolder();
-/// Looks for a program by its name without an ending, where the computer looks for the ones that a person types. Empty when there is
-/// none.
+/// Makes the folder for what the editor remembers, when it is missing, so that no other person can read it. The one of Windows is
+/// so already.
+void MakeOwnFolder(const std::filesystem::path& folder);
+/// Looks for a program by its name without an ending, in the folders of the variable PATH. Never in the current folder, which can be one
+/// that the person only opened to read. Empty when there is none.
 std::filesystem::path FindInPath(const std::string& name);
 
 } // namespace next

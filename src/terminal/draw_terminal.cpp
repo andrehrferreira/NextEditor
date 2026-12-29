@@ -600,7 +600,9 @@ void ClearTerminal(App& app) {
     shell.screen.ForgetPast();
     shell.from.reset();
     shell.followsEnd = true;
-    shell.console.Write(shell.kind.name == "Command Prompt" ? "\x1b" "cls\r" : "\x0c"); // the others know Ctrl+L
+    const std::string& name = shell.kind.name;
+    // The key that forgets a typed line, and the command. The other shells know Ctrl+L.
+    shell.console.Write(name == "Command Prompt" ? "\x1b" "cls\r" : name == "sh" || name == "dash" ? "\x15" "clear\r" : "\x0c");
 }
 
 void FindInTerminal(App& app) {

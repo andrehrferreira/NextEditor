@@ -85,6 +85,15 @@ std::string WriteWhole(const fs::path& file, const std::string& text) {
     return "";
 }
 
+bool CanWriteIn(const fs::path& folder) {
+    const fs::path file = folder / (".nexteditor-" + std::to_string(getpid()) + ".tmp");
+    const int descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (descriptor < 0) return false;
+    close(descriptor);
+    unlink(file.c_str());
+    return true;
+}
+
 FileTurn::FileTurn(const fs::path& file, unsigned long wait) {
     std::error_code problem;
     fs::create_directories(file.parent_path(), problem);
@@ -116,5 +125,7 @@ std::string PathText(const fs::path& path) {
 }
 
 fs::path PathFrom(const std::string& text) { return std::u8string(text.begin(), text.end()); }
+
+fs::path LongPath(const fs::path& path) { return path; }
 
 } // namespace next

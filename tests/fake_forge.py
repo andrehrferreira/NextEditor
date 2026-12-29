@@ -137,6 +137,8 @@ def main():
     server = world["servers"].get(host)
     if not server or server["program"] != program:
         fail(f"{program}: not logged in to {host}")
+    if os.name != "nt":
+        time.sleep(0.3)  # this program is over so soon on Linux that no frame of the window sees it at work
     trouble = server.get("trouble")
     if isinstance(trouble, (int, float)):
         time.sleep(trouble)

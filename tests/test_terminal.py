@@ -19,6 +19,7 @@ BRAZIL = 0x0416
 WINDOWS = os.environ.get("SystemRoot", "C:/Windows")
 # A shell that starts at once, and whose prompt is the same on every computer: that of cmd ends with a > and sh is told to.
 SHELL, JOIN, CLEAR = ("Command Prompt", "&", "cls") if os.name == "nt" else ("sh", ";", "clear")
+EMPTY = r'until "shell":"\n' if os.name == "nt" else 'until "shell":">"'  # cls leaves a line above the prompt
 PLAIN = ("--set", f"terminal.shell={SHELL}")
 os.environ["PS1"] = "> "
 MENU = 'click "##title/Terminal"', "wait 5"
@@ -115,7 +116,7 @@ class UseTest(FolderTest):
         self.assertEqual(self.play_remembering("run panel.terminal", "run panel.terminal", "wait 5", "state", extra=PLAIN)[0]["shellNames"], [SHELL, "server"])
 
     def test_clear_leaves_an_empty_screen(self):
-        before, after = self.shell("type echo first-line", "key enter", r"until \nfirst-line", "state", "run terminal.clear", r'until "shell":"\n', "until >", "state")
+        before, after = self.shell("type echo first-line", "key enter", r"until \nfirst-line", "state", "run terminal.clear", EMPTY, "until >", "state")
         self.assertIn("first-line", before["shell"])
         self.assertNotIn("first-line", after["shell"])
         self.assertIn(">", after["shell"])

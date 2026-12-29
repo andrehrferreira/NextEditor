@@ -2,6 +2,7 @@
 #include "platform/files.h"
 #include "platform/programs.h"
 #include <cwchar>
+#include <ranges>
 #include <windows.h>
 
 namespace next {
@@ -28,9 +29,16 @@ void ForgetVariable(const std::string& name) { SetEnvironmentVariableW(PathFrom(
 std::filesystem::path HomeFolder() { return PathFrom(Variable("USERPROFILE")); }
 std::filesystem::path SettingsFolder() { return PathFrom(Variable("APPDATA")); }
 
+void MakeOwnFolder(const std::filesystem::path&) {}
+
 std::filesystem::path FindInPath(const std::string& name) {
+    // Windows also takes an empty folder in PATH, or one without a drive, for a place in the current folder.
+    const std::wstring folders = PathFrom(Variable("PATH")).wstring();
+    std::wstring whole;
+    for (const auto each : std::views::split(folders, L';'))
+        if (const std::filesystem::path folder(std::wstring(each.begin(), each.end())); folder.is_absolute()) whole += folder.wstring() + L";";
     wchar_t found[MAX_PATH] = {};
-    const DWORD size = SearchPathW(nullptr, PathFrom(name + kProgramEnding).c_str(), nullptr, MAX_PATH, found, nullptr);
+    const DWORD size = whole.empty() ? 0 : SearchPathW(whole.c_str(), PathFrom(name + kProgramEnding).c_str(), nullptr, MAX_PATH, found, nullptr);
     return size && size < MAX_PATH ? std::filesystem::path(found) : std::filesystem::path();
 }
 
