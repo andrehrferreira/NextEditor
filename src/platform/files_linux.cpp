@@ -68,7 +68,9 @@ std::string WriteWhole(const fs::path& file, const std::string& text) {
     if (isThere && access(target.c_str(), W_OK) != 0) return Why();
     fs::path unfinished = target;
     unfinished += "." + std::to_string(getpid()) + ".new"; // another editor may be writing the same file
-    const int descriptor = open(unfinished.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+    unlink(unfinished.c_str()); // one that is left of an editor that broke, or that another person put there
+    // Until it has the rights of the old one, only the person can open it.
+    const int descriptor = open(unfinished.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, isThere ? 0600 : 0666);
     if (descriptor < 0) return "the file cannot be written";
     // The new file is the old one for who reads it: the same rights, and the same owner when Linux allows it.
     if (isThere) {

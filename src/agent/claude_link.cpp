@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
-#include <cwctype>
 #include <format>
 #include <random>
 
@@ -30,18 +29,17 @@ constexpr const char* kThrift =
     "When an agent hands back with a file of its state, start a new agent that reads that file, instead of sending the old one on.";
 
 /// Variables that belong to the Claude Code that started the editor, or that would choose another account.
-constexpr std::wstring_view kOthers[] = {L"CLAUDE", L"ANTHROPIC"};
+constexpr std::string_view kOthers[] = {"CLAUDE", "ANTHROPIC"};
 
-bool StartsWith(std::wstring_view text, std::wstring_view start) {
-    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](wchar_t a, wchar_t b) { return std::towupper(a) == static_cast<std::wint_t>(b); });
+bool StartsWith(std::string_view text, std::string_view start) {
+    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](unsigned char a, char b) { return std::toupper(a) == b; });
 }
 
 /// Without a folder, Claude Code also looks for its general file beside its folder and not inside, so that one is left out.
 std::wstring VariablesOf(const fs::path& account, bool hasHourCache, std::vector<std::wstring> more = {}) {
     std::vector<std::wstring> without;
     for (const std::string& each : AllVariables()) {
-        const std::wstring line = PathFrom(each).wstring();
-        if (std::ranges::any_of(kOthers, [&](std::wstring_view start) { return StartsWith(line, start); })) without.push_back(line.substr(0, line.find(L'=', 1)));
+        if (std::ranges::any_of(kOthers, [&](std::string_view start) { return StartsWith(each, start); })) without.push_back(PathFrom(each.substr(0, each.find('=', 1))).wstring());
     }
     if (!account.empty()) more.push_back(L"CLAUDE_CONFIG_DIR=" + fs::path(account).make_preferred().wstring());
     if (hasHourCache) more.emplace_back(L"CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h");

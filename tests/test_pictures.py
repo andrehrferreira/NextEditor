@@ -385,6 +385,13 @@ class MovingTest(PictureTest):
         self.assertEqual((state["pictureSize"], state["moments"], state["steps"], state["held"]), ([6000, 5000], 2, 0, 0))
         self.assertIn("Shown still", state["pictureStatus"])
 
+    @unittest.skipIf(os.name == "nt", "Windows reads it with its own program")
+    def test_part_that_is_larger_than_the_picture_is_not_read(self):
+        """A small file could ask for the memory of a large one with it, again and again."""
+        self.put("a.gif", gif(8, 8, (0, 0, 8, 8, 1, 2, 1, None), (0, 0, 64, 64, 2, 2, 1, None)))
+        state = self.play("open a.gif", READY, "wait 40", "state")[0]
+        self.assertEqual((state["pictureSize"], state["moment"]), ([8, 8], 0))
+
     def test_the_file_changes_while_it_plays(self):
         file = self.put("a.gif", blink(2, 2, 2))
         writer = threading.Timer(4, lambda: file.write_bytes(blink(2, 2, 2, 2, 2, size=(50, 40))))

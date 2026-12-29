@@ -297,6 +297,27 @@ class ExplorerFilesTest(FolderTest):
                                 "see Move?/Move", 'click "Move?/Move"', FILES_DONE, "state", "hold ctrl", 'drag "side/notes.txt" "side/src"', "release ctrl", FILES_DONE)
         self.assertEqual(self.tree(), {"notes.txt": "notes\n", "main.txt": "main\n", "src/notes.txt": "notes\n"})
 
+    @unittest.skipIf(os.name == "nt", "a name is always Unicode on Windows")
+    def test_file_with_a_name_that_is_not_utf8_is_pasted(self):
+        file = self.place / os.fsdecode(b"relat\xf3rio.txt")
+        file.write_text("old\n", encoding="utf-8")
+        self.play("see side/src", f"copied {file}", 'click "side/src"', "wait 5", "key ctrl+v", FILES_DONE)
+        self.assertEqual(self.tree()[f"src/{file.name}"], "old\n")
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "Windows has no folders of this kind, and root may do everything")
+    def test_copy_that_failed_leaves_nothing_of_folders_that_cannot_be_written(self):
+        outside = self.place / "outside"
+        for number in range(8):
+            self.addCleanup((outside / f"{number}").chmod, 0o755)
+            (outside / f"{number}").mkdir(parents=True)
+            (outside / f"{number}/x.txt").write_text("x\n", encoding="utf-8")
+            (outside / f"{number}").chmod(0o555)
+            (outside / f"closed {number}.txt").touch(0o000)
+        state = self.play("see side/src", f"copied {outside}", 'click "side/src"', "wait 5", "key ctrl+v", FILES_DONE, "state")[0]
+        self.assertIn("outside was not copied", state["log"])
+        self.assertEqual(self.tree(), {"notes.txt": "notes\n", "src/main.txt": "main\n"})
+        self.assertEqual([each.name for each in (self.folder / "src").iterdir()], ["main.txt"])
+
     def test_paste_waits_for_a_program_that_holds_the_clipboard(self):
         self.play("see side/src", 'right "side/notes.txt"', 'click "Cut"', FILES_DONE, "hold-clipboard 300", 'right "side/src"', 'click "Paste"', FILES_DONE)
         self.assertEqual(self.tree(), {"src/main.txt": "main\n", "src/notes.txt": "notes\n"})

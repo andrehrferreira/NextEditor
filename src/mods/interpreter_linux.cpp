@@ -10,7 +10,7 @@ bool HasPython() { return false; }
 
 // Nothing below is called while there is no Python.
 PythonTurn::PythonTurn() = default;
-PythonTurn::~PythonTurn() = default;
+PythonTurn::~PythonTurn() {}
 Outcome CallWatched(PyObject*, const PyRef&, double) { return {}; }
 PyRef HostFunction(const char*) { return {}; }
 void InterruptHarder() {}

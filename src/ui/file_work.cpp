@@ -1,5 +1,6 @@
 #include "ui/file_work.h"
 #include "app/app.h"
+#include "app/entry.h"
 #include "platform/files.h"
 #include "platform/host.h"
 #include "ui/icons.h"
@@ -34,7 +35,7 @@ fs::path PartOf(const fs::path& to) {
     static int number = 0;
     std::error_code unknown;
     fs::path part;
-    do part = to.parent_path() / (to.filename().wstring() + L".part" + std::to_wstring(++number));
+    do part = to, part += ".part" + std::to_string(++number);
     while (fs::exists(part, unknown));
     return part;
 }
@@ -166,7 +167,7 @@ void FileWork::Finish(App& app, const std::string& problem) {
     if (job.replaces) {
         // The person can write in it while a large copy goes on.
         if (const std::string dirty = DirtyIn(app, to); !dirty.empty()) return giveUp(dirty + " has changes that are not saved");
-        if (const std::string kept = app.host.MoveToBin(job.to); !kept.empty()) return giveUp(NameOf(job.to) + " did not go to the Recycle Bin, " + kept);
+        if (const std::string kept = app.host.MoveToBin(job.to); !kept.empty()) return giveUp(NameOf(job.to) + " did not go to " + kSystemWords.bin + ", " + kept);
         if (!job.isCopy) MoveDocuments(app, to, "");
     }
     if (job.part != job.to)
@@ -213,7 +214,7 @@ void FileWork::DrawQuestion(App& app) {
             ImGui::Spacing();
             isMoved = TextButton(icon::kCheck, "Move", true);
         } else {
-            ImGui::TextWrapped("%s is in %s already. If you replace it, the old one goes to the Recycle Bin.", NameOf(job.to).c_str(), place.c_str());
+            ImGui::TextWrapped("%s is in %s already. If you replace it, the old one goes to %s.", NameOf(job.to).c_str(), place.c_str(), kSystemWords.bin);
             if (m_jobs.size() > 1) ImGui::Spacing(), Checkbox("The same for the others", &m_isForAll);
             ImGui::Spacing();
             if (TextButton(icon::kCopy, "Keep Both", true)) answer = Answer::KeepBoth;

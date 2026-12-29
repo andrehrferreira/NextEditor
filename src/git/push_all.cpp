@@ -87,7 +87,7 @@ std::string PlainAddress(const std::string& address) {
 std::string WithoutLogins(std::string line) {
     for (size_t at = line.find("://"); at != std::string::npos; at = line.find("://", at + 3)) {
         const std::string_view before = std::string_view(line).substr(0, at);
-        const size_t start = at + 3, end = std::min(line.find_first_of("/ \t\"", start), line.size()), login = line.rfind('@', end);
+        const size_t start = at + 3, end = std::min(line.find_first_of("/ \t", start), line.size()), login = line.rfind('@', end);
         if ((before.ends_with("http") || before.ends_with("https")) && login != std::string::npos && login >= start) line.erase(start, login + 1 - start);
     }
     return line;

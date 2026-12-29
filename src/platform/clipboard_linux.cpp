@@ -306,6 +306,7 @@ private:
         const uint32_t size = static_cast<uint32_t>(data->size()), changes = XCB_EVENT_MASK_PROPERTY_CHANGE;
         xcb_change_window_attributes(m_connection, window, XCB_CW_EVENT_MASK, &changes);
         xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, property, m_incremental, 32, 1, &size);
+        std::erase_if(m_transfers, [&](const Transfer& each) { return each.window == window && each.property == property; }); // it gave up and asks again
         m_transfers.push_back({window, property, form, data, 0, std::chrono::steady_clock::now()});
         return true;
     }
@@ -318,9 +319,9 @@ private:
         xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, found->window, found->property, found->form, 8, static_cast<uint32_t>(size), found->data->data() + found->from);
         found->from += size, found->since = std::chrono::steady_clock::now();
         if (size) return;
-        const uint32_t nothing = 0;
-        xcb_change_window_attributes(m_connection, found->window, XCB_CW_EVENT_MASK, &nothing);
         m_transfers.erase(found);
+        const uint32_t nothing = 0;
+        if (std::ranges::find(m_transfers, change.window, &Transfer::window) == m_transfers.end()) xcb_change_window_attributes(m_connection, change.window, XCB_CW_EVENT_MASK, &nothing);
     }
 
     size_t PartSize() const { return std::min(kLargestPart, size_t{xcb_get_maximum_request_length(m_connection)} * 4 - 64); }

@@ -4,6 +4,7 @@
 #include "app/app.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include <algorithm>
 #include <format>
 #include <ranges>
@@ -180,7 +181,7 @@ void OpenLink(App& app, const std::string& link) {
         return;
     }
     // "src/a.cpp:12", "src/a.cpp:12-20" or "src/a.cpp#L12"
-    std::string path = link.starts_with("file:///") ? link.substr(8) : link;
+    std::string path = link.starts_with("file:///") ? link.substr(kFileStart.size()) : link;
     int line = 0;
     if (const size_t mark = path.find("#L"); mark != std::string::npos) line = std::atoi(path.c_str() + mark + 2), path.resize(mark);
     if (const size_t mark = path.rfind(':'); mark != std::string::npos && mark > 1 && mark + 1 < path.size() && std::isdigit(static_cast<unsigned char>(path[mark + 1]))) line = std::atoi(path.c_str() + mark + 1), path.resize(mark);

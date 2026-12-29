@@ -218,13 +218,14 @@ int WriteCrashReport(const std::string& request, const fs::path& log, const fs::
     const fs::path folder = log.parent_path().parent_path() / "crashes" / std::format("{}_{:02}-{:02}-{:02}_{}", day, local.tm_hour, local.tm_min, local.tm_sec, broken.processId);
     std::error_code problem;
     fs::create_directories(folder, problem);
+    fs::permissions(folder, fs::perms::owner_all, problem); // the log is only for the person
 
     const std::vector<std::string> stack = ReadStack(broken);
     const std::string where = WhereItBroke(stack);
     WriteText(folder / "crash.txt", std::format("{} {:02}:{:02}:{:02}", day, local.tm_hour, local.tm_min, local.tm_sec), WhatHappened(broken), where, stack, log);
     CopyLog(folder, log);
     kill(broken.processId, SIGKILL); // its frozen window goes away before the question
-    KeepNewestReports(log.parent_path().parent_path() / "crashes");
+    KeepNewestReports(log.parent_path().parent_path());
     return broken.quiet || OfferToOpenAgain(folder, where, opened, carried) ? EXIT_SUCCESS : kStaysClosed;
 }
 

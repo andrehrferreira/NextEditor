@@ -6,6 +6,7 @@
 #include "code/editor_picture.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/programs.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
@@ -223,10 +224,11 @@ float PreviewEditor::ScrollWith(CodeEditor* code) {
 // ─── Links and pictures ─────────────────────────────────────────────────────
 
 fs::path PreviewEditor::FileOf(const App& app, std::string address) const {
-    if (address.starts_with("file:///")) address.erase(0, 8);
+    const bool isWhole = address.starts_with("file:///");
+    if (isWhole) address.erase(0, kFileStart.size());
     // A name of another computer is not asked for either: Windows would send who the person is with it.
     if (address.empty() || address.contains("://") || address.starts_with("data:") || (address.size() > 1 && IsSlash(address[0]) && IsSlash(address[1]))) return {};
-    if (IsSlash(address[0])) return app.Resolve(address.substr(1)); // from the open folder, as GitHub does
+    if (IsSlash(address[0]) && !(isWhole && PathFrom(address).is_absolute())) return app.Resolve(address.substr(1)); // from the open folder, as GitHub does
     return (app.Resolve(m_path).parent_path() / PathFrom(address)).lexically_normal();
 }
 

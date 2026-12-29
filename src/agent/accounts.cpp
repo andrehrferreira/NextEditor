@@ -174,10 +174,11 @@ std::vector<fs::path> Accounts::Offers() const {
     if (m_home.empty()) return {};
     std::vector<fs::path> folders = {m_home / kOwnFolder};
     if (m_isOwnHome) folders.push_back(GivenFolder());
-    const size_t others = folders.size();
+    std::vector<fs::path> others;
     std::error_code problem;
-    for (const fs::directory_entry& entry : fs::directory_iterator(m_home / kOtherFolders, problem)) folders.push_back(entry.path());
-    if (!*kProgramEnding) std::ranges::sort(folders.begin() + static_cast<std::ptrdiff_t>(others), folders.end()); // Windows gives them by name
+    for (const fs::directory_entry& entry : fs::directory_iterator(m_home / kOtherFolders, problem)) others.push_back(entry.path());
+    if (!*kProgramEnding) std::ranges::sort(others); // Windows gives them by name
+    folders.insert(folders.end(), others.begin(), others.end());
     std::vector<fs::path> offers;
     for (const fs::path& folder : folders) {
         const bool isKnown = std::ranges::any_of(m_all, [&](const auto& account) { return IsSame(FolderOf(*account), folder); }) || std::ranges::any_of(offers, [&](const fs::path& other) { return IsSame(other, folder); });

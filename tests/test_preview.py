@@ -116,6 +116,11 @@ class LinkTest(PreviewTest):
         state = self.show("[Code](src/a.py#L3)\n", 'click "Code"', "wait 10")
         self.assertEqual((state["document"], state["line"]), ("src/a.py", 3))
 
+    def test_address_of_a_file_opens_it(self):
+        self.write("src/a.py", "one = 1\ntwo = 2\nthree = 3\n")
+        state = self.show(f"[Code]({(self.folder / 'src/a.py').as_uri()}#L3)\n", 'click "Code"', "wait 10")
+        self.assertEqual((state["document"], state["line"]), ("src/a.py", 3))
+
     def test_link_to_nothing_is_said(self):
         self.assertIn("no title", self.show("[Down](#nowhere)\n", 'click "Down"', "wait 10")["log"])
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace next {
@@ -9,12 +10,15 @@ namespace next {
 #ifdef _WIN32
 inline constexpr const char* kProgramEnding = ".exe";
 inline constexpr const char* kSystem = "windows";
+/// What stands before the path in the address of a file, such as file:///C:/a.txt or file:///home/a.txt.
+inline constexpr std::string_view kFileStart = "file:///";
 /// What who looks after the computer decided for Claude Code.
 /// @ref https://code.claude.com/docs/en/managed-settings
 inline constexpr const char* kClaudeRules = "C:/Program Files/ClaudeCode/managed-settings.json";
 #else
 inline constexpr const char* kProgramEnding = "";
 inline constexpr const char* kSystem = "linux";
+inline constexpr std::string_view kFileStart = "file://";
 inline constexpr const char* kClaudeRules = "/etc/claude-code/managed-settings.json";
 #endif
 

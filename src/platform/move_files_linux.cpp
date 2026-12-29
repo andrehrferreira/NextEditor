@@ -79,6 +79,17 @@ std::string CopyInside(const fs::path& from, const fs::path& to, CopyWork& work)
     return S_ISREG(about.st_mode) ? CopyFile(from, to, work) : "it is not a file";
 }
 
+/// A copy that is not whole can have folders where nothing can be written, so nothing in them could be deleted.
+void OpenFolders(const fs::path& root) {
+    std::error_code problem;
+    if (!fs::is_directory(fs::symlink_status(root, problem))) return;
+    chmod(root.c_str(), 0700);
+    for (fs::recursive_directory_iterator each(root, problem), end; !problem && each != end; each.increment(problem)) {
+        std::error_code unknown;
+        if (fs::is_directory(each->symlink_status(unknown))) chmod(each->path().c_str(), 0700);
+    }
+}
+
 bool IsThere(const fs::path& path) {
     std::error_code unknown;
     return fs::exists(fs::symlink_status(path, unknown));
@@ -99,7 +110,7 @@ std::string CopyOnDisk(const fs::path& from, const fs::path& to, CopyWork& work)
     if (IsThere(to)) return std::strerror(EEXIST);
     std::string problem = CopyInside(from, to, work);
     std::error_code unknown;
-    if (!problem.empty()) fs::remove_all(to, unknown);
+    if (!problem.empty()) OpenFolders(to), fs::remove_all(to, unknown);
     return problem;
 }
 

@@ -150,7 +150,8 @@ private:
 
     bool Read() {
         const GifFile::Frame& frame = m_gif.Frames()[m_at];
-        if (uint64_t{frame.width} * frame.height > kMostPixels || !m_gif.Read(frame, m_part)) return false;
+        // Many parts that are far larger than the picture would take the memory and the processor for nothing that is seen.
+        if (frame.width > Width() || frame.height > Height() || !m_gif.Read(frame, m_part)) return false;
         // A time that is too short to be meant is a tenth of a second, as in the browsers.
         const int time = static_cast<int>(frame.delay) * 10;
         m_milliseconds = time <= 10 ? 100 : time;

@@ -21,17 +21,6 @@ constexpr const char* kConfig = ".rulebook/rulebook.json";
 /// the agents of the folder. Whoever wants that says so there.
 constexpr const char* kFirstConfig = R"({"permissions": {"autoApprove": false}})";
 
-/// Without the current folder, which can be one that the person only opened to read.
-fs::path InPath(const std::string& name) {
-    const std::string folders = Variable("PATH");
-    for (const auto part : std::views::split(folders, *kProgramEnding ? ';' : ':')) {
-        const fs::path folder = PathFrom(std::string(part.begin(), part.end()));
-        std::error_code problem;
-        if (folder.is_absolute() && fs::is_regular_file(folder / name, problem)) return folder / name;
-    }
-    return {};
-}
-
 bool Exists(const fs::path& path) {
     std::error_code problem;
     return fs::exists(path, problem);
@@ -55,14 +44,14 @@ std::vector<int> NodeVersion(const fs::path& folder) {
 std::vector<NpmPlace> NpmPlaces() {
     std::vector<NpmPlace> places;
     if (*kProgramEnding) { // Windows has the programs beside node_modules
-        for (const fs::path& folder : {InPath("rulebook.cmd").parent_path(), SettingsFolder() / "npm"})
+        for (const fs::path& folder : {FindFileInPath("rulebook.cmd").parent_path(), SettingsFolder() / "npm"})
             if (folder.is_absolute()) places.push_back({folder, folder});
         return places;
     }
     const auto add = [&](const fs::path& prefix) {
         if (prefix.is_absolute()) places.push_back({prefix / "lib", prefix / "bin"});
     };
-    add(InPath("rulebook").parent_path().parent_path());
+    add(FindFileInPath("rulebook").parent_path().parent_path());
     add(HomeFolder() / ".local");
     // nvm adds its Node to PATH in the shell, which an editor opened from the menu never went through.
     const std::string given = Variable("NVM_DIR");
@@ -214,7 +203,7 @@ RulebookProgram FindRulebook() {
         const std::string version = ReadObject(package / "package.json").value("version", "");
         if (version.empty() || !Exists(package / "dist/index.js")) continue;
         const std::string node = std::string("node") + kProgramEnding;
-        program.node = Exists(place.programs / node) ? place.programs / node : InPath(node);
+        program.node = Exists(place.programs / node) ? place.programs / node : FindFileInPath(node);
         if (program.node.empty()) continue;
         program.package = package, program.version = version;
         break;

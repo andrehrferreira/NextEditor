@@ -6,6 +6,7 @@
 #include "agent/tool_look.h"
 #include "app/app.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
@@ -119,7 +120,7 @@ std::vector<std::string> PicturesNamed(const App& app, const std::string& text) 
         std::string word = text.substr(at, end - at);
         at = end;
         while (!word.empty() && std::string_view(".,:;!?").find(word.back()) != std::string_view::npos) word.pop_back();
-        if (word.starts_with("file:///")) word.erase(0, 8);
+        if (word.starts_with("file:///")) word.erase(0, kFileStart.size());
         if (word.empty() || !CanSeeFile(PathFrom(word))) continue;
         std::error_code problem;
         const std::filesystem::path file = app.chat.Folder() / PathFrom(word);
