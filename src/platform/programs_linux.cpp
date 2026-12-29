@@ -101,7 +101,7 @@ std::vector<std::string> ArgumentsOfProcess(pid_t process) {
 std::string Utf8(std::wstring_view text) {
     std::string result;
     for (const wchar_t letter : text) {
-        const auto code = static_cast<uint32_t>(letter);
+        const auto code = static_cast<uint32_t>(letter); // a wchar_t has 4 bytes here. NOLINT(bugprone-signed-char-misuse)
         // A byte that was not UTF-8 travels as one of these, and comes back as it was.
         if (code >= 0xDC80 && code <= 0xDCFF) result += static_cast<char>(code - 0xDC00);
         else if (code < 0x80) result += static_cast<char>(code);

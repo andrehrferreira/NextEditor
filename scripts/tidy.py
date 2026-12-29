@@ -15,18 +15,26 @@ import sys
 
 from tools import ROOT, TURN, find_zig, tool, turn
 
-DEFINES = ("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "IMGUI_ENABLE_TEST_ENGINE", "_WIN32_WINNT=0x0a00", "__MSVCRT_VERSION__=0xE00", "Py_LIMITED_API=0x030D0000",
+WINDOWS = ("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0a00", "__MSVCRT_VERSION__=0xE00")
+DEFINES = ("IMGUI_ENABLE_TEST_ENGINE", "Py_LIMITED_API=0x030D0000",
            # What Zig says to its own copy of the library of C++.
            "_LIBCPP_ABI_VERSION=1", "_LIBCPP_ABI_NAMESPACE=__1", "_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE", "_LIBCPP_HAS_THREADS=1", "_LIBCPP_HAS_MONOTONIC_CLOCK=1", "_LIBCPP_HAS_MUSL_LIBC=0",
            "_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=0", "_LIBCPP_HAS_FILESYSTEM=1", "_LIBCPP_HAS_RANDOM_DEVICE=1", "_LIBCPP_HAS_LOCALIZATION=1", "_LIBCPP_HAS_UNICODE=1", "_LIBCPP_HAS_WIDE_CHARACTERS=1", "_LIBCPP_PSTL_BACKEND_SERIAL")
 THIRDPARTY = ("imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann")
+LINUX = "_linux.cpp"  # the end of the name of a file that only Linux builds, so only Linux has what it includes
+PACKAGES = ("glfw3", "gl", "x11", "xcb", "libcurl")
 
 
-def flags():
+def flags(is_linux):
     library = Path(re.search(r'lib_dir["\s=:]+"([^"]+)"', subprocess.run([find_zig(), "env"], capture_output=True, encoding="utf-8", check=True).stdout)[1].replace("\\\\", "\\"))
-    system = [library / each for each in ("libcxx/include", "libcxxabi/include", "include", "libc/include/x86_64-windows-any", "libc/include/any-windows-any")]
+    of_system = ("x86-linux-gnu", "generic-glibc", "x86-linux-any", "any-linux-any") if is_linux else ("x86_64-windows-any", "any-windows-any")
+    system = [library / each for each in ("libcxx/include", "libcxxabi/include", "include", *(f"libc/include/{each}" for each in of_system))]
     system += [ROOT / "thirdparty" / each for each in THIRDPARTY]
-    return ["--target=x86_64-w64-windows-gnu", "-std=c++23", "-nostdinc", "-nostdinc++", "-I", str(ROOT / "src"), *(part for folder in system for part in ("-isystem", str(folder))), *(f"-D{name}" for name in DEFINES)]
+    target, defines, packages = "x86_64-w64-windows-gnu", (*WINDOWS, *DEFINES), []
+    if is_linux:
+        target, defines = "x86_64-linux-gnu", ("_GNU_SOURCE", "__GLIBC_MINOR__=39", *DEFINES)  # the one of Ubuntu 24.04
+        packages = [*subprocess.run(["pkg-config", "--cflags", *PACKAGES], capture_output=True, encoding="utf-8", check=True).stdout.split(), "-idirafter", "/usr/include"]
+    return [f"--target={target}", "-std=c++23", "-nostdinc", "-nostdinc++", "-I", str(ROOT / "src"), *(part for folder in system for part in ("-isystem", str(folder))), *(f"-D{name}" for name in defines), *packages]
 
 
 def changed():
@@ -37,10 +45,12 @@ def changed():
 def main():
     names = sys.argv[1:]
     files = sorted(file.relative_to(ROOT).as_posix() for file in (ROOT / "src").rglob("*.cpp")) if names == ["--all"] else names or changed()
-    tidy, options = tool("clang-tidy"), flags()
+    if os.name == "nt":
+        files = [file for file in files if not file.endswith(LINUX)]
+    tidy, options = tool("clang-tidy"), {is_linux: flags(is_linux) for is_linux in {file.endswith(LINUX) for file in files}}
 
     def look(file):
-        done = subprocess.run([tidy, "--quiet", file, "--", *options], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace")
+        done = subprocess.run([tidy, "--quiet", file, "--", *options[file.endswith(LINUX)]], cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace")
         return file, done.returncode, done.stdout
 
     wrong, said = [], set()

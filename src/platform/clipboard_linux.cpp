@@ -126,7 +126,7 @@ private:
             XFree(value);
             from += static_cast<long>(count * format / 32);
         }
-        XDeleteProperty(m_display, m_window, m_property);
+        if (found) XDeleteProperty(m_display, m_window, m_property); // else the next part, which can arrive just now, would be lost
         XFlush(m_display);
         return found;
     }
@@ -294,7 +294,7 @@ private:
             std::vector<xcb_atom_t> forms{m_targets};
             for (const auto& [each, data] : m_copied) forms.push_back(each);
             xcb_change_property(m_connection, XCB_PROP_MODE_REPLACE, window, property, XCB_ATOM_ATOM, 32, static_cast<uint32_t>(forms.size()), forms.data());
-            return m_copied.size() > 0;
+            return !m_copied.empty();
         }
         const auto found = std::ranges::find(m_copied, form, &std::pair<xcb_atom_t, Data>::first);
         if (found == m_copied.end()) return false;

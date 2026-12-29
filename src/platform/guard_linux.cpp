@@ -11,6 +11,7 @@ std::unique_ptr<GuardSenses> SensesFromFile(const std::filesystem::path&) { retu
 Guard::Guard() = default;
 Guard::~Guard() = default;
 
+// The one of Windows keeps the function. NOLINTNEXTLINE(performance-unnecessary-value-param)
 void Guard::Open(const std::string&, const GuardLimits&, std::unique_ptr<GuardSenses>, std::function<void(std::string_view)>) {}
 void Guard::Update(const GuardLimits&) {}
 void Guard::Close() {}

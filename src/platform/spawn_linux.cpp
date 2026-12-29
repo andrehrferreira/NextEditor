@@ -143,6 +143,7 @@ std::vector<char*> Pointers(std::vector<std::string>& texts) {
 
 bool ReadReport(int pipe, Report& report) {
     ssize_t read = 0;
+    // The child answers at once, or its end closes the pipe. NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection)
     while ((read = ::read(pipe, &report, sizeof report)) < 0 && errno == EINTR) {
     }
     return read == sizeof report;

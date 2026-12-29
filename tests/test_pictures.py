@@ -8,8 +8,8 @@ from ctypes import wintypes
 import functools
 import json
 import os
-import re
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess

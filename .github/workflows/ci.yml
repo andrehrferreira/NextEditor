@@ -46,6 +46,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libglfw3-dev libgl-dev libx11-dev libcurl4-openssl-dev
       - run: pip install -r scripts/requirements-lint.txt
       - run: python scripts/tidy.py --all
 

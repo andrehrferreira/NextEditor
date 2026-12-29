@@ -119,7 +119,10 @@ fs::path FreeName(const fs::path& file) {
     const bool isFolder = fs::is_directory(file, unknown);
     const std::string name = (isFolder ? file.filename() : file.stem()).string() + " copy", end = isFolder ? "" : file.extension().string();
     for (int number = 1;; ++number) {
-        const fs::path free = file.parent_path() / (name + (number > 1 ? " " + std::to_string(number) : "") + end);
+        std::string next = name;
+        if (number > 1) next += " " + std::to_string(number);
+        next += end;
+        const fs::path free = file.parent_path() / next;
         if (!IsThere(free)) return free;
     }
 }

@@ -4,6 +4,7 @@
 namespace next {
 
 /// There is no nexthost on Linux yet. A window has none, as when the person does not want one, so nothing shows a problem.
+// What the one of Windows keeps is only passed here. NOLINTBEGIN(performance-unnecessary-value-param)
 
 HostLink::HostLink() = default;
 HostLink::~HostLink() = default;
@@ -20,5 +21,7 @@ void HostLink::StartAgain() {}
 unsigned long HostLink::Process() const { return 0; }
 
 void HostLink::Ask(std::string, Json, std::function<void(Json answer, std::string problem)> reply) { reply(nullptr, "The host is not running"); }
+
+// NOLINTEND(performance-unnecessary-value-param)
 
 } // namespace next
