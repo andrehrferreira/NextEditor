@@ -100,7 +100,7 @@ void Say(Report::Kind kind, int value) {
 
     if (setsid() < 0) Fail();
     if (plan.isApart) {
-        const pid_t between = getpid(), apart = fork();
+        const pid_t between = getpid(), apart = _Fork(); // fork would run handlers that may wait for another thread
         if (apart < 0) Fail();
         if (apart > 0) {
             Say(Report::Process, apart);

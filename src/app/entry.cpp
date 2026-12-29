@@ -15,6 +15,10 @@ const SystemWords kSystemWords = {
     .noMenu = "Windows has none",
     .sessionEnds = "Windows ends the session",
     .graphics = "Direct3D 11 is required.",
+    .bin = "the Recycle Bin",
+    .moveToBin = "Move to Recycle Bin",
+    .reveal = "Reveal in File Explorer",
+    .agentLimit = ". Click for the settings, where Agent has the limit",
 };
 
 /// A program with a window starts without a terminal, so it takes the one of its parent. There is none after a double click.

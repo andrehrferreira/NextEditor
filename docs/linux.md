@@ -26,10 +26,11 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 
 | On Windows | On Linux |
 |---|---|
-| Mods | Not loaded. Plugins, which run in their own process, work |
+| Mods | Not loaded, and not shown in Plugins. Plugins, which run in their own process, work |
 | Vault for the passphrases of SSH keys | The agent of the desktop, such as the one of GNOME, keeps them |
 | Restart to update | Run `scripts/install_linux.sh` again |
 | Ceilings of processor, memory and programs for the agents | The agents have no ceiling |
+| All that an agent started ends with the editor | What it put in a session of its own, as with `setsid`, goes on. When the editor is killed, only the agent itself is told to end |
 | Restart Editor for every window | Only the window where you ask |
 | Import of the terminal from the settings of VS Code | The other settings come, the profile of the terminal does not |
 | nexthost | Not built |

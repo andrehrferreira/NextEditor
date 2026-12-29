@@ -29,6 +29,8 @@ void ForgetVariable(const std::string& name) { SetEnvironmentVariableW(PathFrom(
 std::filesystem::path HomeFolder() { return PathFrom(Variable("USERPROFILE")); }
 std::filesystem::path SettingsFolder() { return PathFrom(Variable("APPDATA")); }
 
+void MakeOwnFolder(const std::filesystem::path&) {}
+
 std::filesystem::path FindInPath(const std::string& name) {
     // Windows also takes an empty folder in PATH, or one without a drive, for a place in the current folder.
     const std::wstring folders = PathFrom(Variable("PATH")).wstring();

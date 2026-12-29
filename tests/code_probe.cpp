@@ -9,12 +9,15 @@
 #include "platform/json_text.h"
 #include "settings/settings.h"
 #include <cstdio>
-#include <fcntl.h>
-#include <io.h>
 #include <iostream>
 #include <iterator>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 using namespace next;
 
@@ -22,7 +25,9 @@ void next::WriteLog(std::string_view, std::string_view, std::string_view) {}
 
 int main(int count, char** given) {
     const std::string what = count > 1 ? given[1] : "", name = count > 2 ? given[2] : "";
+#ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
+#endif
     const std::string text{std::istreambuf_iterator<char>(std::cin), {}};
     SettingSection section{"Code", {}};
     Setting indent;

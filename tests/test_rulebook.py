@@ -17,7 +17,8 @@ from editor import ROOT
 # scripts/test.py runs each class in a process of its own, at the same time, so each class has a folder of its own.
 PLACES = ROOT / "zig-out/tests/rulebook"
 SOURCES = ["tests/rulebook_probe.cpp", "src/rulebook/rulebook_program.cpp", "src/rulebook/lessons.cpp",
-           "src/platform/process.cpp", "src/platform/files.cpp", "src/platform/json_text.cpp"]
+           "src/platform/process.cpp", "src/platform/places.cpp", "src/platform/programs.cpp", "src/platform/files.cpp",
+           "src/platform/json_text.cpp"]
 MINE = "# Mine\n\n- never touch the ação table\n"
 
 
@@ -31,7 +32,7 @@ def build(program, sources):
     system = ["-target", "x86_64-windows-gnu", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
     if os.name != "nt":
         own = [(source, source.replace(".cpp", "_linux.cpp")) for source in sources]
-        system, sources = [], [linux if (ROOT / linux).exists() else source for source, linux in own]
+        system, sources = [], [linux if (ROOT / linux).exists() else source for source, linux in own] + ["src/platform/spawn_linux.cpp"]
     subprocess.run([zig(), "c++", *system, "-std=c++23", "-O1", "-Isrc", "-isystem", "thirdparty/nlohmann", "-isystem", "thirdparty/imgui",
                     *sources, "-o", program], cwd=ROOT, check=True)
 
@@ -117,6 +118,13 @@ class PlaceTest(RulebookTest):
 
     def test_folder_that_cannot_be_written_is_refused(self):
         folder = self.folder()
+        if os.name != "nt":
+            if os.geteuid() == 0:
+                self.skipTest("root writes everywhere")
+            folder.chmod(0o500)
+            self.addCleanup(folder.chmod, 0o700)
+            self.assertIn("cannot be written", self.ask("look", folder)["never"])
+            return
         subprocess.run(["icacls", folder, "/deny", "*S-1-1-0:(WD)"], check=True, capture_output=True)
         try:
             self.assertIn("cannot be written", self.ask("look", folder)["never"])

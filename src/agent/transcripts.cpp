@@ -90,6 +90,7 @@ std::vector<fs::path> ProjectFolders(const fs::path& account, const fs::path& fo
     constexpr size_t kWholeName = 200;
     const std::string name = ProjectName(folder);
     std::error_code problem;
+    // The name has the whole path of the project in it.
     const fs::path projects = LongPath(account / "projects");
     if (name.size() <= kWholeName) return {projects / PathFrom(name)};
     std::vector<fs::path> folders;

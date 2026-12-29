@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <pwd.h>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace next {
@@ -36,6 +37,12 @@ fs::path SettingsFolder() {
     if (const fs::path given = PathFrom(Variable("XDG_CONFIG_HOME")); given.is_absolute()) return given;
     const fs::path home = HomeFolder();
     return home.empty() ? home : home / ".config";
+}
+
+void MakeOwnFolder(const fs::path& folder) {
+    std::error_code problem;
+    fs::create_directories(folder.parent_path(), problem);
+    mkdir(folder.c_str(), 0700);
 }
 
 fs::path FindInPath(const std::string& name) {

@@ -436,6 +436,7 @@ int RunEditor(const std::vector<std::string>& given) {
     if (!arguments.action.empty()) return RunAction(arguments);
 
     const fs::path store = StoreOf(arguments), reports = ReportsOf(store);
+    if (!store.empty()) next::MakeOwnFolder(store);
     next::StartCrashReports(reports, arguments.window.hidden);
     if (arguments.root.empty()) return Refuse(arguments, std::string("The files that come with the editor were not found: ") + kDefaults);
     next::SessionStore sessions(store);

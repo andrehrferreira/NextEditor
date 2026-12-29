@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "app/commands.h"
+#include "app/entry.h"
 #include "app/panels.h"
 #include "platform/files.h"
 #include "platform/host.h"
@@ -225,7 +226,7 @@ void DrawDiscard(App& app, ChangesState& state) {
     if (ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
         const size_t count = state.discarding.size();
         ImGui::TextWrapped("%s", count == 1 ? ("The changes in " + state.discarding.front().path + " are lost forever.").c_str() : std::format("The changes in {} files are lost forever.", count).c_str());
-        if (std::ranges::contains(state.discarding, '?', &GitChange::status)) Muted("Files that git does not know yet go to the Recycle Bin.");
+        if (std::ranges::contains(state.discarding, '?', &GitChange::status)) Muted(std::format("Files that git does not know yet go to {}.", kSystemWords.bin).c_str());
         ImGui::Spacing();
         if (TextButton(icon::kUndo2, "Discard", true)) Discard(app, state.discarding), isOver = true;
         ImGui::SameLine();

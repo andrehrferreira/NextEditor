@@ -26,6 +26,8 @@ struct Setting {
     std::vector<std::string> options;
     /// Counts only from the file of the user: a folder from somebody else must not decide what an agent may do.
     bool userOnly = false;
+    /// Does nothing on this system, so the screen leaves it out.
+    bool isHidden = false;
 };
 
 struct SettingSection {

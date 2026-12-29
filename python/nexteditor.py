@@ -68,9 +68,23 @@ def open_channel(name):
         return connection.makefile("rwb", buffering=0)  # which keeps the socket open until it is closed
 
 
+def is_running(process):
+    """Always true on Windows, which takes a pipe away with its process. The file of a socket stays after an editor that was killed."""
+    if os.name == "nt":
+        return True
+    try:
+        os.kill(process, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # it runs, and is of another person
+    return True
+
+
 def processes():
     """Processes of the editors that are open."""
-    return sorted(int(name[len(PREFIX):]) for name in channels() if name.startswith(PREFIX) and name[len(PREFIX):].isdigit())
+    found = sorted(int(name[len(PREFIX):]) for name in channels() if name.startswith(PREFIX) and name[len(PREFIX):].isdigit())
+    return [process for process in found if is_running(process)]
 
 
 def is_same(one, other):

@@ -100,6 +100,7 @@ std::vector<fs::path> FilesIn(const fs::path& folder, std::string_view ending) {
     std::error_code problem;
     for (fs::directory_iterator each(folder, problem), end; !problem && each != end; each.increment(problem))
         if (PathText(each->path().filename()).ends_with(ending)) files.push_back(each->path());
+    if (!*kProgramEnding) std::ranges::sort(files); // Windows gives them by name
     return files;
 }
 

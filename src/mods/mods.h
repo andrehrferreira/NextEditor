@@ -1,6 +1,7 @@
 #pragma once
 #include "mods/mod_agents.h"
 #include "mods/python_object.h"
+#include "platform/places.h"
 #include "plugins/plugins.h"
 #include <memory>
 #include <optional>
@@ -9,6 +10,9 @@
 #include <vector>
 
 namespace next {
+
+/// Mods run only on Windows for now. Elsewhere no file of them is read, and nothing on the screen offers them.
+inline constexpr bool kHasMods = *kProgramEnding != 0;
 
 class App;
 struct ModVersion;

@@ -1,5 +1,6 @@
 #include "plugins/editor_plugins.h"
 #include "app/app.h"
+#include "app/entry.h"
 #include "mods/mods_page.h"
 #include "platform/host.h"
 #include "ui/icons.h"
@@ -121,7 +122,7 @@ void PluginsEditor::DrawList(App& app) {
     ImGui::Spacing();
     if (app.HasFolder() && Section("In this folder")) DrawGroup(app, PluginPlace::Folder);
     if (Section("Yours")) DrawGroup(app, PluginPlace::User);
-    if (Section("Mods")) DrawModRows(app, m_filter, m_selected);
+    if (kHasMods && Section("Mods")) DrawModRows(app, m_filter, m_selected);
 }
 
 void PluginsEditor::DrawGroup(App& app, PluginPlace place) {
@@ -186,7 +187,7 @@ void PluginsEditor::DrawRemoval(App& app) {
     ImGui::SetNextWindowSize({Px(500), 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kDialogMargin), Px(metric::kDialogMargin)));
     if (ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextWrapped("The folder of %s goes to the Recycle Bin: %s", plugin->name.c_str(), plugin->folder.c_str());
+        ImGui::TextWrapped("The folder of %s goes to %s: %s", plugin->name.c_str(), kSystemWords.bin, plugin->folder.c_str());
         ImGui::Spacing();
         bool isDone = ImGui::Shortcut(ImGuiKey_Escape);
         if (TextButton(icon::kTrash2, "Remove", true)) app.plugins.Remove(app, std::string(m_removing)), isDone = true;

@@ -2,6 +2,7 @@
 #include "agent/model_menu.h"
 #include "app/app.h"
 #include "app/commands.h"
+#include "app/entry.h"
 #include "app/panels.h"
 #include "code/editor_code.h"
 #include "platform/agent_ceiling.h"
@@ -310,9 +311,9 @@ void DrawStatusBar(App& app) {
         if (StatusButton("problems", Labeled(icon::kCircleX, std::to_string(CountProblems(app))), TitleWithKeys("panel.problems"))) RunCommand(app, "panel.problems");
         DrawAccountStatus(app);
         if (const std::string& used = GetAgentCeiling().Text(); !used.empty()) {
-            const bool opens = StatusButton("agent-cpu", used, "What the agents of all the windows use of the processors of this computer, with the programs that they start. Click for the settings, where Agent has the limit");
+            const bool opens = StatusButton("agent-cpu", used, std::string("What the agents of all the windows use of the processors of this computer, with the programs that they start") + kSystemWords.agentLimit);
             NameItem(used);
-            if (opens) RunCommand(app, "tools.settings");
+            if (opens && *kSystemWords.agentLimit) RunCommand(app, "tools.settings");
         }
         if (app.link.Now() == HostLink::State::Stopped) {
             const bool starts = StatusButton("host", Labeled(icon::kTriangleAlert, "Host stopped"), app.link.Problem() + ". The assistant and the AI services wait for it. Click to start it again");

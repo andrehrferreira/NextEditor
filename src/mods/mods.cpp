@@ -34,6 +34,7 @@ std::string PanelName(const Mod& mod, const std::string& title) { return std::fo
 
 /// Folder with the mods of a place, as the path of a document. Empty when there is no such place now.
 std::string RootOf(const App& app, PluginPlace place) {
+    if (!kHasMods) return {};
     if (place == PluginPlace::Folder) return app.HasFolder() ? kFolderOfMods : "";
     const std::filesystem::path& settings = GetSettings().Path(SettingLayer::Editor);
     return settings.empty() ? "" : PathText(settings.parent_path() / "mods");

@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "platform/files.h"
+#include "platform/places.h"
 #include "remote/operations.h"
 #include "settings/settings.h"
 #include <algorithm>
@@ -44,7 +45,7 @@ bool IsAbout(std::string_view rule, const std::vector<std::string>& commands) {
 
 /// The settings of Claude Code that are in use for a folder: those of the computer, of the accounts and of the project.
 std::vector<fs::path> RuleFiles(const App& app) {
-    std::vector<fs::path> files = {fs::path(L"C:\\Program Files\\ClaudeCode\\managed-settings.json")};
+    std::vector<fs::path> files = {kClaudeRules};
     const Accounts& accounts = app.chat.shared.accounts;
     for (const auto& account : accounts.All())
         if (const fs::path home = accounts.FolderOf(*account); !home.empty()) files.push_back(home / "settings.json");

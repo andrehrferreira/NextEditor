@@ -5,7 +5,6 @@
 #include "platform/process.h"
 #include <algorithm>
 #include <format>
-#include <fstream>
 #include <map>
 #include <ranges>
 #include <regex>
@@ -93,14 +92,6 @@ bool IsUtf8(const std::string& text) {
 }
 
 bool IsBlank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
-
-bool CanWriteIn(const fs::path& folder) {
-    const fs::path file = folder / std::format(".nexteditor-{}.tmp", OwnId());
-    if (Exists(file) || !std::ofstream(file)) return false;
-    std::error_code problem;
-    fs::remove(file, problem);
-    return true;
-}
 
 /// The program writes these again, and starts from nothing when it cannot read what is there.
 std::string WhyTextWouldBeLost(const fs::path& folder) {

@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "app/entry.h"
 #include "app/panels.h"
 #include "platform/files.h"
 #include "platform/host.h"
@@ -182,7 +183,7 @@ void DrawRowMenu(App& app, ExplorerState& state, const Entry& entry) {
     if (MenuEntry("New File...")) BeginNaming(app, state, Naming::Kind::File, folder);
     if (MenuEntry("New Folder...")) BeginNaming(app, state, Naming::Kind::Folder, folder);
     ImGui::Separator();
-    if (MenuEntry("Reveal in File Explorer")) app.host.OpenFolder(app.Resolve(folder));
+    if (MenuEntry(kSystemWords.reveal)) app.host.OpenFolder(app.Resolve(folder));
     if (MenuEntry("Copy Path")) ImGui::SetClipboardText(PathText(app.Resolve(entry.path)).c_str());
     if (MenuEntry("Copy Relative Path")) ImGui::SetClipboardText(entry.path.c_str());
     ImGui::Separator();
@@ -255,9 +256,9 @@ void DrawDeletion(App& app, ExplorerState& state) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kDialogMargin), Px(metric::kDialogMargin)));
     bool isOver = false;
     if (ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextWrapped("%s goes to the Recycle Bin.", state.deleting.c_str());
+        ImGui::TextWrapped("%s goes to %s.", state.deleting.c_str(), kSystemWords.bin);
         ImGui::Spacing();
-        if (TextButton(icon::kTrash2, "Move to Recycle Bin", true)) {
+        if (TextButton(icon::kTrash2, kSystemWords.moveToBin, true)) {
             const std::string problem = app.host.MoveToBin(app.Resolve(state.deleting));
             if (!problem.empty()) app.Notify(LogLevel::Error, "Explorer", state.deleting + " was not deleted: " + problem);
             else MoveDocuments(app, state.deleting, ""), app.ScanNow();

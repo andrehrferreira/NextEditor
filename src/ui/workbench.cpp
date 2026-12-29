@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "app/commands.h"
+#include "app/entry.h"
 #include "app/panels.h"
 #include "code/editor_preview.h"
 #include "platform/files.h"
@@ -153,7 +154,7 @@ void DrawTabMenu(App& app, size_t index, const std::vector<size_t>& tabs, TabReq
         const std::filesystem::path file = app.Resolve(document.path);
         if (MenuEntry("Copy Path")) ImGui::SetClipboardText(PathText(file).c_str());
         if (MenuEntry("Copy Relative Path")) ImGui::SetClipboardText(document.path.c_str());
-        if (MenuEntry("Reveal in File Explorer")) app.host.OpenFolder(file.parent_path());
+        if (MenuEntry(kSystemWords.reveal)) app.host.OpenFolder(file.parent_path());
     }
     ImGui::EndPopup();
 }
