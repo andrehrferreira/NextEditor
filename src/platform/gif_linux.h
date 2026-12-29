@@ -30,7 +30,7 @@ public:
     uint32_t Width() const { return m_width; }
     uint32_t Height() const { return m_height; }
     const std::vector<Frame>& Frames() const { return m_frames; }
-    /// Rows of RGBA of one picture alone. What the file does not have any more stays clear. False when it is broken.
+    /// Rows of RGBA of one picture alone, as far as it is inside of the whole. What the file does not have any more stays clear. False when it is broken.
     bool Read(const Frame& frame, std::vector<unsigned char>& rgba) const;
 
 private:

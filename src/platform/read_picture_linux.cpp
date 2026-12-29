@@ -150,8 +150,7 @@ private:
 
     bool Read() {
         const GifFile::Frame& frame = m_gif.Frames()[m_at];
-        // Many parts that are far larger than the picture would take the memory and the processor for nothing that is seen.
-        if (frame.width > Width() || frame.height > Height() || !m_gif.Read(frame, m_part)) return false;
+        if (uint64_t{frame.width} * frame.height > kMostPixels || !m_gif.Read(frame, m_part)) return false;
         // A time that is too short to be meant is a tenth of a second, as in the browsers.
         const int time = static_cast<int>(frame.delay) * 10;
         m_milliseconds = time <= 10 ? 100 : time;
@@ -163,7 +162,7 @@ private:
         if (m_after == After::GoesBack) m_before.resize(row * m_partHeight);
         for (uint32_t y = 0; y < m_partHeight; ++y) {
             unsigned char* const to = RowOfPart(y);
-            const unsigned char* const from = m_part.data() + size_t{y} * frame.width * kChannels;
+            const unsigned char* const from = m_part.data() + y * row;
             if (m_after == After::GoesBack) std::memcpy(m_before.data() + y * row, to, row);
             for (size_t x = 0; x < row; x += kChannels)
                 if (from[x + 3]) std::memcpy(to + x, from + x, kChannels);

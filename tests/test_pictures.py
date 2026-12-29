@@ -8,6 +8,7 @@ from ctypes import wintypes
 import functools
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -386,11 +387,18 @@ class MovingTest(PictureTest):
         self.assertIn("Shown still", state["pictureStatus"])
 
     @unittest.skipIf(os.name == "nt", "Windows reads it with its own program")
-    def test_part_that_is_larger_than_the_picture_is_not_read(self):
-        """A small file could ask for the memory of a large one with it, again and again."""
-        self.put("a.gif", gif(8, 8, (0, 0, 8, 8, 1, 2, 1, None), (0, 0, 64, 64, 2, 2, 1, None)))
-        state = self.play("open a.gif", READY, "wait 40", "state")[0]
-        self.assertEqual((state["pictureSize"], state["moment"]), ([8, 8], 0))
+    def test_parts_that_are_far_larger_than_the_picture_take_no_memory(self):
+        """Each one says that it has 9000 x 9000, which would be 324 MB, in a small file."""
+        part = b"\x21\xf9\x04\x04\x02\0\0\0\x2c" + struct.pack("<HHHHB", 0, 0, 9000, 9000, 0) + b"\x02\x02\x0c\x0a\0"
+        self.put("b.txt", "b")
+        self.put("a.gif", gif(8, 8, (0, 0, 8, 8, 1, 2, 1, None))[:-1] + part * 6 + b"\x3b")
+        most = []
+        for name in ("b.txt", "a.gif"):
+            editor = self.start(remembers=False)
+            editor.open(path=name)
+            editor.window_input(steps=["wait 300"])
+            most.append(int(re.search(r"VmHWM:\s*(\d+)", Path(f"/proc/{editor.process}/status").read_text(encoding="utf-8"))[1]))
+        self.assertLess(most[1] - most[0], 100_000, "KB for a picture of 8 x 8")
 
     def test_the_file_changes_while_it_plays(self):
         file = self.put("a.gif", blink(2, 2, 2))

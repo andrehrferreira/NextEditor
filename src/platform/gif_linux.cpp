@@ -89,7 +89,9 @@ bool GifFile::Read(const Frame& frame, std::vector<unsigned char>& rgba) const {
     const int forget = 1 << least, end = forget + 1;
     for (int i = 0; i < forget; ++i) letter[i] = first[i] = static_cast<unsigned char>(i);
 
-    rgba.assign(size_t{frame.width} * frame.height * 4, 0);
+    // Only what is seen has a place. A small file can say that its parts are far larger than the picture.
+    const uint32_t wide = std::min(frame.width, m_width - std::min(frame.left, m_width)), high = std::min(frame.height, m_height - std::min(frame.top, m_height));
+    rgba.assign(size_t{wide} * high * 4, 0);
     uint32_t x = 0, y = 0;
     int turn = 0; // of the four in which an interlaced one comes
     constexpr uint32_t kFrom[] = {0, 4, 2, 1}, kStep[] = {8, 8, 4, 2};
@@ -125,8 +127,8 @@ bool GifFile::Read(const Frame& frame, std::vector<unsigned char>& rgba) const {
         }
         while (length && y < frame.height) {
             const unsigned char color = word[--length];
-            if (color != frame.clear && color < frame.colors && frame.palette + color * size_t{3} + 2 < m_bytes.size()) {
-                unsigned char* const to = rgba.data() + (size_t{y} * frame.width + x) * 4;
+            if (x < wide && y < high && color != frame.clear && color < frame.colors && frame.palette + color * size_t{3} + 2 < m_bytes.size()) {
+                unsigned char* const to = rgba.data() + (size_t{y} * wide + x) * 4;
                 std::memcpy(to, m_bytes.data() + frame.palette + color * size_t{3}, 3);
                 to[3] = 255;
             }
