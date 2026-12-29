@@ -83,9 +83,11 @@ void CutLongOnes(std::vector<Fragment>& fragments, float width) {
         Fragment& long_ = fragments[i];
         if (long_.Width() <= width) continue;
         const char* cut = NextLetter(long_.begin, long_.end);
+        float used = long_.padLeft + WidthOf(*long_.piece, long_.begin, cut);
         for (const char* next = cut; next < long_.end; cut = next) {
             next = NextLetter(cut, long_.end);
-            if (long_.padLeft + WidthOf(*long_.piece, long_.begin, next) > width) break;
+            used += WidthOf(*long_.piece, cut, next); // only the new letter, because a long text has many lines to cut
+            if (used > width) break;
         }
         if (cut >= long_.end) continue;
         Fragment rest = long_;
@@ -241,12 +243,13 @@ std::string TextPage::Draw(std::span<const TextPiece> pieces, float width, float
         for (size_t i = lines[line]; i < lines[line + 1];) {
             // Neighbours of one piece are drawn at once.
             size_t end = i + 1;
-            while (end < lines[line + 1] && fragments[end].piece == fragments[i].piece) ++end;
+            float known = fragments[i].width;
+            for (; end < lines[line + 1] && fragments[end].piece == fragments[i].piece; ++end) known += fragments[end - 1].space + fragments[end].width;
             const Fragment &from = fragments[i], &to = fragments[end - 1];
             const TextPiece& piece = *from.piece;
             const bool endsLine = end == lines[line + 1];
             const char* const stop = endsLine && width > 0 ? to.end : to.spaceEnd;
-            const float inner = WidthOf(piece, from.begin, stop), left = x + from.padLeft;
+            const float inner = isSeen ? WidthOf(piece, from.begin, stop) : known + (stop == to.end ? 0 : to.space), left = x + from.padLeft;
             const ImVec2 a{left, top}, b{left + inner, top + lineHeight};
             const Place start{number, from.letter};
             const size_t length = static_cast<size_t>(to.spaceEnd - from.begin);

@@ -9,7 +9,8 @@ from test_agent import picture
 
 PLACE, BESIDE = "run markdown.preview", "run markdown.preview-side"
 LONG = "# Start\n\n" + "".join(f"## Part {number}\n\nText of part {number}.\n\n" for number in range(1, 101))
-SLOWEST = 250  # milliseconds for one frame, also on a busy computer
+SLOWEST = 250  # milliseconds of the processor for one frame. A busy computer changes them little
+LONGEST = 3000  # milliseconds until a frame is over, with what other programs take. More is a wait that no processor time shows
 
 
 class PreviewTest(FolderTest):
@@ -174,8 +175,9 @@ class HeavyTest(PreviewTest):
         for name, text in texts.items():
             with self.subTest(name):
                 state = self.show(text, 'until "count">=1', *steps, "wait 20")
-                print(f"{name}: {state['slowest']} ms, {state['count']} blocks")
-                self.assertLess(state["slowest"], SLOWEST)
+                print(f"{name}: {state['slowestWork']} ms of the processor, {state['slowest']} ms in all, {state['count']} blocks")
+                self.assertLess(state["slowestWork"], SLOWEST)
+                self.assertLess(state["slowest"], LONGEST)
 
     def test_broken_texts(self):
         size = 60_000  # read inside of the window, where every moment counts

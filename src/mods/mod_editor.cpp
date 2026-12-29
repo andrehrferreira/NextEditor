@@ -107,6 +107,17 @@ PyRef Memory(const ModArguments&) { return RunningMod().version.memory; }
 
 PyRef Folder(const ModArguments&) { return FromText(PathText(RunningMod().app.folder)); }
 
+PyRef Agents(const ModArguments&) {
+    App& app = RunningMod().app;
+    return FromJson(app.mods.agents.Look(app));
+}
+
+PyRef AgentsRevision(const ModArguments&) {
+    App& app = RunningMod().app;
+    app.mods.agents.Look(app);
+    return FromInteger(app.mods.agents.Revision());
+}
+
 // ─── Theme ──────────────────────────────────────────────────────────────────
 
 const ThemeColor& ColorNamed(const std::string& name) {
@@ -228,6 +239,7 @@ std::vector<ModFunction> ModEditorFunctions() {
         {"command", AddCommand}, {"panel", AddPanel},       {"on", Listen},           {"call", CallOperation},          {"log", WriteMessage},
         {"memory", Memory},      {"folder", Folder},        {"colors", ColorNames},   {"color", GetColor},              {"set_color", SetColor},
         {"front", FrontDocument}, {"read", ReadDocument},   {"change", ChangeDocument}, {"interrupted", Interrupted},
+        {"agents", Agents},      {"agents_revision", AgentsRevision},
     };
 }
 

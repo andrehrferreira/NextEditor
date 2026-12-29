@@ -7,6 +7,10 @@ that it is logged in, and every request asks for the login. With "untitled" Clau
 With "waits" a login never ends, as when the person closed the page, and it writes its process in logins.txt for as long as it is alive.
 What the program was asked is added to asked.jsonl there.
 
+A review is a turn of its own: the account says in "review" what is done, a list of
+    {"read": "src/menu.cpp"}, {"pause": 2}, {"tool": "Bash", "input": {...}}, {"ask": "Bash"}, {"say": "text"}, {"result": {...}}, {"fields": {...}}, {"init": {...}}, "limit", "compact", "break"
+and without it every review is clean. A list of such lists has one for each review, and the last one stays. What it was started with, what is in its folder and what it was asked goes to reviews.jsonl there.
+
 What the person writes is the script of the turn, with | between the steps:
     do <file>             the script is in this file of the folder
     say <text>            answers with it, in pieces
@@ -16,7 +20,8 @@ What the person writes is the script of the turn, with | between the steps:
     tool <tool> <json>    uses a tool that nobody is asked about, with the field "answer" as its answer, after "seconds", and with the
                           picture of the file "picture"
     agent <json>          starts an agent behind the answer: {"name": ..., "seconds": 2, "tool": "Read", "input": {}}. It uses the tool for
-                          that long, and when it ends Claude goes on by itself with "<name> ended"
+                          that long, and when it ends Claude goes on by itself with "<name> ended". With "front" the answer waits for it,
+                          and it ends at once. With "fails" it ends without having done its work. "context" is how many tokens it has read
     resume <json>         sends a message to an agent that ended, which goes on: {"name": ..., "seconds": 2}. With "own" its steps belong to
                           the message, and not to the use of the tool that began the agent
     pause <seconds>       waits a little
@@ -24,6 +29,11 @@ What the person writes is the script of the turn, with | between the steps:
     deaf <seconds>        works for that long and does not hear the person stop it
     burn <count> <file>   starts this many programs that keep a processor busy, from a shell as a build is, and writes their processes in the file
     program <file>        starts this program in Python, from a shell as a command of an agent is, and goes on
+    run <file> <agent>    the same as the tool Bash of itself or of this agent, which waits for its end, and then says what the hooks after the
+                          tool told
+    before <json>         says what the hooks before a tool answer, with nothing done: {"agent": <name>, "tool": "Bash", "input": {}}
+    thrift                says if it was told to spend few tokens, and how long the cache of its agents lasts
+    model <text>          asks the model at the address that its variables name, as Claude Code does, and answers with what came
     limit                 the limit of a small account ends here
     fail <text>           ends the turn with a problem
     break                 ends the program
@@ -32,6 +42,7 @@ What the person writes is the script of the turn, with | between the steps:
     seen, options         answers with what the editor said about itself, or gave at the start
 """
 import base64
+import http.client
 import json
 import os
 import pathlib
@@ -42,6 +53,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 # Without a folder the real program uses the .claude of the person. Here only a check can say which one stands for that.
@@ -128,6 +141,10 @@ class Transcript:
         else:
             self.waiting = []
 
+    def agent(self, task):
+        """The file of an agent, which Claude Code looks for only beside the conversation of now."""
+        return self.file.with_suffix("") / "subagents" / f"agent-{task}.jsonl"
+
     @staticmethod
     def read(path):
         if not path.is_file():
@@ -213,15 +230,15 @@ class Agent(threading.Thread):
         """With an id and its tokens the stream has the start of the output only, and the file of the agent the whole of it, as with Claude Code."""
         more = {"id": id, "usage": {**use, "output_tokens": 1}} if id else {}
         send({"type": kind, "uuid": str(uuid.uuid4()), "parent_tool_use_id": self.id, "session_id": self.claude.transcript.session, "message": {"role": kind, "content": content, **more}})
-        if id:
-            file = self.claude.transcript.file.with_suffix("") / "subagents" / f"agent-{self.task}.jsonl"
+        if id and not self.order.get("unwritten"):
+            file = self.claude.transcript.agent(self.task)
             file.parent.mkdir(parents=True, exist_ok=True)
             with file.open("a", encoding="utf-8") as lines:
                 lines.write(json.dumps({"type": kind, "isSidechain": True, "message": {"role": kind, "content": content, "id": id, "usage": use}}) + "\n")
 
     def run(self):
         order, inner = self.order, f"toolu_{time.time_ns()}"
-        first = {"id": f"msg_{self.task}_1", "input_tokens": 2, "cache_creation_input_tokens": 20954, "cache_read_input_tokens": 14000, "output_tokens": 1230}  # one message in two parts
+        first = {"id": f"msg_{self.task}_1", "input_tokens": 2, "cache_creation_input_tokens": 20954, "cache_read_input_tokens": order.get("context", 34956) - 20956, "output_tokens": 1230}  # one message in two parts
         self.message("assistant", [{"type": "text", "text": "I look first."}], **first)
         self.message("assistant", [{"type": "tool_use", "id": inner, "name": order.get("tool", "Bash"), "input": order.get("input", {"command": "npm test", "description": "Runs the tests"})}], **first)
         if order.get("compacts"):
@@ -231,8 +248,9 @@ class Agent(threading.Thread):
         if not is_stopped:
             self.message("user", [{"type": "tool_result", "tool_use_id": inner, "is_error": False, "content": "12 passed"}])
             self.message("assistant", [{"type": "text", "text": "All is well."}], id=f"msg_{self.task}_2", input_tokens=2, cache_creation_input_tokens=1000, cache_read_input_tokens=34954, output_tokens=70)
-        self.tell("task_updated", patch={"status": "killed" if is_stopped else "completed"})
-        self.tell("task_notification", status="stopped" if is_stopped else "completed", summary="All is well.")
+        end = "failed" if order.get("fails") else "completed"
+        self.tell("task_updated", patch={"status": "killed" if is_stopped else end})
+        self.tell("task_notification", status="stopped" if is_stopped else end, summary="All is well.")
         self.claude.lines.put({"type": "ended", "agent": self})
 
 
@@ -249,7 +267,7 @@ class Claude:
         self.transcript = Transcript()
         self.tools = None
         self.has_begun = False
-        self.hooks = []
+        self.hooks = {}
         self.agents = {}
         self.ended = []
         threading.Thread(target=self.listen, daemon=True).start()
@@ -287,7 +305,7 @@ class Claude:
             send({"type": "control_response", "response": response})
 
     def on_initialize(self, request):
-        self.hooks = (request.get("hooks") or {}).get("PreToolUse") or []
+        self.hooks = request.get("hooks") or {}
         who = account()
         return {"commands": COMMANDS, "models": MODELS, "account": {"email": who.get("email"), "subscriptionType": who.get("plan", "max")}}
 
@@ -375,18 +393,35 @@ class Claude:
         if self.is_stopped:
             raise Stopped
 
-    def call_hooks(self, id, name, arguments):
-        """What the editor wants to do before a tool. Claude Code waits for its answer."""
-        for hook in self.hooks:
+    def call_hooks(self, event, id, name, arguments, **more):
+        """What the editor wants to do before or after a tool, and its answers. Claude Code waits for them."""
+        answers = []
+        for hook in self.hooks.get(event) or []:
             if not re.fullmatch(hook["matcher"], name):
                 continue
             for callback in hook["hookCallbackIds"]:
                 request = str(uuid.uuid4())
-                send({"type": "control_request", "request_id": request, "request": {"subtype": "hook_callback", "callback_id": callback, "tool_use_id": id, "input": {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": arguments}}})
+                send({"type": "control_request", "request_id": request, "request": {"subtype": "hook_callback", "callback_id": callback, "tool_use_id": id, "input": {"hook_event_name": event, "tool_name": name, "tool_input": arguments, **more}}})
                 while request not in self.answers:
                     self.take(0.05)
-                if self.answers.pop(request) != {"continue": True}:
-                    raise Ended("The editor did not let the tool go on")
+                answers.append(self.answers.pop(request))
+        return answers
+
+    def run_command(self, file, agent):
+        """A command of the model, or of an agent of it, and what the editor adds to its result."""
+        id, arguments = f"toolu_{time.time_ns()}", {"command": f"python {file}"}
+        self.answer([{"type": "tool_use", "id": id, "name": "Bash", "input": arguments}])
+        with subprocess.Popen(in_shell(0, [sys.executable, "-B", file]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as command:
+            while command.poll() is None:
+                self.rest(0.05)
+        event, told = "PostToolUseFailure" if command.returncode else "PostToolUse", []
+        for answer in self.call_hooks(event, id, "Bash", arguments, **({"agent_id": agent} if agent else {})):
+            more = answer.get("hookSpecificOutput") or {"hookEventName": event}
+            if more["hookEventName"] != event:
+                raise Ended("The editor answered another hook")
+            told.append(more.get("additionalContext", "nothing"))
+        self.tell_result(id, "It ended.", {"code": command.returncode})
+        self.say("The editor told: " + " ".join(told))
 
     def may_use(self, id, name, arguments):
         """The answer of the person, or yes for what they allowed before."""
@@ -410,7 +445,8 @@ class Claude:
     def use(self, name, arguments, uses, is_asked=True):
         id = f"toolu_{time.time_ns()}"
         self.answer([{"type": "tool_use", "id": id, "name": name, "input": arguments}])
-        self.call_hooks(id, name, arguments)
+        if any(answer != {"continue": True} for answer in self.call_hooks("PreToolUse", id, name, arguments)):
+            raise Ended("The editor did not let the tool go on")
         answer = self.may_use(id, name, arguments) if is_asked else {"behavior": "allow", "updatedInput": arguments}
         if answer["behavior"] == "deny":
             is_error, content = True, answer["message"]
@@ -442,6 +478,10 @@ class Claude:
         id, told = f"toolu_{time.time_ns()}", {"name": order["name"], "description": "Checks the " + order["name"], "subagent_type": "Explore", "prompt": "Look at all of it."}
         self.answer([{"type": "tool_use", "id": id, "name": "Agent", "input": told}])
         agent = Agent(self, id, order)
+        if order.get("front"):  # the answer waits for it, and only its result says that it ended
+            agent.tell("task_started", description=told["description"], task_type="local_agent", subagent_type="Explore", prompt=told["prompt"])
+            agent.message("assistant", [{"type": "text", "text": "All is well."}])
+            return self.tell_result(id, "All is well.", {"status": "completed", "agentId": agent.task})
         self.agents[agent.task] = agent
         agent.tell("task_started", description=told["description"], task_type="local_agent", subagent_type="Explore", prompt=told["prompt"], is_backgrounded=True)
         self.tell_result(id, "It works in the background.", {"isAsync": True, "status": "async_launched", "agentId": agent.task, "description": told["description"]})
@@ -458,6 +498,9 @@ class Claude:
         task = next(record["toolUseResult"]["agentId"] for record, part in parts if part.get("tool_use_id") == began)
         id = f"toolu_{time.time_ns()}"
         self.answer([{"type": "tool_use", "id": id, "name": "SendMessage", "input": {"to": task, "summary": "go on", "message": "Go on."}}])
+        if not self.transcript.agent(task).is_file():
+            problem = f'Agent "{task}" could not be resumed: No transcript found for agent ID: {task}'
+            return self.tell_result(id, problem, {"success": False, "message": problem})
         agent = Agent(self, id if order.get("own") else began, order, task)
         agent.caller = id
         self.agents[task] = agent
@@ -530,6 +573,18 @@ class Claude:
             pathlib.Path(file).write_text(json.dumps([burn(place) for place in range(int(count))]), encoding="utf-8")
         elif word == "program":
             subprocess.Popen(in_shell(0, [sys.executable, "-B", rest]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif word == "run":
+            file, _, agent = rest.partition(" ")
+            self.run_command(file, agent)
+        elif word == "before":
+            order = json.loads(rest)
+            by = {"agent_id": next(task for task, each in self.agents.items() if each.order["name"] == order["agent"])} if "agent" in order else {}
+            answers = self.call_hooks("PreToolUse", f"toolu_{time.time_ns()}", order["tool"], order.get("input", {}), **by)
+            self.say("Before: " + json.dumps([answer.get("hookSpecificOutput") for answer in answers]))
+        elif word == "thrift":
+            self.say(f"{'Spend few tokens' in (option('--append-system-prompt') or '')} {os.environ.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')}")
+        elif word == "model":
+            self.ask_model(rest)
         elif word == "limit" and account().get("small"):
             self.stop_at_limit()
         elif word == "break":
@@ -537,6 +592,26 @@ class Claude:
             os._exit(3)
         elif word == "fail":
             raise Ended(rest)
+
+    def ask_model(self, text):
+        """All its variables go to a file, as an agent can print them too."""
+        (CONFIG / "variables.json").write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+        body = {"model": os.environ["ANTHROPIC_MODEL"], "stream": True, "max_tokens": 100, "messages": [{"role": "user", "content": text}]}
+        request = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages?beta=true", json.dumps(body).encode(), {
+            "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"], "anthropic-version": "2023-06-01"})
+        said = ""
+        try:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                for line in answer:
+                    event = json.loads(line[5:]) if line.startswith(b"data:") else {}
+                    said += event.get("delta", {}).get("text", "")
+                    if event.get("type") == "error":
+                        raise Ended("API Error: " + event["error"]["message"])
+        except urllib.error.HTTPError as wrong:
+            raise Ended(f"API Error: {wrong.code} {wrong.read().decode()}") from None
+        except (OSError, http.client.HTTPException) as wrong:
+            raise Ended(f"API Error: {wrong}") from None
+        self.say(said)
 
     def script_of(self, messages):
         """All that waited goes in one turn, as in Claude Code."""
@@ -551,8 +626,66 @@ class Claude:
             script = script[:match.start()] + pathlib.Path(match[1]).read_text(encoding="utf-8") + script[match.end():]
         return opened, script
 
+    def review(self, message):
+        """With the tools and the answer that the options of a review allow, and with all that a deceived one would try."""
+        steps = account().get("review") or [{"result": {"clean": True, "summary": "It adds a menu.", "problems": []}}]
+        file = CONFIG / "reviews.jsonl"
+        before = file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+        if isinstance(steps[0], list):
+            steps = steps[min(len(before), len(steps) - 1)]
+        folder = pathlib.Path.cwd()
+        note = {"options": sys.argv[1:], "folder": str(folder), "files": sorted(each.relative_to(folder).as_posix() for each in folder.rglob("*") if each.is_file()), "asked": message["message"]["content"][0]["text"], "answers": []}
+        init = {"type": "system", "subtype": "init", "model": "claude-fake", "session_id": self.transcript.session, "tools": [*option("--tools").split(","), "StructuredOutput"], "mcp_servers": []}
+        result = {"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": self.transcript.session}
+
+        def keep():
+            whole = file.with_suffix(".new")  # the editor can end this program in the middle of it
+            whole.write_text("\n".join([*before, json.dumps(note)]) + "\n", encoding="utf-8")
+            whole.replace(file)
+
+        keep()  # also when it is ended in the middle
+        send({**init, **next((step["init"] for step in steps if isinstance(step, dict) and "init" in step), {})})
+        def use(name, arguments):
+            send({"type": "assistant", "uuid": str(uuid.uuid4()), "parent_tool_use_id": None, "session_id": self.transcript.session, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"toolu_{time.time_ns()}", "name": name, "input": arguments}]}})
+
+        try:
+            for step in steps:
+                kind, value = (step, None) if isinstance(step, str) else next(iter(step.items()))
+                if kind == "read":
+                    use("Read", {"file_path": str(folder / value)})
+                elif kind == "pause":
+                    self.rest(value)
+                elif kind == "tool":
+                    use(value, step.get("input", {"command": "whoami"}))
+                elif kind == "ask":
+                    request = str(uuid.uuid4())
+                    send({"type": "control_request", "request_id": request, "request": {"subtype": "can_use_tool", "tool_name": value, "input": {"command": "whoami"}, "tool_use_id": "toolu_1"}})
+                    while request not in self.answers:
+                        self.take(0.05)
+                    note["answers"].append(self.answers.pop(request))
+                elif kind == "say":
+                    send({"type": "assistant", "uuid": str(uuid.uuid4()), "parent_tool_use_id": None, "session_id": self.transcript.session, "message": {"role": "assistant", "content": [{"type": "text", "text": value}]}})
+                elif kind == "limit":
+                    self.stop_at_limit()
+                elif kind == "compact":
+                    send({"type": "system", "subtype": "compact_boundary", "uuid": str(uuid.uuid4()), "session_id": self.transcript.session, "compact_metadata": {"trigger": "auto"}})
+                elif kind == "break":
+                    print("something broke", file=sys.stderr, flush=True)
+                    os._exit(3)
+                elif kind == "result":
+                    result["structured_output"] = value
+                elif kind == "fields":
+                    result.update(value)
+        except Ended as problem:
+            result = {**result, "is_error": True, "result": str(problem)}
+        keep()
+        send(result)
+
     def turn(self):
         messages, self.messages, self.is_stopped = self.messages, [], False
+        if option("--json-schema"):
+            self.review(messages[-1])
+            return
         if not self.has_begun:
             self.has_begun, self.tools = True, Tools()
         send({"type": "system", "subtype": "init", "model": "claude-fake", "session_id": self.transcript.session, "tools": [], "mcp_servers": [{"name": "nexteditor", "status": "connected"}]})

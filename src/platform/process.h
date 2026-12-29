@@ -57,12 +57,14 @@ struct ProgramResult {
     std::string output;
     std::string errors;
     bool started = false;
+    /// It was ended because it said too much.
+    bool isTooLong = false;
 };
 /// Variables for Start and RunProgram: those of the editor without the ones with these names, and then these, as NAME=value.
 std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::vector<std::wstring>& more);
 /// Runs a program without a window until it ends. Not on the thread of the interface. Its variables are those of the editor,
-/// or these when there are some, as Start takes them.
-ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input = {}, const std::wstring& variables = {});
+/// or these when there are some, as Start takes them. One that says more than `mostOutput` bytes is ended, 0 is as much as it wants.
+ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input = {}, const std::wstring& variables = {}, size_t mostOutput = 0);
 
 /// The line that starts a program, as the programs of Windows take it apart.
 std::wstring CommandLineOf(const std::filesystem::path& program, const std::vector<std::string>& arguments);

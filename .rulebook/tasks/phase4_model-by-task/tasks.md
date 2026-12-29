@@ -1,3 +1,10 @@
+## 0. First: what saves most for everyone, on from the start (directive of the owner, 2026-12-28)
+- [x] 0.1 agent.longest-wait: a command of an agent goes to the background after 4 minutes, so that its cache of 5 minutes stays (try first if the hook can set the limit)
+- [x] 0.2 The rules for short answers, small reads and handing over in the text that the editor gives to the model, in few words
+- [x] 0.3 Mark on an agent over 150 thousand tokens in Work, and the handing over with a file of its state
+- [x] 0.4 The meter in the editor: share written again after a lost cache, size of the context, output by kind, before and after (from zig-out/gate/tokens.py)
+- [x] 0.5 Offer of the cache of 1 hour for agents in a project that waits much
+
 ## 1. Implementation
 - [ ] 1.1 Page Spending from the files of Claude Code: 7 days by model, kind and size of the context, with the price list (first thing to see)
 - [ ] 1.2 agent.compact-at given to Claude Code, the warning at agent.warn-at, and the cost of the next step beside the message box

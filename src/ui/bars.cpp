@@ -1,4 +1,5 @@
 #include "ui/bars.h"
+#include "agent/model_menu.h"
 #include "app/app.h"
 #include "app/commands.h"
 #include "app/panels.h"
@@ -109,6 +110,7 @@ void DrawMenus(App& app) {
     }
     if (BeginBarMenu("Terminal")) {
         CommandMenuItem(app, "terminal.new", "New Terminal");
+        CommandMenuItem(app, "terminal.split", "Split Terminal");
         if (BeginMenuOf("New Terminal With")) {
             DrawShellEntries(app);
             ImGui::EndMenu();
@@ -249,11 +251,13 @@ void DrawAccountStatus(App& app) {
     Assistant& assistant = app.chat;
     if (!assistant.HasProgram()) return;
     Accounts& accounts = assistant.shared.accounts;
-    const Account& used = accounts.InUse();
+    const Account& used = assistant.Shown();
+    const Conversation& tab = assistant.Active();
+    const bool isOther = tab.HasOtherModel();
     const AccountLimit* fullest = used.Fullest(Now());
     const bool warns = used.state == Account::State::Out || used.FullUntil(Now()) || (fullest && fullest->used >= 0.9);
     if (warns) ImGui::PushStyleColor(ImGuiCol_Text, color::kGold);
-    const bool opens = StatusButton("account", Labeled(icon::kUser, "Claude: " + StatusText(used)), AccountTip(used));
+    const bool opens = isOther ? StatusButton("account", Labeled(icon::kSparkles, OtherModelText(tab)), OtherModelTip(assistant, tab)) : StatusButton("account", Labeled(icon::kUser, "Claude: " + StatusText(used)), AccountTip(used));
     NameItem("Account in use");
     if (warns) ImGui::PopStyleColor();
     if (opens) {
@@ -266,11 +270,17 @@ void DrawAccountStatus(App& app) {
     const Account* chosen = nullptr;
     for (const auto& account : accounts.All()) {
         ImGui::PushID(account.get());
+        if (!account->service.empty()) {
+            ImGui::PopID();
+            continue; // its models are below
+        }
         const bool isUsed = account.get() == &used, isAccountOut = account->state == Account::State::Out;
         if (MenuEntry(account->name.c_str(), isUsed ? icon::kCheck : icon::kUser, RoomOf(*account).c_str(), false, !isAccountOut) && !isUsed) chosen = account.get();
         if (!account->detail.empty()) Tooltip(account->detail.c_str());
         ImGui::PopID();
     }
+    static std::string typed;
+    DrawOtherModels(app, assistant, typed);
     ImGui::Separator();
     const bool showsAll = MenuEntry("Accounts and limits...", icon::kUsers);
     ImGui::EndPopup();

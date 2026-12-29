@@ -2,11 +2,14 @@
 
 Build first (zig build), then: python scripts/test.py mods
 """
+import json
+import subprocess
 import textwrap
 import time
 import unittest
 
-from editor import FolderTest, nexteditor, on_windows, wait_until
+from editor import FolderTest, command, connect, nexteditor, on_windows, wait_until
+from test_agent import ENDS, OPEN, AgentTest, agent, say
 
 
 @on_windows
@@ -117,6 +120,97 @@ class LoadTest(ModTest):
         ed.command("mods.new")
         self.wait_mod(ed, "new_mod_2", state="running")
         self.assertEqual(mod["commands"], ["mod_new_mod.upper"])
+
+
+class AgentsTest(ModTest, AgentTest):
+    """What a mod knows of the agents: the same as the column Work, and nothing that the person or an agent wrote."""
+    WATCH = """
+        import json
+        import editor
+
+        seen = {"revision": 0}
+
+        def look():
+            if seen["revision"] == editor.agents_revision:
+                return
+            seen["revision"] = editor.agents_revision
+            chats = editor.agents()
+            print("agents:", json.dumps([seen["revision"], chats]))
+            chats[0]["agents"].clear()  # only its own copy
+
+        editor.on("frame", look)
+    """
+
+    def watched(self, script, *steps):
+        """An editor in which Claude does the script and the person the steps, with a mod that writes what it knows to the log."""
+        self.mod("watch.py", self.WATCH)
+        self.write("t", script)
+        process = subprocess.Popen(command(*OPEN, *say("do t"), ENDS, *steps, "wait 1000000", folder=self.folder, extra=self.options()), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return connect(process.pid, self)
+
+    def looks(self, ed):
+        """All that the mod saw, as pairs of the number and the conversations."""
+        return [json.loads(line.partition("agents: ")[2]) for line in ed.log(limit=500)["messages"] if "agents: " in line]
+
+    def wait_states(self, ed, **wanted):
+        """Waits until the agents have these states, and returns the conversation."""
+        def look():
+            looks = self.looks(ed)
+            return looks and {each["name"]: each["state"] for each in looks[-1][1][0]["agents"]} == wanted and looks[-1][1][0]
+        return wait_until(look, 30, f"the agents never were {wanted}")
+
+    def test_mod_knows_what_the_work_shows(self):
+        began = int(time.time())
+        ed = self.watched("|".join([agent("castle", seconds=90), agent("farm", seconds=2), agent("mill", seconds=2, fails=True), agent("well", seconds=90, tool="SubagentHandback", input={"message": "Secret words."}), "say begun"]))
+        self.wait_states(ed, castle="working", farm="done", mill="failed", well="working")
+        used = [{"input": 21958, "output": 1300, "cache": 48954} if name in ("farm", "mill") else {"input": 20956, "output": 1230, "cache": 14000} for name in ("castle", "well", "farm", "mill")]
+        def is_counted():
+            agents = {each["name"]: each for each in self.looks(ed)[-1][1][0]["agents"]}
+            return [{key: agents[name][key] for key in ("input", "output", "cache")} for name in ("castle", "well", "farm", "mill")] == used
+        wait_until(is_counted, 30, "the tokens never came")
+        chat = self.looks(ed)[-1][1][0]
+        self.assertEqual({key: chat[key] for key in ("title", "state", "active")}, {"title": "About do t", "state": "idle", "active": True})
+        self.assertTrue(chat["session"])
+        castle, well, *ended = chat["agents"]
+        self.assertEqual({key: castle[key] for key in ("name", "kind", "description", "doing")}, {"name": "castle", "kind": "Explore", "description": "Checks the castle", "doing": "Bash  Runs the tests"})
+        self.assertEqual((well["name"], well["doing"]), ("well", "SubagentHandback"), "the text for a tool that the editor does not know can be an answer")
+        self.assertEqual([each["doing"] for each in ended], ["", ""])
+        for each in chat["agents"]:
+            self.assertTrue(began <= each["since"] <= time.time(), each)
+        told = {each["name"]: (each["in"], each["out"], each["cache"], each["working"]) for each in ed.status()["agentTokens"] if each["name"] != "main"}
+        self.assertEqual({each["name"]: (each["input"], each["output"], each["cache"], each["state"] == "working") for each in chat["agents"]}, told)
+        all_of_it = json.dumps(self.looks(ed))
+        for secret in ("Secret", "Look at all", "I look first", "All is well", "begun", "example.com", "Claude Code"):
+            self.assertNotIn(secret, all_of_it)
+
+    def test_agent_that_the_person_stops_is_stopped(self):
+        ed = self.watched(agent("castle", seconds=90) + "|" + agent("farm", seconds=90) + "|say begun", 'until "agentRunning":["castle: Running the tests","farm: Running the tests"]', 'click "Stop this agent"')
+        self.assertEqual([each["name"] for each in self.wait_states(ed, castle="stopped", farm="working")["agents"]], ["farm", "castle"])
+
+    def test_number_grows_only_with_something_new(self):
+        ed = self.watched(agent("castle", seconds=90) + "|say begun")
+        self.wait_states(ed, castle="working")
+        wait_until(lambda: self.looks(ed)[-1][1][0]["agents"][0]["output"] == 1230, 30, "the tokens never came")
+        ed.window_input(steps=["wait 60"])
+        before = self.looks(ed)
+        ed.window_input(steps=["wait 120"])
+        after = self.looks(ed)
+        self.assertEqual(len(after), len(before), "nothing happened, and the number is another one")
+        numbers = [number for number, _ in after]
+        self.assertEqual(numbers, sorted(set(numbers)))
+        self.assertTrue(all(one[1] != two[1] for one, two in zip(after, after[1:], strict=False)))
+
+    def test_fork_has_no_agent_of_the_first_conversation(self):
+        ed = self.watched(agent("castle", seconds=90) + "|" + agent("farm", seconds=1) + "|say begun", 'until "agentLast":"farm ended"', ENDS, *say("/fork"))
+        self.wait_states(ed, castle="working", farm="done")
+        chats = wait_until(lambda: len(self.looks(ed)[-1][1]) == 2 and self.looks(ed)[-1][1], 20, "the fork never came")
+        self.assertEqual([[each["name"] for each in chat["agents"]] for chat in chats], [["castle", "farm"], []])
+
+    def test_agents_that_end_with_the_program_are_stopped(self):
+        ed = self.watched(agent("inn", front=True) + "|" + agent("castle", seconds=90) + "|say begun|pause 1|break")
+        self.assertEqual(self.wait_states(ed, castle="stopped", inn="done")["state"], "interrupted")
 
 
 class PanelTest(ModTest):

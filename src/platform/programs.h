@@ -1,4 +1,6 @@
 #pragma once
+#include <filesystem>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +20,8 @@ struct Program {
     unsigned long threads = 0;
     /// What its threads do, such as "2 run, 5 wait for a processor". Empty when they only wait for something to do.
     std::string state;
+    /// When it started, in the units of Windows. Another program can get its id later, but not this too.
+    unsigned long long born = 0;
 };
 
 /// All the programs of the computer, in one reading of Windows that opens none of them.
@@ -26,6 +30,15 @@ std::vector<Program> ReadPrograms();
 std::string CommandOf(void* process);
 /// The program that started this one, 0 when Windows does not say it.
 unsigned long ParentOf(void* process);
+/// The programs that are in a job, and how many, which costs less.
+std::set<unsigned long> ProgramsIn(void* job);
+int ProgramCountIn(void* job);
+/// Runs a small program and gives the seconds until it ended. It is ended after `longest`, which is the answer then. Below 0 when it
+/// did not start.
+double SecondsToRun(const std::filesystem::path& program, const std::vector<std::string>& arguments, double longest);
+
+/// Milliseconds that this thread has had of a processor. What other programs take of the computer is not in it.
+float WorkOfThread();
 
 std::string Utf8(std::wstring_view text);
 /// The text in one line, without the marks that Windows puts around a date.

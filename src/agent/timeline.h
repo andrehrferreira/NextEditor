@@ -85,12 +85,29 @@ struct RunningAgent {
     std::string name;
     /// Such as "Explore".
     std::string kind;
+    /// What it is for, in a few words.
+    std::string about;
     /// As Claude Code tells it.
     std::string doing;
     int64_t started = 0;
     /// It goes on after the answer ends.
     bool isBackground = false;
     bool isStopping = false;
+};
+
+/// An agent that was working when its process ended.
+struct LostAgent {
+    std::string name;
+    /// To resume it. Empty when an editor of before did not keep it.
+    std::string id;
+};
+
+/// An agent that ended since the conversation opened here, as it was then.
+struct EndedAgent {
+    enum class End { Done, Failed, Stopped };
+    RunningAgent agent;
+    End end = End::Done;
+    int64_t time = 0;
 };
 
 /// The use of a tool in one line, as the extension of VS Code tells it.
@@ -105,6 +122,8 @@ struct ToolLook {
     std::string link;
     /// If there is nothing to see until the person asks.
     bool isClosed = true;
+    /// `what` is only the first text that a tool of another kind got, which can be from a message or an answer.
+    bool isGuess = false;
 };
 
 /// One line of a conversation, as it is shown.
@@ -164,8 +183,9 @@ struct ChatEntry {
         float width = 0;
         float height = 0;
         int measured = -1;
-        /// As it was when it was measured: what the person opened, and the kind of view.
+        /// As it was when it was measured: what the person opened, the kind of view, and if it was the last one, which has the time under it.
         ChatEntry::Fold fold = Fold::Own;
+        bool isEnd = false;
         int view = -1;
     };
     Drawn drawn;
@@ -187,9 +207,13 @@ public:
     const std::vector<TodoStep>& Todos() const { return m_todos; }
     std::vector<RunningAgent>& Agents() { return m_agents; }
     const std::vector<RunningAgent>& Agents() const { return m_agents; }
+    /// In the order in which they ended. One that is called again is not here while it works.
+    const std::vector<EndedAgent>& Ended() const { return m_ended; }
     /// What the conversation used, and each agent by the use of the tool that started it. "" is the conversation itself.
     const std::map<std::string, TokenCount>& Tokens() const { return m_tokens; }
     TokenUse TokensOf(const std::string& tool) const;
+    /// How long the conversation of an agent is, in tokens.
+    int64_t ContextOf(const std::string& tool) const;
     void CountTokens(const std::string& tool, const Json& message);
     /// The last message that belongs to the conversation, to cut it there.
     const std::string& Last() const { return m_last; }
@@ -207,8 +231,10 @@ public:
     ChatEntry& ToolOf(const std::string& id, const std::string& name, const Json& input);
     /// Ends what was still open, when nobody will finish it. The agents behind the answer go on.
     void EndTurn();
-    /// The same for a process that ended, and everything ends with it. Returns the names of the agents that were working.
-    std::vector<std::string> EndProcess();
+    /// The same for a process that ended, and everything ends with it. Returns the agents that were working.
+    std::vector<LostAgent> EndProcess();
+    /// For a fork: the agents go on in the conversation from which it was copied, and are not of this one.
+    void LeaveAgents();
     /// Takes away this entry and what comes after it.
     void CutFrom(size_t index);
     void Clear();
@@ -223,11 +249,15 @@ private:
     void TakeSystem(const Json& message, bool isPast);
     void TakeTask(const Json& message, const std::string& subtype);
     void TakeAgent(const Json& message, const std::string& subtype, bool isOver);
+    /// Ends the agents for which `endOf` has an end.
+    template <typename EndOf>
+    void EndAgents(EndOf endOf);
     void FollowTodos(const ToolUse& tool);
 
     std::vector<ChatEntry> m_entries;
     std::vector<TodoStep> m_todos;
     std::vector<RunningAgent> m_agents;
+    std::vector<EndedAgent> m_ended;
     /// The use of the tool that began each agent. One that is called again goes on in the same place.
     std::map<std::string, std::string> m_begun;
     /// For the use of a tool that called an agent again, such as SendMessage, the one that began it.
@@ -244,16 +274,13 @@ private:
 std::string AnswerText(const Json& content);
 /// The line between brackets in front of a message, that says what is open in the editor.
 inline constexpr const char* kSeenStart = "[Open in the editor: ";
-/// How a message from the window of another project begins. The name of the project comes after it, in <agent-message from="...">.
-inline constexpr const char* kFromWindow = "Another Claude session sent this, from the window of the project ";
 /// What the editor says for the person when a request goes on in another process. A notice stands for it on the screen.
 inline constexpr const char* kGoOn =
     "Continue from where you left off. The conversation was moved to another process in the middle of your answer, so the last tool may or may not have run: "
     "look at the state before you repeat a change.";
-/// The same when the editor started again in the middle of the work.
+/// The same when the editor started again in the middle of the work. An editor of before said more after this.
 inline constexpr const char* kAfterRestart =
     "Continue from where you left off. The editor restarted, or ended, in the middle of your work and runs again now, so the last tool may or may not have run: "
-    "look at the state before you repeat a change. Background agents that had not reported stopped with it, and their transcripts are kept: resume each one "
-    "that is still needed by sending it a message with its id, telling it to look at the state and go on, instead of starting it again.";
+    "look at the state before you repeat a change.";
 
 } // namespace next

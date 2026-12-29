@@ -32,7 +32,7 @@ When something did not go, the page keeps the whole result: those that went with
 | Operation | Does |
 |-----------|------|
 | `push_all` | Pushes. With `rehearsal` the remotes only say what they would take, but the hooks run |
-| `push_state` | Waits for the push that runs, or tells what there is to send |
+| `push_state` | Waits for the push that runs, or tells what there is to send. When git does not finish its look in time, `problem` says so and `last` still has the last push |
 
 `push_all` answers while the push still runs when the hooks take longer than `remote.patience`, and `push_state` goes on from there. Claude Code does not know that a rule about `git push` is also about this tool, so the editor reads the rules: one that denies `git push` denies `push_all`, and one that asks refuses it until `mcp__nexteditor__push_all` is in the same list.
 

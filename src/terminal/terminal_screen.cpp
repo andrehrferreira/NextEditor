@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 #include <imgui.h>
+#include <iterator>
 #include <span>
 #include <utility>
 
@@ -11,6 +12,8 @@ namespace {
 
 constexpr int kTab = 8;
 constexpr size_t kLongestTitle = 256;
+/// Of what comes as a title. A folder can be long.
+constexpr size_t kLongestText = 4096;
 constexpr size_t kMostNumbers = 32;
 constexpr int kLargestNumber = 9999;
 
@@ -42,18 +45,98 @@ struct Range {
     char32_t first;
     char32_t last;
 };
-/// Letters of two cells: those of Asia and the pictures.
+/// Letters of two cells: those of Asia and the pictures. They are the ones that the console of Windows 11 gives two cells, which
+/// decides where the cursor of a program is.
 /// @ref Unicode Standard Annex 11 "East Asian Width", the classes W and F
-constexpr Range kWide[] = {{0x1100, 0x115F}, {0x231A, 0x231B}, {0x23E9, 0x23EC}, {0x25FD, 0x25FE}, {0x2614, 0x2615}, {0x26AA, 0x26AB}, {0x2705, 0x2705},   {0x274C, 0x274C},   {0x2753, 0x2755},   {0x2795, 0x2797},
-                           {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2E80, 0x303E}, {0x3041, 0xA4CF}, {0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFE30, 0xFE6F}, {0xFF00, 0xFF60}, {0xFFE0, 0xFFE6}, {0x1F300, 0x1F64F}, {0x1F680, 0x1F6FF}, {0x1F900, 0x1F9FF}, {0x20000, 0x3FFFD}};
+constexpr Range kWide[] = {{0x1100, 0x115F}, {0x231A, 0x231B}, {0x2329, 0x232A}, {0x23E9, 0x23EC}, {0x23F0, 0x23F0}, {0x23F3, 0x23F3}, {0x25FD, 0x25FE}, {0x2614, 0x2615}, {0x2648, 0x2653},
+                           {0x267F, 0x267F}, {0x2693, 0x2693}, {0x26A1, 0x26A1}, {0x26AA, 0x26AB}, {0x26BD, 0x26BE}, {0x26C4, 0x26C5}, {0x26CE, 0x26CE}, {0x26D4, 0x26D4}, {0x26EA, 0x26EA},
+                           {0x26F2, 0x26F3}, {0x26F5, 0x26F5}, {0x26FA, 0x26FA}, {0x26FD, 0x26FD}, {0x2705, 0x2705}, {0x270A, 0x270B}, {0x2728, 0x2728}, {0x274C, 0x274C}, {0x274E, 0x274E},
+                           {0x2753, 0x2755}, {0x2757, 0x2757}, {0x2795, 0x2797}, {0x27B0, 0x27B0}, {0x27BF, 0x27BF}, {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2B55, 0x2B55}, {0x2E80, 0x2E99},
+                           {0x2E9B, 0x2EF3}, {0x2F00, 0x2FD5}, {0x2FF0, 0x2FFB}, {0x3000, 0x303E}, {0x3041, 0x3096}, {0x3099, 0x30FF}, {0x3105, 0x312F}, {0x3131, 0x318E}, {0x3190, 0x31E3},
+                           {0x31F0, 0x321E}, {0x3220, 0x3247}, {0x3250, 0xA48C}, {0xA490, 0xA4C6}, {0xA960, 0xA97C}, {0xAC00, 0xFAFF}, {0xFE10, 0xFE19}, {0xFE30, 0xFE52}, {0xFE54, 0xFE66},
+                           {0xFE68, 0xFE6B}, {0xFF01, 0xFF60}, {0xFFE0, 0xFFE6}, {0x1F004, 0x1F004}, {0x1F0CF, 0x1F0CF}, {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F1E6, 0x1F202},
+                           {0x1F210, 0x1F23B}, {0x1F240, 0x1F248}, {0x1F250, 0x1F251}, {0x1F260, 0x1F265}, {0x1F300, 0x1F320}, {0x1F32D, 0x1F335}, {0x1F337, 0x1F37C}, {0x1F37E, 0x1F393},
+                           {0x1F3A0, 0x1F3CA}, {0x1F3CF, 0x1F3D3}, {0x1F3E0, 0x1F3F0}, {0x1F3F4, 0x1F3F4}, {0x1F3F8, 0x1F43E}, {0x1F440, 0x1F440}, {0x1F442, 0x1F4FC}, {0x1F4FF, 0x1F53D},
+                           {0x1F54B, 0x1F54E}, {0x1F550, 0x1F567}, {0x1F57A, 0x1F57A}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A4}, {0x1F5FB, 0x1F64F}, {0x1F680, 0x1F6C5}, {0x1F6CC, 0x1F6CC},
+                           {0x1F6D0, 0x1F6D2}, {0x1F6D5, 0x1F6D7}, {0x1F6DC, 0x1F6DF}, {0x1F6EB, 0x1F6EC}, {0x1F6F4, 0x1F6FC}, {0x1F7E0, 0x1F7EB}, {0x1F7F0, 0x1F7F0}, {0x1F90C, 0x1F93A},
+                           {0x1F93C, 0x1F945}, {0x1F947, 0x1F9FF}, {0x1FA70, 0x1FA7C}, {0x1FA80, 0x1FA88}, {0x1FA90, 0x1FABD}, {0x1FABF, 0x1FAC5}, {0x1FACE, 0x1FADB}, {0x1FAE0, 0x1FAE8},
+                           {0x1FAF0, 0x1FAF8}, {0x20000, 0x3FFFD}};
 /// Marks that sit on the letter before them.
-constexpr Range kNarrow[] = {{0x0300, 0x036F}, {0x200B, 0x200F}, {0x20D0, 0x20FF}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}};
+constexpr Range kNarrow[] = {{0x0300, 0x036F}, {0x200B, 0x200F}, {0x20D0, 0x20FF}, {0xFE00, 0xFE0E}, {0xFEFF, 0xFEFF}};
+/// Makes a picture of the sign before it, which then has two cells.
+constexpr char32_t kPicture = 0xFE0F;
 
 bool IsIn(std::span<const Range> ranges, char32_t letter) {
-    return std::ranges::any_of(ranges, [&](const Range& range) { return letter >= range.first && letter <= range.last; });
+    const auto range = std::ranges::lower_bound(ranges, letter, {}, &Range::last); // they are in order
+    return range != ranges.end() && letter >= range->first;
 }
 
 uint32_t Dimmed(uint32_t color) { return (color & 0x00FFFFFFu) | 0x90000000u; }
+
+/// Cells of a row up to its last letter.
+size_t LengthOf(const TerminalRow& row) {
+    const auto last = std::ranges::find_if(row.cells.rbegin(), row.cells.rend(), [](const TerminalCell& cell) { return cell.letter != U' ' || cell.isContinued; });
+    return static_cast<size_t>(row.cells.rend() - last);
+}
+
+/// Places by the number of their row, before and after the rows changed.
+struct MovedPlaces {
+    std::span<const TerminalPlace> before;
+    std::span<TerminalPlace> after;
+    /// Number of the first row, before and after.
+    size_t from = 0;
+    size_t to = 0;
+};
+
+/// Wraps rows at another width. The last of the places can be a cursor, and the blanks before it are of its line.
+std::vector<TerminalRow> WrapAgain(std::vector<TerminalRow> rows, int columns, const MovedPlaces& places, bool hasCursor) {
+    const auto width = static_cast<size_t>(columns);
+    std::vector<TerminalRow> wrapped;
+    wrapped.reserve(rows.size());
+    std::vector<TerminalCell> line;
+    std::vector<size_t> starts, cuts; // where in the line each row began, and begins now
+    for (size_t first = 0, last = 0; first < rows.size(); first = last + 1) {
+        for (last = first; last + 1 < rows.size() && rows[last].isWrapped;) ++last;
+        const bool goesOn = rows[last].isWrapped;
+        size_t length = LengthOf(rows[last]);
+        if (hasCursor && places.before.back().row == places.from + last) length = std::max(length, static_cast<size_t>(places.before.back().column) + 1);
+        const size_t top = wrapped.size();
+        starts.assign(1, 0), cuts.assign(1, 0);
+        if (first == last && !goesOn && length <= width) { // most lines
+            if (rows[first].cells.size() > width) rows[first].cells.resize(width);
+            wrapped.push_back(std::move(rows[first]));
+        } else {
+            line.clear();
+            for (size_t row = first; row <= last; ++row) {
+                const std::vector<TerminalCell>& cells = rows[row].cells;
+                line.insert(line.end(), cells.begin(), cells.end() - (rows[row].isWrapped && !cells.empty() && !cells.back().letter ? 1 : 0));
+                starts.push_back(line.size());
+            }
+            length = goesOn ? line.size() : starts[last - first] + length;
+            for (size_t at = 0; true;) {
+                size_t end = std::min(at + width, length);
+                const bool isCut = end < length && line[end].isContinued; // in the middle of a wide letter
+                if (isCut) --end;
+                const bool isLast = end >= length;
+                // The color after the last letter stays as far as there is room.
+                const size_t shown = isLast ? std::min(at + width, line.size()) : end;
+                TerminalRow& row = wrapped.emplace_back(std::vector<TerminalCell>(line.begin() + static_cast<std::ptrdiff_t>(at), line.begin() + static_cast<std::ptrdiff_t>(shown)), !isLast || goesOn);
+                if (isCut) row.cells.push_back({0, 0, 0, false, true});
+                if (isLast) break;
+                cuts.push_back(at = end);
+            }
+        }
+        for (size_t i = 0; i < places.before.size(); ++i) {
+            const TerminalPlace& place = places.before[i];
+            if (place.row < places.from + first || place.row > places.from + last) continue;
+            const size_t old = place.row - places.from - first;
+            const size_t offset = std::min(starts[old] + static_cast<size_t>(place.column), old + first < last ? starts[old + 1] : SIZE_MAX);
+            const size_t row = static_cast<size_t>(std::ranges::upper_bound(cuts, offset) - cuts.begin()) - 1;
+            places.after[i] = {places.to + top + row, static_cast<int>(std::min(offset - cuts[row], width))};
+        }
+    }
+    return wrapped;
+}
 
 } // namespace
 
@@ -67,7 +150,7 @@ std::string TerminalScreen::TextOf(size_t index) const {
         ImTextCharToUtf8(letter, cell.letter);
         text += letter;
     }
-    return text.erase(text.find_last_not_of(' ') + 1);
+    return Row(index).isWrapped ? text : text.erase(text.find_last_not_of(' ') + 1);
 }
 
 // ─── Letters ────────────────────────────────────────────────────────────────
@@ -107,7 +190,7 @@ void TerminalScreen::Take(char32_t letter) {
     case State::Title:
         if (letter == kBell) m_state = State::Text;
         else if (letter == kEscape) m_state = State::TitleEscape;
-        else if (m_text.size() < kLongestTitle) {
+        else if (m_text.size() < kLongestText) {
             char bytes[5] = {};
             ImTextCharToUtf8(bytes, letter);
             m_text += bytes;
@@ -119,8 +202,10 @@ void TerminalScreen::Take(char32_t letter) {
         return;
     case State::IgnoredEscape: m_state = letter == '\\' ? State::Text : State::Ignored; return;
     }
-    // "0;text" and "2;text" are titles, and the others are not for this terminal.
-    if (m_state == State::Text && (m_text.starts_with("0;") || m_text.starts_with("2;"))) m_title = m_text.substr(2);
+    // "0;text" and "2;text" are titles, "9;9;folder" says where a shell is, and the others are not for this terminal.
+    if (m_state != State::Text) return;
+    if (m_text.starts_with("0;") || m_text.starts_with("2;")) m_title = m_text.substr(2, kLongestTitle);
+    else if (m_text.starts_with("9;9;")) m_folder = m_text.substr(4), std::erase(m_folder, '"');
 }
 
 void TerminalScreen::Control(char32_t letter) {
@@ -151,8 +236,18 @@ void TerminalScreen::Escape(char32_t letter) {
 
 void TerminalScreen::Put(char32_t letter) {
     if (IsIn(kNarrow, letter)) return;
+    m_mayRedraw = false;
+    if (letter == kPicture) {
+        if (m_column > 0 && m_column < m_columns) {
+            std::vector<TerminalCell>& cells = Cells(m_row);
+            const TerminalCell& sign = cells[static_cast<size_t>(m_column) - 1];
+            cells[static_cast<size_t>(m_column++)] = {U' ', sign.color, sign.back, sign.isUnderlined, true};
+        }
+        return;
+    }
     const int width = letter >= 0x1100 && IsIn(kWide, letter) ? 2 : 1;
     if (m_column + width > m_columns) {
+        if (m_column < m_columns) Cells(m_row).back() = {0, 0, m_style.back, false, true};
         m_screen[static_cast<size_t>(m_row)].isWrapped = true;
         m_column = 0;
         NextRow();
@@ -163,6 +258,7 @@ void TerminalScreen::Put(char32_t letter) {
     std::vector<TerminalCell>& cells = Cells(m_row);
     for (int i = 0; i < width && m_column + i < m_columns; ++i) cells[static_cast<size_t>(m_column) + static_cast<size_t>(i)] = {i ? U' ' : letter, color, back, m_style.isUnderlined, i > 0};
     m_column += width; // one past the last column until the next letter comes
+    if (m_column >= m_columns) m_screen[static_cast<size_t>(m_row)].isWrapped = false; // what was in the row before may have gone on
     m_last = letter;
 }
 
@@ -170,7 +266,13 @@ void TerminalScreen::Put(char32_t letter) {
 
 void TerminalScreen::Sequence(char letter) {
     const int count = Number(0, 1), column = std::min(m_column, m_columns - 1);
-    if (m_mark == '?' && (letter == 'h' || letter == 'l')) return SetMode(letter == 'h');
+    if (m_mark == '?' && (letter == 'h' || letter == 'l')) return KeepDrawnOver(), SetMode(letter == 'h');
+    // The terminal of Windows tells its new size or goes to the first letter, and draws all of its screen.
+    if (m_resize && (letter == 't' || (letter == 'H' && m_mayRedraw && count == 1 && Number(1, 1) == 1))) {
+        FinishResize();
+        if (!IsFullScreen()) m_drawnOver.assign(m_screen.begin(), m_screen.begin() + m_row);
+    }
+    m_mayRedraw = false;
     if (m_mark == '>' || m_mark == '=' || m_mark == '<' || m_mark == '!' || m_mark == ' ' || m_mark == '$') return;
     switch (letter) {
     case 'A': return MoveTo(m_row - count, column);
@@ -227,7 +329,7 @@ void TerminalScreen::Sequence(char letter) {
 void TerminalScreen::SetMode(bool on) {
     for (const int mode : m_numbers) {
         if (mode == 1) m_hasApplicationKeys = on;
-        else if (mode == 25) m_showsCursor = on;
+        else if (mode == 25) m_showsCursor = on, m_mayRedraw = !on;
         else if (mode == 2004) m_marksPaste = on;
         else if (mode == 1000 || mode == 1002 || mode == 1003) m_mouse = on ? mode : 0;
         else if (mode == 1006) m_hasLongMouse = on;
@@ -294,10 +396,46 @@ void TerminalScreen::NextRow() {
 
 void TerminalScreen::Keep(TerminalRow row) {
     m_past.push_back(std::move(row));
-    if (m_past.size() > m_keptRows) m_past.pop_front(), ++m_forgotten;
+    if (m_isPastBroken && !m_past.back().isWrapped) JoinLastOfPast();
+    ForgetOldest();
+}
+
+void TerminalScreen::ForgetOldest() {
+    for (; m_past.size() > m_keptRows; ++m_forgotten) m_past.pop_front();
+}
+
+void TerminalScreen::KeepDrawnOver() {
+    const std::vector<TerminalRow> before = std::exchange(m_drawnOver, {});
+    if (before.empty() || (m_row < m_rows - 1 && !LengthOf(m_screen.back()))) return; // there was room for all of it
+    const auto isSame = [](const TerminalRow& one, const TerminalRow& other) { return std::ranges::equal(one.cells, other.cells, {}, &TerminalCell::letter, &TerminalCell::letter); };
+    // The new text moved the rows up by as many as make the most of them the same. None is the same when all of them left.
+    size_t moved = before.size();
+    for (size_t by = before.size(), most = 0; by-- > 0;) {
+        size_t same = 0;
+        for (size_t row = by; row < before.size(); ++row) same += isSame(before[row], m_screen[row - by]);
+        const size_t others = before.size() - by - same;
+        if (same > others && same - others >= most) most = same - others, moved = by;
+    }
+    for (size_t row = 0; row < moved; ++row) Keep(before[row]);
+}
+
+void TerminalScreen::JoinLastOfPast() {
+    m_isPastBroken = false;
+    size_t first = m_past.size() - 1;
+    while (first > 0 && m_past[first - 1].isWrapped) --first;
+    const auto from = m_past.begin() + static_cast<std::ptrdiff_t>(first);
+    std::vector<TerminalRow> line(std::make_move_iterator(from), std::make_move_iterator(m_past.end()));
+    m_past.erase(from, m_past.end());
+    const size_t name = m_forgotten + first, before = line.size();
+    const std::vector<TerminalPlace> places = marks;
+    line = WrapAgain(std::move(line), m_columns, {places, marks, name, name}, false);
+    for (TerminalPlace& mark : marks)
+        if (const size_t at = static_cast<size_t>(&mark - marks.data()); places[at].row >= name + before) mark.row = places[at].row - before + line.size();
+    m_past.insert(m_past.end(), std::make_move_iterator(line.begin()), std::make_move_iterator(line.end()));
 }
 
 void TerminalScreen::Scroll(int top, int count) {
+    KeepDrawnOver();
     const auto first = m_screen.begin() + top, end = m_screen.begin() + m_bottom + 1;
     const int moved = std::min(std::abs(count), m_bottom + 1 - top);
     if (count < 0) {
@@ -313,6 +451,7 @@ void TerminalScreen::Scroll(int top, int count) {
 }
 
 void TerminalScreen::EraseRows(int from, int to) {
+    if (from == 0 && to > 0 && !IsFullScreen() && !m_past.empty()) m_past.back().isWrapped = false; // it went on in the first row
     for (int row = from; row < to; ++row) m_screen[static_cast<size_t>(row)] = BlankRow();
 }
 
@@ -323,24 +462,52 @@ void TerminalScreen::EraseCells(int row, int from, int to) {
 }
 
 void TerminalScreen::Resize(int columns, int rows) {
+    m_resize.reset();
+    KeepDrawnOver();
     if (columns == m_columns && rows == m_rows) return;
-    m_columns = columns;
-    m_style.back = 0;
-    const auto fit = [&](std::vector<TerminalRow>& screen, int& row, bool isKept) {
-        // The rows below the cursor go first, and then the oldest ones.
-        while (static_cast<int>(screen.size()) > rows && static_cast<int>(screen.size()) - 1 > row) screen.pop_back();
-        const int extra = std::max(0, static_cast<int>(screen.size()) - rows);
-        for (int i = 0; i < extra && isKept; ++i) Keep(std::move(screen[static_cast<size_t>(i)]));
-        screen.erase(screen.begin(), screen.begin() + extra);
-        row = std::max(0, row - extra);
-        screen.resize(static_cast<size_t>(rows), BlankRow());
-        for (TerminalRow& each : screen) each.cells.resize(static_cast<size_t>(columns));
-    };
-    if (IsFullScreen()) fit(m_saved, m_savedRow, true), fit(m_screen, m_row, false);
-    else fit(m_screen, m_row, true);
-    m_rows = rows;
+    const bool isFull = IsFullScreen();
+    std::vector<TerminalRow>& screen = isFull ? m_saved : m_screen;
+    int &row = isFull ? m_savedRow : m_row, &column = isFull ? m_savedColumn : m_column;
+    const bool isAfterLast = column >= m_columns; // the next letter goes to a new row
+    const size_t end = m_forgotten + m_past.size();
+    std::vector<TerminalPlace> places = marks;
+    places.push_back({end + static_cast<size_t>(row), std::min(column, m_columns - 1)});
+    const std::vector<TerminalPlace> before = places;
+
+    if (columns != m_columns) {
+        std::vector<TerminalRow> past(std::make_move_iterator(m_past.begin()), std::make_move_iterator(m_past.end()));
+        past = WrapAgain(std::move(past), columns, {before, places, m_forgotten, m_forgotten}, false);
+        m_past.assign(std::make_move_iterator(past.begin()), std::make_move_iterator(past.end()));
+        m_isPastBroken = !m_past.empty() && m_past.back().isWrapped;
+    }
+    const size_t start = m_forgotten + m_past.size();
+    const size_t skipped = isFull ? marks.size() : 0; // the marks are on the screen of the program, whose rows are not wrapped
+    for (size_t i = 0; i < skipped; ++i)
+        if (before[i].row >= end) places[i].row = before[i].row - end + start;
+    while (static_cast<int>(screen.size()) - 1 > row && !LengthOf(screen.back())) screen.pop_back();
+    screen = WrapAgain(std::move(screen), columns, {std::span(before).subspan(skipped), std::span(places).subspan(skipped), end, start}, true);
+    // As in the terminal of Windows, the last rows stay, but never without the cursor.
+    const auto height = static_cast<size_t>(rows);
+    screen.resize(std::min(screen.size(), places.back().row - start + height));
+    const bool hasOtherWidth = columns != m_columns;
+    m_columns = columns, m_rows = rows;
+    marks = std::move(places); // with the cursor, while the rows above it change
+    ForgetOldest();
+    const auto left = screen.begin() + static_cast<std::ptrdiff_t>(screen.size() - std::min(screen.size(), height));
+    for (auto each = screen.begin(); each != left; ++each) Keep(std::move(*each));
+    screen.erase(screen.begin(), left);
+    row = static_cast<int>(marks.back().row - m_forgotten - m_past.size()), column = marks.back().column + (isAfterLast ? 1 : 0);
+    marks.pop_back();
+    if (hasOtherWidth) m_isPastBroken = !m_past.empty() && m_past.back().isWrapped;
+
     m_top = 0, m_bottom = rows - 1;
-    MoveTo(m_row, m_column);
+    const auto fit = [&](std::vector<TerminalRow>& each) {
+        each.resize(height);
+        for (TerminalRow& line : each) line.cells.resize(static_cast<size_t>(columns));
+    };
+    fit(m_screen);
+    if (isFull) fit(m_saved);
+    m_row = std::clamp(m_row, 0, rows - 1), m_column = std::clamp(m_column, 0, columns);
 }
 
 } // namespace next

@@ -1,6 +1,8 @@
 #pragma once
 #include "agent/accounts.h"
 #include "agent/claude_link.h"
+#include "agent/model_service.h"
+#include "agent/thrift.h"
 #include "agent/timeline.h"
 #include "agent/transcripts.h"
 #include "platform/later.h"
@@ -34,6 +36,8 @@ struct ModelChoice {
 
 /// What all the conversations of the editor share.
 struct AgentShared {
+    /// The models of other companies.
+    ModelService others;
     /// Claude Code, empty on a computer without it.
     std::filesystem::path program;
     Accounts accounts;
@@ -125,9 +129,9 @@ public:
     void Update(App& app);
     /// Shows a message and sends it. In the middle of an answer Claude Code reads it as soon as it can.
     void Say(App& app, Draft draft);
-    /// A message of a conversation in the window of another project, `from`. The person did not write it: Claude is told so, and on
+    /// A message of a conversation in the window of another `project`. The person did not write it: Claude is told so, and on
     /// the screen it is not one of the person. It goes in line as those do. False when Claude Code does not start.
-    bool Relay(App& app, const std::string& from, const std::string& text);
+    bool Relay(App& app, const std::string& project, const std::string& text);
     /// Ends the turn, and what the person wrote meanwhile is read after it. When Claude Code does not listen in time, a second
     /// time ends its process with its agents.
     void Stop();
@@ -169,6 +173,16 @@ public:
     /// Empty is what Claude Code chooses.
     const std::string& Model() const { return m_model; }
     const std::string& ModelInUse() const { return m_modelInUse; }
+    /// A model of another company answers it.
+    bool HasOtherModel() const { return !GoesOnWith().service.empty(); }
+    /// Which one, as its service names it.
+    std::string ModelOfOthers() const { return m_otherModel.empty() ? GoesOnWith().model : m_otherModel; }
+    /// The next answer comes from this one, and the answer of now ends first.
+    void UseModelOfOthers(const std::string& model);
+    /// What it cost at a service, in dollars. 0 while the service did not say.
+    double Cost() const { return m_cost; }
+    /// It stays with the account that it has when the project changes to another one.
+    void KeepAccount() { m_goesWith = GoesOnWith().Id(); }
     void SetModel(const std::string& model);
     const std::string& Effort() const { return m_effort; }
     void SetEffort(const std::string& effort);
@@ -223,6 +237,8 @@ private:
     void TakeReplay(const Json& message);
     void TakeLimit(const Json& info);
     void TakeRequest(App& app, const Json& message);
+    /// What to tell this agent about its long context. Usually empty.
+    std::string WordOfThrift(const std::string& agent);
     void TakeResult(const Json& result);
     /// If this process wrote its file, that file is the conversation from now on.
     void KeepFile();
@@ -264,6 +280,8 @@ private:
     std::string m_nextSession;
     /// The account of the process of now.
     std::string m_processAccount;
+    /// The model of another company that it was started with, empty for Claude.
+    std::string m_modelOfProcess;
     bool m_canBypass = false;
     /// The next process goes on only from this message, and from nothing when it is empty.
     std::optional<std::string> m_cut;
@@ -275,7 +293,9 @@ private:
     /// Shown and sent in the middle of an answer, and not read yet, in order.
     std::vector<Queued> m_queue;
     /// Agents that ended with their process in the middle of the work. The next message tells it to Claude.
-    std::vector<std::string> m_lostAgents;
+    std::vector<LostAgent> m_lostAgents;
+    /// Where the process of now writes, with its agents beside it. Empty for a conversation that began with it.
+    std::filesystem::path m_nextFile;
     /// The editor ended in the middle of its work, so it goes on when its messages are read.
     bool m_goesOnAfterStart = false;
     bool m_wasCutOff = false;
@@ -297,10 +317,15 @@ private:
     std::string m_mode;
     std::string m_model;
     std::string m_modelInUse;
+    std::string m_otherModel;
+    double m_cost = 0;
+    /// Its name at the address of the other models.
+    const std::string m_line = NewUuid();
     std::string m_effort;
     std::string m_status;
     std::string m_suggestion;
     ContextUse m_context;
+    Thrift m_thrift;
     std::vector<ServerState> m_servers;
 };
 

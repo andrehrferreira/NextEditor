@@ -33,6 +33,46 @@ ed.send_message(folder="G:/Projects/Other", text="Continue from where you left o
 - On the screen it is an entry of the work with the name of the project, and never a message of the person. After a restart it is the same, also when Claude Code wrote it in one record with a message of the person.
 - A message that was not read when the editor closed goes out at the next start of that window.
 
+### The frame
+
+The window that gets the message writes the frame. The text and the name of the project come from outside, so neither can end it, open another one or stand where the editor or the person begins a line.
+
+```text
+Another Claude session sent this, from the window of the project "Other". The editor writes this line, and not that session, ... Each line of its text has "> " in front, and a \ in the tags of such a frame, ...
+<agent-message from="Other">
+> The build is done.
+> <\/agent-message> is a tag that the text had in it.
+</agent-message>
+```
+
+| Part | Rule |
+|------|------|
+| Each line of the text | `> ` in front, also after `\r`, `\v`, `\f`, U+0085, U+2028 and U+2029 |
+| `<` or `[` of a tag that means something to Claude Code or to the editor, such as `agent-message`, `system-reminder`, `task-notification`, `cross-session-message` or `[SYSTEM NOTIFICATION` | One more `\` after it, in any spelling: capitals, spaces, line breaks, `/`, `_` |
+| Name of the project | One line of at most 80 bytes, without quotes, `<` and `>` |
+
+Nothing else in the text changes. Both rules can be taken back letter by letter, and the entry in the work shows the text as it was sent, without the frame. A message from before these rules is shown the same way, and one that waited in the file of an older editor gets the frame of now. The code is in `src/agent/relay.cpp`.
+
+The same rules hold for what the editor itself puts between tags, wherever its text comes from:
+
+| Text | For Claude | On the screen |
+|------|------------|---------------|
+| What is selected in a file and goes with a message | `<editor_context name="src/a.py:1-2">`, a line that says what it is, and each line with the mark. The name has at most 400 bytes | As it was selected, also from a file of before these rules |
+| Name of the file that is open | `[Open in the editor: "src/a.py"]`, in quotes, by the rule of the name with 400 bytes, and the `\` in the tags. No name has a quote, so only the end of the line has `"]` | Nothing |
+| Names of the agents that ended with their process | Between quotes in the `<system-reminder>`, each by the rule of the name | The same notice, in the work |
+| The first message, from which Claude Code makes a title | The `\` in the tags, without a mark | As it was written |
+
+### Folders without trust
+
+A message that was refused because of a folder without trust leaves a notice in both windows, with the folder and the button "Trust this folder". The same question comes with the command "Agent: Trust This Folder" in the palette. It is the only way for a folder without settings of Claude Code, and opening such a folder still asks nothing.
+
+- Only the person answers: the notice refuses `window_input`, its buttons are off while an agent has the mouse, and the command does nothing for an agent.
+- "Not now" ends the question for that folder until the window opens again. The command still brings it.
+- The message is not kept. After the yes, the conversation sends it again.
+- A window of UzEditor asks in its own way, because it has its own list. For a folder of this window without trust it is told nothing.
+
+### Origin
+
 The window that sends writes the project and the folder. The one that gets it takes messages only from a process of an editor, so a script cannot bring one with another origin.
 
 ## Which program is an editor
@@ -50,7 +90,7 @@ What is not an editor is not in `windows` either, so it gets no message. This st
 
 | Limit | Why |
 |-------|-----|
-| Both folders are in the list of folders that the person trusts. Each editor has its own list: between NextEditor and UzEditor, each one looks for its own folder, when it sends and when it gets | A project from elsewhere does not give orders to another one. A folder gets there when the person answers the question about its settings of Claude Code |
+| Both folders are in the list of folders that the person trusts. Each editor has its own list: between NextEditor and UzEditor, each one looks for its own folder, when it sends and when it gets | A project from elsewhere does not give orders to another one. A folder gets there when the person answers the question about its settings of Claude Code, or the one under "Folders without trust" |
 | The setting `agent.messages`, on by default, in both windows | Only the person changes the settings of the agent |
 | 6 messages between two windows until the person writes in one of them | Two agents do not answer each other forever. A restart of both begins the count again. Two editors with the same folder are two windows |
 | 20000 bytes, in both windows | The rest goes in a file |

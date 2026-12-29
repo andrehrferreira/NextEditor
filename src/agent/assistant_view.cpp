@@ -1,5 +1,6 @@
 #include "agent/assistant_view.h"
 #include "agent/assistant.h"
+#include "agent/model_menu.h"
 #include "agent/tool_look.h"
 #include "app/app.h"
 #include "platform/files.h"
@@ -78,19 +79,6 @@ void GiveName(Assistant& assistant, Conversation& tab, const std::string& name) 
 }
 
 std::string TimeText(double seconds) { return seconds >= 60 ? std::format("{:.0f}m {:.0f}s", std::floor(seconds / 60), std::fmod(seconds, 60)) : std::format("{:.0f}s", seconds); }
-
-/// What an agent does now: its last tool, as its card tells it.
-std::string DoingOf(const App& app, const RunningAgent& agent, const ChatEntry* entry) {
-    if (agent.isStopping) return "Stopping...";
-    if (entry)
-        for (const ChatEntry& step : entry->tool.steps | std::views::reverse) {
-            if (step.kind != Kind::Tool) continue;
-            if (step.tool.state == ToolUse::State::Asking) return "Waits for your answer";
-            const ToolLook look = LookOf(app, step.tool, step.tool.input);
-            return look.what.empty() ? look.name : look.name + "  " + look.what;
-        }
-    return agent.doing.empty() ? "Starting..." : agent.doing;
-}
 
 std::string TokensText(double tokens) { return tokens >= 1e6 ? std::format("{:.1f}M", tokens / 1e6) : tokens >= 1000 ? std::format("{:.0f}k", tokens / 1000) : std::format("{:.0f}", tokens); }
 
@@ -179,6 +167,7 @@ void AssistantView::DrawMenu(App& app, Assistant& assistant) {
     if (MenuEntry("Accounts and limits", icon::kUsers)) OpenPage(app, assistant, Page::Accounts);
     if (MenuEntry("MCP servers", icon::kPlug)) OpenPage(app, assistant, Page::Servers);
     if (MenuEntry("Memory of the model", icon::kGauge)) OpenPage(app, assistant, Page::Context);
+    if (MenuEntry("Spending", icon::kActivity)) OpenPage(app, assistant, Page::Spending);
     ImGui::Separator();
     const bool isFocused = GetSettings().On("agent.focus-view");
     if (MenuEntry("Focus view", isFocused ? icon::kCheck : icon::kEye, "Ctrl+Alt+F")) Do(app, assistant, Composer::Asked{ChatCommand::FocusView, ""});
@@ -193,12 +182,17 @@ void AssistantView::DrawAccountMenu(App& app, Assistant& assistant) {
     const Account* chosen = nullptr;
     for (const auto& account : accounts.All()) {
         ImGui::PushID(account.get());
-        const bool isUsed = account.get() == &accounts.InUse(), isOut = account->state == Account::State::Out;
+        if (!account->service.empty()) {
+            ImGui::PopID();
+            continue; // its models are below
+        }
+        const bool isUsed = account.get() == &assistant.Shown(), isOut = account->state == Account::State::Out;
         const std::string note = isOut ? "not logged in" : RoomText(*account);
         if (MenuEntry(account->name.c_str(), isUsed ? icon::kCheck : icon::kUser, note.c_str(), false, !isOut) && !isUsed) chosen = account.get();
         if (!account->detail.empty()) Tooltip(account->detail.c_str());
         ImGui::PopID();
     }
+    DrawOtherModels(app, assistant, m_otherModel);
     ImGui::Separator();
     if (MenuEntry("Accounts and limits...", icon::kUsers)) OpenPage(app, assistant, Page::Accounts);
     ImGui::EndPopup();
@@ -206,7 +200,9 @@ void AssistantView::DrawAccountMenu(App& app, Assistant& assistant) {
 }
 
 void AssistantView::DrawAccountRow(App& app, Assistant& assistant) {
-    const Account& account = assistant.shared.accounts.InUse();
+    const Account& account = assistant.Shown();
+    const Conversation& tab = assistant.Active();
+    const bool isOther = tab.HasOtherModel();
     const float height = Px(metric::kRow), width = ImGui::GetContentRegionAvail().x, side = Px(metric::kWideMargin);
     const ImVec2 from = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##account-row", {width, height})) {
@@ -215,7 +211,7 @@ void AssistantView::DrawAccountRow(App& app, Assistant& assistant) {
             if (each->state == Account::State::Unknown) assistant.shared.accounts.AskStatus(*each);
     }
     const bool isOver = ImGui::IsItemHovered();
-    Tooltip("The account of Claude Code that the conversations of this project use. Click to go on with another one");
+    Tooltip(isOther ? OtherModelTip(assistant, tab).c_str() : "The account of Claude Code that the conversations of this project use. Click to go on with another one");
     ImDrawList* draw = ImGui::GetWindowDrawList();
     if (isOver) draw->AddRectFilled(from, {from.x + width, from.y + height}, color::kHover);
     draw->AddLine({from.x, from.y + height}, {from.x + width, from.y + height}, color::kEdge);
@@ -223,9 +219,9 @@ void AssistantView::DrawAccountRow(App& app, Assistant& assistant) {
     const float y = from.y + ImFloor((height - ImGui::GetFontSize()) / 2);
     const bool isOut = account.state == Account::State::Out, isFull = account.FullUntil(Now()) > 0;
     const AccountLimit* fullest = account.Fullest(Now());
-    const std::string right = isOut ? "Not logged in" : isFull ? "Limit reached, " + ClockText(account.FullUntil(Now())) : RoomText(account);
+    const std::string right = isOther ? CostText(tab.Cost()) : isOut ? "Not logged in" : isFull ? "Limit reached, " + ClockText(account.FullUntil(Now())) : RoomText(account);
     const float rightWidth = ImGui::CalcTextSize(right.c_str()).x, end = from.x + width - side - rightWidth - Px(metric::kMargin);
-    const std::string name = Labeled(icon::kUser, account.name) + "  " + icon::kChevronDown;
+    const std::string name = (isOther ? Labeled(icon::kSparkles, "OpenRouter · " + NameOfOtherModel(tab.ModelOfOthers())) : Labeled(icon::kUser, account.name)) + "  " + icon::kChevronDown;
     ImGui::PushStyleColor(ImGuiCol_Text, isOver ? color::kText : color::kMuted);
     ImGui::RenderTextEllipsis(draw, {from.x + side, y}, {end, from.y + height}, end, name.c_str(), nullptr, nullptr);
     ImGui::PopStyleColor();
@@ -301,7 +297,7 @@ void AssistantView::DrawWelcome(const App& app, Assistant& assistant, float widt
         ImGui::PopID();
     }
     ImGui::Dummy({0, Px(metric::kMargin)});
-    Wrapped("What you write, and what Claude reads to answer, goes to Anthropic with your account. Nothing goes before the first message.", color::kFaint, metric::kSmallText);
+    Wrapped(assistant.Active().HasOtherModel() ? "What you write, and what the model reads to answer, goes to OpenRouter and to the company that runs the model. Nothing goes before the first message." : "What you write, and what Claude reads to answer, goes to Anthropic with your account. Nothing goes before the first message.", color::kFaint, metric::kSmallText);
     ImGui::EndChild();
 }
 
@@ -516,7 +512,9 @@ void AssistantView::DrawAgentRow(App& app, Conversation& tab, const RunningAgent
     const std::string click = place ? isShown ? "\nClick to see the steps of all" : "\nClick to see only its steps" : entry ? "\nClick to see its conversation" : "";
     const TokenUse use = tab.Lines().TokensOf(agent.tool);
     const std::string tokens = use.input + use.output + use.cache > 0 ? TokenText(use) : "";
-    Tooltip((agent.name + (agent.kind.empty() || agent.kind == agent.name ? "" : "  (" + agent.kind + ")") + "\n" + doing + (tokens.empty() ? "" : "\n" + TokenTip(use)) + click).c_str());
+    const int64_t context = tab.Lines().ContextOf(agent.tool), most = HandOverAt();
+    const bool isLong = most > 0 && context >= most;
+    Tooltip((agent.name + (agent.kind.empty() || agent.kind == agent.name ? "" : "  (" + agent.kind + ")") + "\n" + doing + (tokens.empty() ? "" : "\n" + TokenTip(use)) + (isLong ? "\nIts context has " + ShortCount(context) + " tokens, and each step reads all of it again. It was asked to hand over to a new agent" : "") + click).c_str());
     if (ImGui::IsItemHovered() || isShown) draw->AddRectFilled({from.x - side, from.y}, {to.x + side, to.y}, isShown ? color::kSelection : color::kHover, Px(metric::kSmallCorner));
     if (isPressed && place) place->workOwner = isShown ? std::nullopt : std::optional<std::string>(name), place->workIsAtEnd = true;
     else if (isPressed) m_agent = agent.tool, m_agentPlace = {}, m_page = Page::Agent;
@@ -535,7 +533,7 @@ void AssistantView::DrawAgentRow(App& app, Conversation& tab, const RunningAgent
     ImGui::PushStyleColor(ImGuiCol_Text, doing.starts_with("Waits") ? color::kGold : color::kMuted);
     const float tokensFrom = right - ImGui::CalcTextSize(tokens.c_str()).x, doingTo = tokens.empty() ? right : tokensFrom - Px(metric::kGap);
     ImGui::RenderTextEllipsis(draw, {from.x + text, second}, {doingTo, to.y}, doingTo, doing.c_str(), nullptr, nullptr);
-    draw->AddText({tokensFrom, second}, color::kFaint, tokens.c_str());
+    draw->AddText({tokensFrom, second}, isLong ? color::kGold : color::kFaint, tokens.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::RenderTextEllipsis(draw, {from.x + text, first + ImFloor((Px(metric::kLine) - ImGui::GetFontSize()) / 2)}, {timeFrom - Px(metric::kMargin), second}, timeFrom - Px(metric::kMargin), agent.name.c_str(), nullptr, nullptr);
@@ -622,8 +620,18 @@ void AssistantView::DrawWorkFilter(Conversation& tab, Place& place, float width)
         rows += (rows.empty() ? "" : ",") + Quoted((row.agent ? AgentNameOf(row.agent->tool) : "main") + ": " + what);
     }
     for (const std::string& name : names) faces += "," + Quoted(name) + ":" + Quoted(FaceOf(name).Code());
-    m_workState = ",\"agentWorkOwner\":" + (place.workOwner ? Quoted(place.workOwner->empty() ? "main" : *place.workOwner) : std::string("null")) + ",\"agentWorkRows\":[" + rows + "],\"agentFaces\":{" + faces + "}";
-    if (names.empty()) return;
+    // An agent has its chip while it works. The one whose steps are read keeps it, so that they do not change under the eyes of the person.
+    const std::vector<RunningAgent>& agents = tab.Lines().Agents();
+    const auto isShown = [&](const std::string& name) { return place.workOwner == name || std::ranges::find(agents, name, &RunningAgent::name) != agents.end(); };
+    std::vector<std::string>& chips = place.workChips;
+    std::erase_if(chips, [&](const std::string& name) { return !isShown(name) || std::ranges::find(names, name) == names.end(); });
+    for (const std::string& name : names)
+        if (isShown(name) && std::ranges::find(chips, name) == chips.end()) chips.push_back(name);
+    const bool hasRow = !chips.empty() || place.workOwner; // with only the steps of the conversation chosen, the way back to all stays
+    std::string shown = hasRow ? R"("All","Main")" : "";
+    for (const std::string& name : chips) shown += "," + Quoted(name);
+    m_workState = ",\"agentWorkOwner\":" + (place.workOwner ? Quoted(place.workOwner->empty() ? "main" : *place.workOwner) : std::string("null")) + ",\"agentWorkRows\":[" + rows + "],\"agentFaces\":{" + faces + "},\"agentChips\":[" + shown + "]";
+    if (!hasRow) return;
     // One chip for each: its face and its name.
     const float left = ImGui::GetCursorPosX();
     ImGui::Dummy({0, Px(metric::kGap)});
@@ -655,10 +663,10 @@ void AssistantView::DrawWorkFilter(Conversation& tab, Place& place, float width)
     const AgentFace main = MainFace();
     chip("All", std::nullopt, nullptr, "Show the steps of all", "", true);
     chip("Main", std::string(), &main, "Show the steps of this conversation", "", false);
-    for (const std::string& name : names) {
+    for (const std::string& name : chips) {
         const AgentFace look = FaceOf(name);
-        const auto running = std::ranges::find(tab.Lines().Agents(), name, &RunningAgent::name);
-        const std::string doing = running == tab.Lines().Agents().end() ? "It ended" : running->doing.empty() ? "Working" : running->doing;
+        const auto running = std::ranges::find(agents, name, &RunningAgent::name);
+        const std::string doing = running == agents.end() ? "It ended" : running->doing.empty() ? "Working" : running->doing;
         chip(name, name, &look, "Show the steps of " + name, "\n" + doing, false);
     }
     ImGui::PopFont();
@@ -955,6 +963,7 @@ void AssistantView::DrawAgent(App& app, Assistant& assistant) {
 void AssistantView::OpenPage(App& app, Assistant& assistant, Page page) {
     m_page = page;
     if (page == Page::Accounts) m_accounts.Open(assistant);
+    if (page == Page::Spending) m_spending.Open(assistant);
     if (page == Page::Servers && !assistant.MustAskTrust(assistant.Active())) assistant.Active().AskServers(app);
 }
 
@@ -1044,6 +1053,7 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
     case Page::Context: DrawPageTitle("Memory of the model"), DrawContext(app, assistant); break;
     case Page::Rewind: DrawPageTitle("Go back"), DrawRewind(app, assistant); break;
     case Page::Agent: DrawAgent(app, assistant); break;
+    case Page::Spending: DrawPageTitle("Spending"), m_spending.Draw(app, assistant); break;
     }
     KeepKeys();
     ImGui::EndChild();
@@ -1051,8 +1061,8 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
 }
 
 std::string AssistantView::State() const {
-    constexpr const char* kPages[] = {"chat", "accounts", "servers", "context", "rewind", "agent"};
-    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : "";
+    constexpr const char* kPages[] = {"chat", "accounts", "servers", "context", "rewind", "agent", "spending"};
+    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : m_page == Page::Spending ? ",\"agentSpending\":" + m_spending.State() : "";
     const char* work = m_hasColumn ? "column" : m_readsWork ? "page" : "hidden";
     std::string frames;
     for (const WorkFrame& each : m_workFrames) frames += std::format("{}[{},{},{},{}]", frames.empty() ? "" : ",", each.frame, each.below, each.first, each.top);

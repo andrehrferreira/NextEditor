@@ -8,6 +8,7 @@ from editor import ui
 
 state = editor.state  # a dict that stays when the file is saved, until the editor closes
 state.setdefault("clicks", 0)
+known = {"revision": 0, "working": []}
 
 
 def words():
@@ -15,11 +16,20 @@ def words():
     return len((document.selection or document.text).split()) if document else 0
 
 
+def working():
+    if known["revision"] != editor.agents_revision:  # a number that grows with each change, and costs nothing to ask for
+        known["revision"] = editor.agents_revision
+        known["working"] = [agent for chat in editor.agents() for agent in chat["agents"] if agent["state"] == "working"]
+    return known["working"]
+
+
 def draw():
     ui.value("Words", words())
     ui.value("Clicks", state["clicks"])
     if ui.button("Click me"):
         state["clicks"] += 1
+    for agent in working():
+        ui.value(agent["name"], agent["doing"])
     state["bar"] = ui.checkbox("Line over the window", state.get("bar", True))
 
 

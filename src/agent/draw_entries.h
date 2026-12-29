@@ -95,8 +95,8 @@ private:
     static bool IsTurn(const ChatEntry& entry, EntryShow show) { return show == EntryShow::Work && entry.kind == ChatEntry::Kind::Person; }
     void DrawTurn(const ChatEntry& entry, float width, size_t index);
     /// `isEnd` is that of a message, or of the whole answer to one.
-    bool IsMeasured(const ChatEntry& entry, float width) const;
-    void KeepHeight(ChatEntry& entry, float width, float height) const;
+    bool IsMeasured(const ChatEntry& entry, float width, bool isEnd) const;
+    void KeepHeight(ChatEntry& entry, float width, float height, bool isEnd) const;
     float KnownHeight(const ChatEntry& entry) const;
     /// If the entry in this row is the last of what was said to one message.
     static bool IsEnd(const std::vector<EntryRow>& rows, size_t row, bool isWorking);

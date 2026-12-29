@@ -105,9 +105,11 @@ Json Describe(const PushReport& report) {
     return answer;
 }
 
+bool CanWait(const RemoteCall& call) { return call.seconds < GetSettings().Number("remote.patience") * kPatience; }
+
 /// The end of a push, or how it is when the one who asks cannot wait any longer.
 std::optional<Json> Follow(const App& app, const RemoteCall& call) {
-    if (app.push.IsRunning() && call.seconds < GetSettings().Number("remote.patience") * kPatience) return std::nullopt;
+    if (app.push.IsRunning() && CanWait(call)) return std::nullopt;
     return Describe(app.push.Report());
 }
 
@@ -133,13 +135,15 @@ std::optional<Json> State(App& app, RemoteCall& call) {
     if (!IsLooked(app, call)) return std::nullopt;
     if (app.push.IsRunning()) return Follow(app, call);
     if (!call.notes.contains("looks")) call.notes["looks"] = app.push.Looks(), app.push.LookNow();
-    if (app.push.Looks() == call.notes["looks"].get<int>()) return std::nullopt;
+    const bool isLooked = app.push.Looks() != call.notes["looks"].get<int>();
+    if (!isLooked && CanWait(call)) return std::nullopt;
     Json lines = Json::array();
-    for (const Repository& each : app.push.Repositories()) {
+    for (const Repository& each : isLooked ? app.push.Repositories() : std::vector<Repository>()) {
         const std::string text = !each.problem.empty() ? each.problem : each.unsent ? std::format("{} to send to {}", Counted(static_cast<size_t>(each.unsent), "commit"), each.Destination()) : "nothing to send";
         lines.push_back(each.name + ": " + text + UncommittedIn(each));
     }
     Json answer = {{"running", false}, {"repositories", std::move(lines)}};
+    if (!isLooked) answer["problem"] = "Git did not finish its look at the repositories in time, so what there is to send is not known"; // but the end of the last push is
     if (!app.push.Report().steps.empty()) answer["last"] = Describe(app.push.Report());
     return answer;
 }

@@ -50,7 +50,10 @@ for step in conf["runs"][run - 1]:
             result["push"] = program(push, GIT_SSH_COMMAND=ssh)
             continue
         asking = subprocess.Popen(push, stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_SSH_COMMAND=ssh))
-        time.sleep(4)  # somebody stops it while ssh asks
+        until = time.monotonic() + 60
+        while not (here / "stop.png").exists() and time.monotonic() < until:  # somebody stops it while ssh asks
+            time.sleep(0.05)
+        (here / "stop.png").unlink()
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(asking.pid)], capture_output=True)
     elif step == "add":
         agent, socket = str(Path(conf["tools"]) / "ssh-agent.exe"), (here / "agent.sock").as_posix()  # one of the test
@@ -111,9 +114,12 @@ def ended(run):
 @unittest.skipUnless(TOOLS, "the ssh of Git is not on this computer")
 @unittest.skipUnless(importlib.util.find_spec("cryptography"), "the server of the test needs the package cryptography")
 class SshTest(FolderTest):
+    """What the classes here share. The names of the tests are short: ssh cuts the path of a key at 100 characters."""
+
     def prepare(self, *runs, hosts="accept-new"):
         self.passphrase, self.other = "pass-" + secrets.token_hex(8), "pass-" + secrets.token_hex(8)
         self.key = self.place / "home" / ".ssh" / "id_ed25519"
+        self.assertLessEqual(len(self.key.as_posix()), 100, "ssh cuts the path of a key at 100 characters in its question, so the name of the test has to be shorter")
         self.key.parent.mkdir(parents=True)
         keygen = str(TOOLS / "ssh-keygen.exe")
         subprocess.run([keygen, "-q", "-t", "ed25519", "-N", self.passphrase, "-C", "test", "-f", str(self.key)], check=True, capture_output=True)
@@ -186,7 +192,7 @@ class SshTest(FolderTest):
 @unittest.skipUnless(TOOLS, "the ssh of Git is not on this computer")
 @unittest.skipUnless(importlib.util.find_spec("cryptography"), "the server of the test needs the package cryptography")
 class SshVaultTest(SshTest):
-    def test_typed_once_opens_the_key_until_it_is_locked(self):
+    def test_typed_once(self):
         self.prepare(["push"], ["push"], ["push"])
         states = self.play_remembering(RUN, ASKS, "state", *answer(self.passphrase), ended(1), "state", RUN, ended(2), "state",
                                        "run ssh.lock", RUN, ASKS, "state", "key escape", ended(3), "state", "names")
@@ -195,7 +201,7 @@ class SshVaultTest(SshTest):
         self.assertEqual(self.pushed(), ["run1", "run2"])
         self.assert_never_written(states)
 
-    def test_unlocked_before_the_first_push(self):
+    def test_before_a_push(self):
         self.prepare(["push"])
         with mock.patch.dict(os.environ, USERPROFILE=str(self.place / "home")):
             states = self.play_remembering("run ssh.unlock", ASKS, "state", *answer(self.passphrase), 'until "sshKept":1', "state", RUN, ended(1), "state")
@@ -203,14 +209,14 @@ class SshVaultTest(SshTest):
         self.assertEqual(self.pushed(), ["run1"])
         self.assert_never_written(states)
 
-    def test_wrong_passphrase_is_refused_before_it_is_kept(self):
+    def test_wrong_one(self):
         self.prepare(["push"])
-        states = self.play_remembering(RUN, ASKS, *answer("not-" + self.passphrase), "see Unlock", "wait 3000", "state", *answer(self.passphrase), ended(1), "state")
+        states = self.play_remembering(RUN, ASKS, *answer("not-" + self.passphrase), "until Wrong passphrase", "state", *answer(self.passphrase), ended(1), "state")
         self.assertEqual(self.asks(states), [(True, 0), (False, 1)])
         self.assertEqual(self.pushed(), ["run1"])
         self.assert_never_written(states)
 
-    def test_passphrase_expires(self):
+    def test_expires(self):
         self.prepare(["push"], ["push"])
         states = self.play_remembering(RUN, ASKS, *answer(self.passphrase), ended(1), "until expired and was forgotten", "state", RUN, ASKS, "key escape", ended(2), "state",
                                        extra=["--set", "ssh.unlock-hours=0.001"])
@@ -219,7 +225,7 @@ class SshVaultTest(SshTest):
         self.assertEqual(self.pushed(), ["run1"])
         self.assert_never_written(states)
 
-    def test_kept_passphrase_that_stops_working_is_forgotten(self):
+    def test_kept_but_wrong(self):
         self.prepare(["push"], ["change", "push"])
         states = self.play_remembering(RUN, ASKS, *answer(self.passphrase), ended(1), RUN, ASKS, "state", *answer(self.other), ended(2), "state")
         self.assertEqual(self.asks(states), [(True, 0), (False, 1)])
@@ -227,18 +233,18 @@ class SshVaultTest(SshTest):
         self.assertEqual(self.pushed(), ["run1", "run2"])
         self.assert_never_written(states)
 
-    def test_unknown_server_asks_the_person(self):
+    def test_unknown_server(self):
         self.prepare(["push"], ["forget-server", "push"], ["forget-server", "push"], hosts="ask")
-        states = self.play_remembering(RUN, ASKS, *answer("yes"), 'until "sshAsks":false', ASKS, *answer(self.passphrase), ended(1),
+        states = self.play_remembering(RUN, ASKS, *answer("yes"), 'until "sshQuestion":"ssh.exe: Enter passphrase', *answer(self.passphrase), ended(1),
                                        RUN, ASKS, "state", *answer("yes"), ended(2), RUN, ASKS, *answer("no"), ended(3), "state")
         self.assertEqual(self.asks(states), [(True, 1), (False, 1)])
         self.assertEqual(self.pushed(), ["run1", "run2"])
         self.assert_never_written(states)
 
-    def test_only_ssh_gets_an_answer(self):
+    def test_only_ssh(self):
         self.prepare(["push"], ["direct"], ["add"])
         states = self.play_remembering(RUN, ASKS, *answer(self.passphrase), ended(1), RUN, ended(2), "state",
-                                       RUN, ASKS, "state", "key escape", 'until "sshAsks":false', ASKS, "state", "key escape", ended(3), "state")
+                                       RUN, ASKS, "state", "key escape", 'until "sshQuestion":"ssh-keygen.exe', "state", "key escape", ended(3), "state")
         self.assertEqual(self.asks(states), [(False, 1), (True, 1), (True, 1), (False, 1)])
         _, direct, others = self.results()
         self.assertEqual([(code, out) for code, out, _ in direct["direct"]], [(1, "")] * 3)
@@ -247,18 +253,19 @@ class SshVaultTest(SshTest):
         self.assertNotIn(0, [others["add"][0], others["public"][0]])
         self.assert_never_written(states)
 
-    def test_stopped_push_takes_its_question_away(self):
+    def test_stopped_push(self):
         self.prepare(["stop"], ["stop"], ["push"])
-        states = self.play_remembering(RUN, ASKS, ended(1), 'until "sshAsks":false', "state",
+        stop = f"shot {(self.folder / 'stop.png').as_posix()}"  # the picture tells the script that ssh asked
+        states = self.play_remembering(RUN, ASKS, stop, ended(1), 'until "sshAsks":false', "state",
                                        # The rest of a passphrase never goes to what is behind the box, so it stays while there is something typed.
-                                       RUN, ASKS, "wait 10", f"type {self.passphrase}", ended(2), "wait 3000", "state", "key enter", 'until "sshKept":1', RUN, ended(3), "state")
+                                       RUN, ASKS, "wait 10", f"type {self.passphrase}", "wait 5", stop, ended(2), 'until "sshEnded":true', "wait 20", "state", "key enter", 'until "sshKept":1', RUN, ended(3), "state")
         self.assertEqual(self.asks(states), [(False, 0), (True, 0), (False, 1)])
         self.assertEqual(self.pushed(), ["run3"])
         self.assert_never_written(states)
 
-    def test_agent_neither_reads_nor_answers(self):
+    def test_agent_is_kept_out(self):
         self.prepare(["push"], ["push"], ["push"])
-        steps = [RUN, ASKS, *answer(self.passphrase), ended(1), "until the test ended"]
+        steps = [RUN, ASKS, *answer(self.passphrase), ended(1), "wait 1000000"]
         editor = self.start(*[word for step in steps for word in ("--step", step)])
         wait_until(lambda: json.dumps(editor.log()).count("Ssh try is done") == 1, problem="the first push never ended")
         editor.command(TOOL)
@@ -275,7 +282,7 @@ class SshVaultTest(SshTest):
 @unittest.skipUnless(TOOLS, "the ssh of Git is not on this computer")
 @unittest.skipUnless(importlib.util.find_spec("cryptography"), "the server of the test needs the package cryptography")
 class SshFileTest(SshTest):
-    """What is kept, in the one file of all the windows. The names are short: ssh cuts the path of a key at 100 characters."""
+    """What is kept, in the one file of all the windows."""
 
     def test_after_a_restart(self):
         self.prepare(["push"], ["push"], ["push"])

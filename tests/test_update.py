@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -52,6 +53,19 @@ def send(process, message, wide=0):
                 raise AssertionError(f"the editor {process} did not answer to the message {message:#x}")
             return answer.value
     raise AssertionError(f"the editor {process} has no window")
+
+
+def hold(process, seconds):
+    """Stops a program for a while, as a computer with too much to do."""
+    kernel, system = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    for call in (system.NtSuspendProcess, system.NtResumeProcess, kernel.CloseHandle):
+        call.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(0x800, False, process)
+    system.NtSuspendProcess(handle)
+    time.sleep(seconds)
+    system.NtResumeProcess(handle)
+    kernel.CloseHandle(handle)
 
 
 def program_of(process):
@@ -186,6 +200,18 @@ class UpdateTest(InstalledTest):
         self.assertIn("not saved", self.opened_again([editor]).read("notes.txt"))
         self.assertFalse((self.place / "app/previous").exists())
 
+    def test_answer_arrives_also_when_the_restart_takes_long(self):
+        editor = self.open()
+
+        def hold_at_the_start():
+            wait_until((self.place / "app/nextupdate.exe").exists, 20)  # the editor copies it in the frame of the command
+            hold(editor.process, 1.5)
+        holder = threading.Thread(target=hold_at_the_start)
+        holder.start()
+        self.addCleanup(holder.join)
+        self.assertIn("folder", editor.command("app.restart"))
+        self.opened_again([editor])
+
     def test_window_comes_back_in_the_same_place_with_its_tabs(self):
         """The file is as the builds from before the
         groups of tabs wrote it, with the chat as a panel and the front tab by its place, so the first restart after an update reads it."""
@@ -234,7 +260,7 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
 
     def line(self, folder, *steps, extra=()):
         line = [str(self.current / "nexteditor.exe"), str(folder), *UNSIZED, *self.options(*extra)]
-        for step in ("wait 20", *steps, "open notes.txt", "run agent.focus", "wait 5", "type do t", SEND, "until the test ends it"):
+        for step in ("wait 20", *steps, "open notes.txt", "run agent.focus", "wait 5", "type do t", SEND, "wait 1000000"):
             line += ["--step", step]
         return line
 
@@ -247,7 +273,7 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
         self.addCleanup(process.kill)
         editors = [connect(process.pid, self), self.opened_first(self.other)]
         for folder in (self.folder, self.other):
-            wait_until(lambda folder=folder: self.kept(folder).get("lost") == ["castle"], 30, "Claude did not begin")
+            wait_until(lambda folder=folder: [each["name"] for each in self.kept(folder).get("lost", [])] == ["castle"], 30, "Claude did not begin")
         return editors
 
     def opened_first(self, folder):
@@ -274,7 +300,11 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
         def look():
             texts = self.texts(session)
             return any(text.startswith(GO_ON) for text in texts) and texts
-        texts = wait_until(look, 30, f"the work in {folder.name} did not go on")
+        try:
+            texts = wait_until(look, 30)
+        except AssertionError:
+            editor = self.having(folder)
+            raise AssertionError(f"the work in {folder.name} did not go on: {self.texts(session)}, {self.kept(folder)}, {editor and editor.log(limit=40)['messages']}") from None
         self.assertTrue(any("ended before their work was done" in text and "castle" in text for text in texts), texts)
 
     def test_restart_without_a_new_build_leaves_the_other_window_alone(self):

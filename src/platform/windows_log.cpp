@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <map>
+#include <memory>
+#include <ranges>
 #include <windows.h>
 
 #include <winevt.h>
@@ -49,7 +52,10 @@ std::string ValuesOf(EVT_HANDLE event) {
     return text;
 }
 
-WindowsEvent Read(EVT_HANDLE event, EVT_HANDLE context) {
+/// What has the sentences of each source. To open one takes long, and most events come from a few.
+using Publishers = std::map<std::wstring, std::unique_ptr<Closed>>;
+
+WindowsEvent Read(EVT_HANDLE event, EVT_HANDLE context, Publishers& publishers) {
     std::vector<unsigned char> memory(1 << 14);
     DWORD size = 0, count = 0;
     WindowsEvent result;
@@ -62,10 +68,11 @@ WindowsEvent Read(EVT_HANDLE event, EVT_HANDLE context) {
     FileTimeToSystemTime(&created, &there);
     SystemTimeToTzSpecificLocalTime(nullptr, &there, &here);
     result.time = TextOf(here), result.source = Utf8(source), result.id = values[EvtSystemEventID].UInt16Val;
-    const Closed publisher(EvtOpenPublisherMetadata(nullptr, source.c_str(), nullptr, 0, 0));
+    std::unique_ptr<Closed>& publisher = publishers[source];
+    if (!publisher) publisher = std::make_unique<Closed>(EvtOpenPublisherMetadata(nullptr, source.c_str(), nullptr, 0, 0));
     std::wstring text(kLongestText, L'\0');
     DWORD used = 0;
-    const bool isRead = publisher.handle && EvtFormatMessage(publisher.handle, event, 0, 0, nullptr, EvtFormatMessageEvent, kLongestText, text.data(), &used) && used > 1;
+    const bool isRead = publisher->handle && EvtFormatMessage(publisher->handle, event, 0, 0, nullptr, EvtFormatMessageEvent, kLongestText, text.data(), &used) && used > 1;
     result.text = OneLine(isRead ? Utf8(std::wstring_view(text).substr(0, used - 1)) : ValuesOf(event));
     return result;
 }
@@ -75,12 +82,13 @@ void Query(const wchar_t* log, const std::wstring& what, const std::wstring& sin
     const Closed found(EvtQuery(nullptr, log, query.c_str(), EvtQueryChannelPath | EvtQueryReverseDirection));
     if (!found.handle) return;
     const Closed context(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem));
+    Publishers publishers;
     EVT_HANDLE next[kAtOnce];
     DWORD count = 0;
     for (std::size_t all = 0; all < kMost && EvtNext(found.handle, kAtOnce, next, INFINITE, 0, &count); all += count)
         for (DWORD i = 0; i < count; ++i) {
             const Closed event(next[i]);
-            events.push_back(Read(event.handle, context.handle));
+            events.push_back(Read(event.handle, context.handle, publishers));
         }
 }
 

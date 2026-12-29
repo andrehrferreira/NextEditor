@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 
+import nextbrowser
 import nexteditor
 
 FOLDER = Path(__file__).resolve().parent
@@ -50,7 +51,7 @@ calculations use python, where the module nexteditor does the same. To change th
 as python/mods/example_mod.py beside the editor shows, and ask for mods to see if it works. What has no tool of its own is done as a person does, with window and
 window_input, and screenshot shows the result. When the person asks for a push, push_all sends the project and all its submodules in the right order,
 which git push alone does not. windows lists the other windows of the editor, and of UzEditor, the editor of a game engine, with their conversations,
-and send_message says something to one of them."""
+and send_message says something to one of them.""" + nextbrowser.INSTRUCTIONS
 
 OWN_TOOLS = [
     {"name": "editor_open",
@@ -68,9 +69,15 @@ def shortened(text):
 
 
 def crash_of(process, since):
-    """The report of an editor that broke, None when it wrote none. Another editor may break at the same time."""
+    """The report of an editor that is gone, None when there is none. Another editor may break at the same time."""
     reports = [file for folder in REPORTS for file in (folder / "crashes").glob(f"*_{process}/crash.txt")]
     return next((file for file in reports if file.stat().st_mtime >= since), None)
+
+
+def what_happened(report):
+    """In the words of the report, which tells an editor that broke from one that something ended."""
+    lines = report.read_text("utf-8", "replace").splitlines()
+    return next((line.removeprefix("What:").strip() for line in lines if line.startswith("What:")), "It broke")
 
 
 def host_pipe():
@@ -147,6 +154,7 @@ class Server:
         self.operations = []
         self.host = Host(folder)
         self.had_host = self.host.is_open()
+        self.had_browser = nextbrowser.is_known()
         atexit.register(self.end_hidden)
 
     # ─── The editor ──────────────────────────────────────────────────────────
@@ -172,10 +180,10 @@ class Server:
             send({"method": "notifications/tools/list_changed"})
 
     def follow_host(self):
-        """Tells the agent when the host came or went, with its tools."""
-        has = self.host.is_open()
-        if has != self.had_host:
-            self.had_host = has
+        """Tells the agent when the host came or went, or the browser was connected, with their tools."""
+        has, browser = self.host.is_open(), nextbrowser.is_known()
+        if (has, browser) != (self.had_host, self.had_browser):
+            self.had_host, self.had_browser = has, browser
             send({"method": "notifications/tools/list_changed"})
 
     def connected(self):
@@ -200,7 +208,7 @@ class Server:
             self.disconnect()
             for _ in range(20):  # another process writes the report
                 if report := crash_of(editor.process, before - 1):
-                    raise nexteditor.EditorError(f"{problem}. It broke, and the report is in {report}") from None
+                    raise nexteditor.EditorError(f"{problem}. {what_happened(report)}. The report is in {report}. Open it again with editor_open") from None
                 time.sleep(0.1)
             raise nexteditor.EditorError(f"{problem}. Open it again with editor_open") from None
 
@@ -275,9 +283,9 @@ class Server:
     def tools(self):
         self.operations = self.find_operations() or self.operations
         own = [{**tool, "annotations": {"readOnlyHint": False}} for tool in self.own_tools()]
-        self.had_host = self.host.is_open()
+        self.had_host, self.had_browser = self.host.is_open(), nextbrowser.is_known()
         others = self.operations + self.host.find_tools({each["name"] for each in own + self.operations})
-        return own + [{"name": each["name"], "description": each["description"], "inputSchema": each["inputSchema"], "annotations": {"readOnlyHint": each["readOnly"]}} for each in others]
+        return own + [{"name": each["name"], "description": each["description"], "inputSchema": each["inputSchema"], "annotations": {"readOnlyHint": each["readOnly"]}} for each in others] + (nextbrowser.TOOLS if self.had_browser else [])
 
     def own_tools(self):
         return [tool for tool in OWN_TOOLS if tool["name"] != "editor_open"] if self.inside else OWN_TOOLS
@@ -286,6 +294,8 @@ class Server:
         """The content of the answer of a tool."""
         if name in {tool["name"] for tool in self.own_tools()}:
             result = getattr(self, name)(**parameters)
+        elif name in nextbrowser.NAMES:
+            result = nextbrowser.use(name, parameters, Path(self.folder or os.getcwd()).name)
         elif name in {tool["name"] for tool in self.host.tools}:
             result = self.host.call(name, parameters)
         else:
@@ -293,6 +303,10 @@ class Server:
         content = []
         if isinstance(result, dict) and "png" in result:
             content.append({"type": "image", "data": result.pop("png"), "mimeType": "image/png"})
+        if isinstance(result, dict) and "jpeg" in result:
+            content.append({"type": "image", "data": result.pop("jpeg"), "mimeType": "image/jpeg"})
+        if name in nextbrowser.NAMES:
+            result = result["text"]
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         return content + [{"type": "text", "text": shortened(text)}]
 

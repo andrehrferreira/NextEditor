@@ -35,7 +35,9 @@ private:
     RemoteChannel m_channel;
     std::vector<std::unique_ptr<Pending>> m_pending;
     std::vector<std::shared_ptr<RemoteRequest>> m_leaving;
-    double m_closeBy = 0;
+    /// The one that asked to close the editor. Empty when the person did.
+    std::shared_ptr<RemoteRequest> m_closer;
+    unsigned long long m_closeBy = 0;
     bool m_isClosing = false;
 };
 

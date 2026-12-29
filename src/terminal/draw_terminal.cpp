@@ -5,11 +5,13 @@
 #include "code/script_run.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/later.h"
 #include "platform/places.h"
 #include "platform/process.h"
 #include "settings/settings.h"
 #include "terminal/pseudo_console.h"
 #include "terminal/shell_kinds.h"
+#include "terminal/sign_fonts.h"
 #include "terminal/terminal.h"
 #include "terminal/terminal_links.h"
 #include "terminal/terminal_screen.h"
@@ -30,11 +32,23 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr float kListWidth = 160;
+/// Between two shells side by side, where the mouse changes their width.
+constexpr float kEdge = 7;
+constexpr float kNarrowestShell = 80;
 constexpr float kFindWidth = 340, kFindHeight = 34;
 /// Height of a row compared with the letter, as in the terminal of VS Code.
 constexpr float kRowOfLetter = 1.2f;
 constexpr double kSizeSettles = 0.12;
+/// The terminal of Windows draws again at once. One that did not has nothing to draw.
+constexpr double kLongestRedraw = 2;
+/// A folder that does not answer for so long is not waited for.
+constexpr double kLongestLook = 3;
 constexpr int kWheelRows = 3;
+constexpr float kPasteWidth = 560;
+/// What the question before a paste shows of it.
+constexpr int kPasteLines = 5;
+/// Cells that a sign can fill when nothing follows it.
+constexpr float kRoomAlone = 1.4f;
 constexpr int kSmallestColumns = 20;
 constexpr int kSmallestRows = 2;
 /// Lines of a shell that come back with the session.
@@ -53,18 +67,43 @@ struct Shell {
     ShellKind kind;
     /// Why it ended or did not start. The shell stays, so that the person can read it.
     std::string problem;
+    /// The last folder that it was known to be in.
+    fs::path folder;
+    /// Shown over its last lines until the person types in it.
+    std::string notice;
+    /// If the folder is still there, asked outside of the window: a drive of the network can take long to say it. The program
+    /// starts after the answer.
+    Later<bool> looking;
+    double lookingSince = 0;
     int columns;
     int rows;
+    /// The size that its place on the panel has, and since when.
+    int placeColumns = 0;
+    int placeRows = 0;
     double sizeChanged = 0;
+    /// When the terminal of Windows was asked for the size.
+    double sizeAsked = 0;
     /// It had the size of the panel once. Until then it takes it at once, before it writes for another.
     bool isFitted = false;
     int id = 0;
+    /// Those with the same number are side by side, one after the other in the list.
+    int group = 0;
+    /// What it takes of the width, compared with the others of its group.
+    float share = 1;
+    /// Where the mouse went down to select.
+    std::optional<Place> pressed;
+    /// Button of the mouse that its program knows to be down, and where the mouse was for it.
+    int heldButton = -1;
+    ImVec2 lastMouse;
     /// The end of the text is on the screen, and stays there when more comes.
     bool followsEnd = true;
     std::optional<Place> from;
     Place to;
     /// Goes to the middle of the panel in the next frame.
     std::optional<size_t> rowToShow;
+    /// The first row on the panel. It is there again in the next frame when the rows before it changed.
+    size_t top = 0;
+    bool hasMoved = false;
 };
 
 struct Terminals {
@@ -87,6 +126,9 @@ struct Terminals {
     /// How many places have the text, and which one of them is selected, from 1. For the text that was looked for last.
     size_t foundCount = 0;
     size_t foundAt = 0;
+    /// Lines that the person wants to paste in a shell that would run them at once, until the answer.
+    std::string paste;
+    int pastesTo = 0;
 };
 
 Terminals& All() {
@@ -108,11 +150,38 @@ fs::path StartFolder(const App& app) {
     return HomeFolder();
 }
 
-/// `past` is what a shell of before left on the screen.
-void Open(const App& app, const ShellKind& kind, const std::vector<std::string>& past = {}) {
+void FollowFolder(Shell& shell) {
+    const FolderFrom from = shell.kind.folder;
+    const fs::path now = from == FolderFrom::Text ? PathFrom(shell.screen.Folder()) : from == FolderFrom::Nobody ? fs::path() : shell.console.Folder(from == FolderFrom::Child);
+    if (now.is_absolute()) shell.folder = now;
+}
+
+void StartShell(Shell& shell, const fs::path& folder) {
+    shell.folder = folder;
+    if (shell.screen.IsResizing()) shell.screen.FinishResize(); // nothing draws it again before the program starts
+    if (const std::string problem = shell.console.Start(shell.kind.program, shell.kind.arguments, folder, shell.columns, shell.rows); !problem.empty()) shell.problem = "The terminal could not be started: " + problem;
+}
+
+/// Starts it in its folder of before, or in the usual one when that is gone or does not answer.
+void StartWhenKnown(const App& app, Shell& shell) {
+    const std::optional<bool> isThere = shell.looking.Take();
+    if (!isThere && ImGui::GetTime() - shell.lookingSince < kLongestLook) return;
+    shell.looking.Drop();
+    if (isThere.value_or(false)) return StartShell(shell, fs::path(shell.folder));
+    const fs::path usual = StartFolder(app);
+    shell.notice = std::format("{} {}, so this terminal opened in {}", PathText(shell.folder), isThere ? "is gone" : "does not answer", PathText(usual));
+    StartShell(shell, usual);
+}
+
+/// `past` is what a shell of before left on the screen. The new one is on the right of `beside`, or alone. It starts in `folder`
+/// when that is still there.
+void Open(const App& app, const ShellKind& kind, const std::vector<std::string>& past = {}, const Shell* beside = nullptr, const fs::path& folder = {}) {
     Terminals& all = All();
-    Shell& shell = all.shells.emplace_back(all.columns, all.rows, static_cast<size_t>(GetSettings().Number("terminal.kept-lines")));
+    const auto place = beside ? std::next(std::ranges::find(all.shells, beside->id, &Shell::id)) : all.shells.end();
+    Shell& shell = *all.shells.emplace(place, all.columns, all.rows, static_cast<size_t>(GetSettings().Number("terminal.kept-lines")));
     shell.id = all.shown = ++all.last;
+    shell.group = beside ? beside->group : shell.id;
+    if (beside) shell.share = beside->share;
     all.wantsFocus = true;
     shell.name = kind.name;
     shell.kind = kind;
@@ -122,16 +191,27 @@ void Open(const App& app, const ShellKind& kind, const std::vector<std::string>&
         // The new shell begins with an empty screen, so the lines go above it.
         shell.screen.Write(text + "\x1b[0m" + std::string(static_cast<size_t>(shell.rows), '\n') + "\x1b[H");
     }
-    if (const std::string problem = shell.console.Start(kind.program, kind.arguments, StartFolder(app), shell.columns, shell.rows); !problem.empty()) shell.problem = "The terminal could not be started: " + problem;
+    if (folder.empty()) return StartShell(shell, StartFolder(app));
+    shell.folder = folder, shell.lookingSince = ImGui::GetTime();
+    shell.looking.Start([folder] {
+        std::error_code problem;
+        return fs::is_directory(folder, problem);
+    });
 }
 
 void CloseShell(int id) {
     Terminals& all = All();
     const auto found = std::ranges::find(all.shells, id, &Shell::id);
     if (found == all.shells.end()) return;
+    const int group = found->group;
     const auto next = all.shells.erase(found);
     if (TerminalHasKeys() && !all.shells.empty()) all.wantsFocus = true; // the person goes on typing in the one that stays
-    if (all.shown == id) all.shown = all.shells.empty() ? 0 : next == all.shells.end() ? all.shells.back().id : next->id;
+    if (all.shown != id) return;
+    // The one beside it comes first.
+    const bool isBeforeBeside = next != all.shells.begin() && std::prev(next)->group == group;
+    if (all.shells.empty()) all.shown = 0;
+    else if (next == all.shells.end() || (next->group != group && isBeforeBeside)) all.shown = std::prev(next)->id;
+    else all.shown = next->id;
 }
 
 /// As VS Code does when nothing is left to show, after "exit" too.
@@ -139,16 +219,31 @@ void HideWhenEmpty(App& app) {
     if (All().shells.empty() && !HasScriptOutput() && app.panels.tab == BottomTab::Terminal) app.panels.bottom = false;
 }
 
+/// Gives the text to the screen of the shell. What the person selected and looks at stays, also when the lines wrap again.
+void Take(Shell& shell, std::string_view text) {
+    TerminalScreen& screen = shell.screen;
+    const size_t before = shell.top - std::min(shell.top, screen.Forgotten());
+    screen.marks = {{shell.top, 0}, shell.from.value_or(Place{}), shell.to};
+    screen.Write(text);
+    if (screen.IsResizing() && ImGui::GetTime() - shell.sizeAsked > kLongestRedraw) screen.FinishResize();
+    shell.top = std::max(screen.marks[0].row, screen.Forgotten());
+    if (shell.from) shell.from = screen.marks[1], shell.to = screen.marks[2];
+    if (shell.from && std::min(*shell.from, shell.to).row < screen.Forgotten()) shell.from.reset();
+    shell.hasMoved |= shell.top - screen.Forgotten() != before;
+}
+
 void ReadShells(App& app) {
     Terminals& all = All();
     std::vector<int> ended;
     for (Shell& shell : all.shells) {
         if (!shell.problem.empty()) continue;
+        if (shell.looking.IsWorking()) {
+            StartWhenKnown(app, shell);
+            continue;
+        }
         const bool isRunning = shell.console.IsRunning(); // asked before reading, so that the last lines are not lost
-        const size_t forgotten = shell.screen.Forgotten();
-        shell.screen.Write(shell.console.Read());
+        Take(shell, shell.console.Read());
         shell.console.Write(shell.screen.TakeAnswers());
-        if (shell.from && shell.from->row < shell.screen.Forgotten() && forgotten != shell.screen.Forgotten()) shell.from.reset();
         if (isRunning) continue;
         if (const unsigned long code = shell.console.ExitCode()) shell.problem = std::format("{} ended with code {}", shell.name, code);
         else ended.push_back(shell.id);
@@ -236,7 +331,46 @@ void Paste(Shell& shell) {
         if (*letter == '\n' && (letter == clipboard || letter[-1] != '\r')) text += '\r';
         else if (*letter != '\n' && *letter != '\x1b') text += *letter; // an escape could end the marks of the paste
     }
-    shell.console.Write(shell.screen.MarksPaste() ? "\x1b[200~" + text + "\x1b[201~" : text);
+    if (shell.screen.MarksPaste()) return shell.console.Write("\x1b[200~" + text + "\x1b[201~");
+    if (text.find('\r') == std::string::npos) return shell.console.Write(text);
+    All().paste = std::move(text), All().pastesTo = shell.id;
+}
+
+/// Asks before the shell runs lines that were only pasted, as VS Code does.
+void AskPaste() {
+    Terminals& all = All();
+    if (all.paste.empty()) return;
+    constexpr const char* kTitle = "Paste more than one line?";
+    if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({Px(kPasteWidth), 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kDialogMargin), Px(metric::kDialogMargin)));
+    bool pastes = false, stays = false;
+    if (ImGui::BeginPopupModal(kTitle, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+        Muted("The shell runs each line as soon as it comes:");
+        size_t from = 0;
+        int shown = 0;
+        for (; from < all.paste.size() && shown < kPasteLines; ++shown) {
+            const size_t end = std::min(all.paste.find('\r', from), all.paste.size());
+            ImGui::TextUnformatted(all.paste.data() + from, all.paste.data() + end);
+            from = end + 1;
+        }
+        if (from < all.paste.size()) Muted(std::format("and {} more", std::ranges::count(all.paste.substr(from), '\r') + (all.paste.back() == '\r' ? 0 : 1)).c_str());
+        ImGui::Spacing();
+        pastes = TextButton(icon::kSquareTerminal, "Paste", true) || ImGui::Shortcut(ImGuiKey_Enter);
+        ImGui::SameLine();
+        if (TextButton(icon::kMinus, "Paste as one line")) std::ranges::replace(all.paste, '\r', ' '), pastes = true;
+        ImGui::SameLine();
+        stays = TextButton(icon::kX, "Cancel") || ImGui::Shortcut(ImGuiKey_Escape);
+        if (pastes || stays) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+    if (!pastes && !stays) return;
+    const std::string text = std::exchange(all.paste, {});
+    const auto shell = std::ranges::find(all.shells, all.pastesTo, &Shell::id);
+    if (pastes && shell != all.shells.end()) shell->console.Write(text);
+    all.wantsFocus = true;
 }
 
 /// Shift+PageUp and Shift+PageDown go through the lines of before. A program of the whole screen has none.
@@ -246,6 +380,21 @@ bool ScrollsWithKeys(Shell& shell) {
     if (!pages) return false;
     ImGui::SetScrollY(ImGui::GetScrollY() + static_cast<float>(pages) * ImGui::GetWindowHeight());
     shell.followsEnd = false;
+    return true;
+}
+
+/// Alt with an arrow goes to the shell beside this one, as in VS Code.
+bool MovesBeside(const Shell& shell) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!io.KeyAlt || io.KeyCtrl || io.KeyShift) return false;
+    const int step = (ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? 1 : 0);
+    std::vector<int> group;
+    for (const Shell& each : All().shells)
+        if (each.group == shell.group) group.push_back(each.id);
+    if (!step || group.size() < 2) return false;
+    const auto at = static_cast<size_t>(std::ranges::find(group, shell.id) - group.begin());
+    All().shown = group[(at + group.size() + static_cast<size_t>(step)) % group.size()];
+    All().wantsFocus = true;
     return true;
 }
 
@@ -259,7 +408,7 @@ void TakeKeys(Shell& shell) {
     std::string sent;
     const bool isPlainCtrl = io.KeyCtrl && !io.KeyAlt && !io.KeySuper; // Ctrl and Alt together are AltGr, which makes letters
     const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key); };
-    if (ScrollsWithKeys(shell)) return;
+    if (ScrollsWithKeys(shell) || MovesBeside(shell)) return;
     const bool finds = isPlainCtrl && !io.KeyShift && pressed(ImGuiKey_F) && !shell.screen.IsFullScreen(); // vim and less have their own
     if (finds) OpenFind();
     else if (isPlainCtrl) {
@@ -282,6 +431,7 @@ void TakeKeys(Shell& shell) {
     }
     io.InputQueueCharacters.resize(0);
     if (sent.empty()) return;
+    shell.notice.clear();
     shell.from.reset();
     shell.followsEnd = true;
     shell.console.Write(sent);
@@ -290,14 +440,15 @@ void TakeKeys(Shell& shell) {
 // ─── Mouse ──────────────────────────────────────────────────────────────────
 
 /// Letters of a word, for a double click: a path stays whole.
-bool IsOfWord(char32_t letter) { return letter > 32 && !std::u32string_view(U"()[]{}'\",;`|").contains(letter); }
+bool IsOfWord(const TerminalCell& cell) { return cell.isContinued || (cell.letter > 32 && !std::u32string_view(U"()[]{}'\",;`|").contains(cell.letter)); }
 
 void SelectWord(Shell& shell, Place at) {
     const std::vector<TerminalCell>& cells = shell.screen.Row(at.row - shell.screen.Forgotten()).cells;
     const int count = static_cast<int>(cells.size());
-    int from = std::clamp(at.column, 0, count - 1), to = from;
-    while (from > 0 && IsOfWord(cells[static_cast<size_t>(from - 1)].letter)) --from;
-    while (to < count && IsOfWord(cells[static_cast<size_t>(to)].letter)) ++to;
+    if (at.column < 0 || at.column >= count) return;
+    int from = at.column, to = from;
+    while (from > 0 && IsOfWord(cells[static_cast<size_t>(from - 1)])) --from;
+    while (to < count && IsOfWord(cells[static_cast<size_t>(to)])) ++to;
     if (to > from) shell.from = Place{at.row, from}, shell.to = {at.row, to};
 }
 
@@ -305,8 +456,8 @@ void SelectWord(Shell& shell, Place at) {
 /// terminal, to select, as in VS Code. @ref Dickey, Moy "XTerm Control Sequences", "Extended coordinates", 1006
 void SendMouse(Shell& shell, ImVec2 origin, ImVec2 cell) {
     const ImGuiIO& io = ImGui::GetIO();
-    static int held = -1;
-    static ImVec2 last;
+    int& held = shell.heldButton;
+    ImVec2& last = shell.lastMouse;
     const float top = origin.y + static_cast<float>(shell.screen.Count() - static_cast<size_t>(shell.screen.Rows())) * cell.y;
     const ImVec2 at(std::clamp(ImFloor((io.MousePos.x - origin.x) / cell.x), 0.0f, static_cast<float>(shell.screen.Columns() - 1)), std::clamp(ImFloor((io.MousePos.y - top) / cell.y), 0.0f, static_cast<float>(shell.screen.Rows() - 1)));
     std::string text;
@@ -350,7 +501,7 @@ void TakeMouse(App& app, Shell& shell, ImVec2 origin, ImVec2 cell) {
     if (shell.screen.MouseWanted() && !io.KeyShift && shell.problem.empty()) return SendMouse(shell, origin, cell);
     const float row = std::clamp((io.MousePos.y - origin.y) / cell.y, 0.0f, static_cast<float>(shell.screen.Count() - 1));
     const Place at{shell.screen.Forgotten() + static_cast<size_t>(row), std::clamp(static_cast<int>(std::lround((io.MousePos.x - origin.x) / cell.x)), 0, shell.screen.Columns())};
-    static std::optional<Place> pressed;
+    std::optional<Place>& pressed = shell.pressed;
     const bool isHovered = ImGui::IsWindowHovered();
     if (isHovered) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
     if (TakeLink(app, shell, origin, cell)) return;
@@ -378,7 +529,16 @@ void TakeMouse(App& app, Shell& shell, ImVec2 origin, ImVec2 cell) {
 // ─── Drawing ────────────────────────────────────────────────────────────────
 
 /// Letters that Consolas has, all with the same width.
-bool IsRegular(char32_t letter) { return letter < 0x250 || (letter >= 0x2500 && letter < 0x25A0); }
+bool IsRegular(char32_t letter) { return letter < 0x250 || (letter >= 0x2500 && letter < 0x2580); }
+
+/// Draws the blocks of graphs and progress bars, which fill eighths of a cell from below or from the left. As letters they would
+/// have gaps between them.
+bool DrawBlock(char32_t letter, ImVec2 from, ImVec2 cell, ImU32 tint) {
+    if (letter < 0x2581 || letter > 0x258F) return false;
+    const ImVec2 filled = letter <= 0x2588 ? ImVec2(1, static_cast<float>(letter - 0x2580) / 8) : ImVec2(static_cast<float>(0x2590 - letter) / 8, 1);
+    ImGui::GetWindowDrawList()->AddRectFilled({from.x, from.y + ImFloor(cell.y * (1 - filled.y) + 0.5f)}, {from.x + cell.x * filled.x, from.y + cell.y}, tint);
+    return true;
+}
 
 void DrawRow(const TerminalRow& row, ImVec2 from, ImVec2 cell) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -404,7 +564,10 @@ void DrawRow(const TerminalRow& row, ImVec2 from, ImVec2 cell) {
             ImTextCharToUtf8(letter, cells[i].letter);
             if (!IsRegular(cells[i].letter)) {
                 flush();
-                draw->AddText({from.x + static_cast<float>(i) * cell.x, y}, tint, letter);
+                // A sign of one cell may use a part of the next one when nothing is there.
+                const bool isWide = i + 1 < cells.size() && cells[i + 1].isContinued, isAlone = i + 1 >= cells.size() || (cells[i + 1].letter == U' ' && !cells[i + 1].isContinued);
+                const float x = from.x + static_cast<float>(i) * cell.x;
+                if (!DrawBlock(cells[i].letter, {x, from.y}, cell, tint)) DrawSign(cells[i].letter, {x, y}, cell.x * (isWide ? 2 : isAlone ? kRoomAlone : 1), ImGui::GetFontSize(), tint);
                 textStart = i + 1;
                 continue;
             }
@@ -427,12 +590,15 @@ void DrawSelected(const Shell& shell, size_t index, ImVec2 from, ImVec2 cell) {
 
 void DrawCursor(const Shell& shell, ImVec2 origin, ImVec2 cell, bool hasKeys) {
     if (!shell.screen.ShowsCursor() || !shell.problem.empty()) return;
-    const ImVec2 from(origin.x + static_cast<float>(shell.screen.CursorColumn()) * cell.x, origin.y + static_cast<float>(shell.screen.CursorRow()) * cell.y), to(from.x + cell.x, from.y + cell.y);
+    const std::vector<TerminalCell>& cells = shell.screen.Row(shell.screen.CursorRow()).cells;
+    const auto column = static_cast<size_t>(shell.screen.CursorColumn());
+    const size_t count = column + 1 < cells.size() && cells[column + 1].isContinued ? 2 : 1;
+    const ImVec2 from(origin.x + static_cast<float>(column) * cell.x, origin.y + static_cast<float>(shell.screen.CursorRow()) * cell.y), to(from.x + static_cast<float>(count) * cell.x, from.y + cell.y);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     if (!hasKeys) return draw->AddRect(from, to, color::kMuted);
     draw->AddRectFilled(from, to, color::kText);
-    TerminalRow under{{shell.screen.Row(shell.screen.CursorRow()).cells[static_cast<size_t>(shell.screen.CursorColumn())]}, false};
-    under.cells[0].color = color::kBackground, under.cells[0].back = 0;
+    TerminalRow under{{cells.begin() + static_cast<std::ptrdiff_t>(column), cells.begin() + static_cast<std::ptrdiff_t>(column + count)}, false};
+    for (TerminalCell& each : under.cells) each.color = color::kBackground, each.back = 0;
     DrawRow(under, from, cell);
 }
 
@@ -440,18 +606,30 @@ void DrawCursor(const Shell& shell, ImVec2 origin, ImVec2 cell, bool hasKeys) {
 void FollowSize(Shell& shell, int columns, int rows) {
     Terminals& all = All();
     const double now = ImGui::GetTime();
-    if (columns != all.columns || rows != all.rows) all.columns = columns, all.rows = rows, shell.sizeChanged = now;
+    if (columns != shell.placeColumns || rows != shell.placeRows) shell.placeColumns = columns, shell.placeRows = rows, shell.sizeChanged = now;
+    if (all.shown == shell.id) all.columns = columns, all.rows = rows;
     if ((shell.columns == columns && shell.rows == rows) || (shell.isFitted && now - shell.sizeChanged < kSizeSettles)) return void(shell.isFitted = true);
-    shell.isFitted = true;
-    shell.columns = columns, shell.rows = rows;
-    shell.screen.Resize(columns, rows);
+    if (shell.screen.IsResizing()) return; // one at a time
+    shell.columns = columns, shell.rows = rows, shell.sizeAsked = now;
+    shell.screen.ResizeAtRedraw(columns, rows);
+    if (!std::exchange(shell.isFitted, true) || !shell.problem.empty()) Take(shell, ""), shell.screen.FinishResize(); // there is nothing to draw again
     shell.console.Resize(columns, rows);
 }
 
+/// Over the last lines, because the terminal of Windows draws the screen and leaves no row for it.
+void DrawNotice(const std::string& notice, float width) {
+    const float margin = Px(metric::kGap), room = width - 2 * margin, height = ImGui::CalcTextSize(notice.c_str(), nullptr, false, room).y + 2 * margin;
+    const ImVec2 from(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - height);
+    ImGui::GetWindowDrawList()->AddRectFilled(from, {from.x + width, from.y + height}, color::kSurface);
+    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {from.x + margin, from.y + margin}, color::kGold, notice.c_str(), nullptr, room);
+}
+
 void DrawShellText(App& app, Shell& shell, float width) {
-    if (std::exchange(All().wantsFocus, false) || ImGui::IsWindowFocused()) ImGui::SetNextWindowFocus();
+    if (All().shown == shell.id && (std::exchange(All().wantsFocus, false) || ImGui::IsWindowFocused())) ImGui::SetNextWindowFocus();
+    ImGui::PushID(shell.id);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32_BLACK_TRANS);
     ImGui::BeginChild("##shell", {width, 0}, 0, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollWithMouse);
+    if (ImGui::IsWindowHovered() && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) All().shown = shell.id;
     const float size = GetSettings().Number("terminal.text-size");
     PushText(GetFonts().mono, size / ImGui::GetStyle().FontScaleMain); // its own size, whatever the size of the rest
     const ImVec2 cell(ImGui::CalcTextSize("MMMMMMMMMM").x / 10, ImFloor(Px(size * kRowOfLetter)));
@@ -464,6 +642,7 @@ void DrawShellText(App& app, Shell& shell, float width) {
     TakeMouse(app, shell, origin, cell);
     if (hasKeys && shell.problem.empty()) TakeKeys(shell);
     const auto firstRow = static_cast<size_t>(std::max(0.0f, ImGui::GetScrollY() / cell.y));
+    if (!shell.hasMoved) shell.top = shell.screen.Forgotten() + firstRow;
     const size_t lastRow = std::min(shell.screen.Count(), firstRow + static_cast<size_t>(area.y / cell.y) + 2);
     for (size_t i = firstRow; i < lastRow; ++i) {
         const ImVec2 from(origin.x, origin.y + static_cast<float>(i) * cell.y);
@@ -474,13 +653,55 @@ void DrawShellText(App& app, Shell& shell, float width) {
     ImGui::Dummy({area.x, std::max(height, area.y)});
     ImGui::PopFont();
     if (!shell.problem.empty()) Tinted(shell.problem.c_str(), color::kRed);
+    if (!shell.notice.empty()) DrawNotice(shell.notice, area.x);
     if (const std::optional<size_t> row = std::exchange(shell.rowToShow, {}); row && *row >= shell.screen.Forgotten()) {
         shell.followsEnd = false;
         ImGui::SetScrollY(static_cast<float>(*row - shell.screen.Forgotten()) * cell.y - area.y * 0.5f);
     } else if (shell.followsEnd) ImGui::SetScrollY(ImGui::GetScrollMaxY() + cell.y);
+    else if (shell.hasMoved) ImGui::SetScrollY(static_cast<float>(shell.top - shell.screen.Forgotten()) * cell.y);
     else if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1 && ImGui::GetIO().MouseWheel == 0 && ImGui::GetCurrentWindow()->ScrollTarget.y == FLT_MAX) shell.followsEnd = true;
+    shell.hasMoved = false;
     ImGui::EndChild();
+    ImGui::PopID();
     ImGui::PopStyleColor();
+}
+
+/// The edge on the left of a shell. The mouse gives a part of the width of one side to the other.
+void DrawEdge(Shell& left, Shell& right, ImVec2 place, float height, float shareOfPixel) {
+    ImGui::SetCursorPos(place);
+    ImGui::PushID(right.id);
+    ImGui::InvisibleButton("##edge", {Px(kEdge), std::max(1.0f, height)});
+    ImGui::PopID();
+    NameItem("Edge between terminals");
+    const ImVec2 from = ImGui::GetItemRectMin(), to = ImGui::GetItemRectMax();
+    const float middle = ImFloor((from.x + to.x) * 0.5f);
+    const bool isUsed = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    if (isUsed) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    ImGui::GetWindowDrawList()->AddRectFilled({isUsed ? from.x : middle, from.y}, {isUsed ? to.x : middle + 1, to.y}, isUsed ? color::kSelection : color::kLine);
+    if (!ImGui::IsItemActive() || ImGui::GetIO().MouseDelta.x == 0) return;
+    const float both = left.share + right.share, least = std::min(Px(kNarrowestShell) * shareOfPixel, both * 0.5f);
+    left.share = std::clamp(left.share + ImGui::GetIO().MouseDelta.x * shareOfPixel, least, both - least);
+    right.share = both - left.share;
+}
+
+/// The shell in front with those beside it. Returns where the one in front ends on the right.
+float DrawGroup(App& app, const Shell& shown, float width) {
+    std::vector<Shell*> group;
+    float shares = 0;
+    for (Shell& each : All().shells)
+        if (each.group == shown.group) group.push_back(&each), shares += each.share;
+    ImVec2 at = ImGui::GetCursorPos();
+    const float height = ImGui::GetContentRegionAvail().y, end = at.x + width, room = std::max(1.0f, width - Px(kEdge) * static_cast<float>(group.size() - 1));
+    float right = end;
+    for (size_t i = 0; i < group.size(); ++i) {
+        if (i) DrawEdge(*group[i - 1], *group[i], {at.x - Px(kEdge), at.y}, height, shares / room);
+        const float own = i + 1 == group.size() ? std::max(1.0f, end - at.x) : std::max(1.0f, ImFloor(room * group[i]->share / shares));
+        ImGui::SetCursorPos(at);
+        if (group[i] == &shown) right = at.x + own;
+        DrawShellText(app, *group[i], own);
+        at.x += own + Px(kEdge);
+    }
+    return right;
 }
 
 /// Selects the place of the text before the selected one, or after it with `step` 1, and the last one when there is none.
@@ -539,13 +760,20 @@ void DrawList(App& app, bool hasList) {
         ImGui::EndPopup();
     }
     if (hasList) ImGui::SameLine();
+    if (IconButton("split", icon::kSquareSplitHorizontal, "Split Terminal  (Ctrl+Shift+5)", false, HasTerminal())) SplitTerminal(app);
+    if (hasList) ImGui::SameLine();
     if (IconButton("end", icon::kTrash2, "Kill Terminal", false, HasTerminal())) KillTerminal(app);
     if (hasList && HasScriptOutput() && ImGui::Selectable(Labeled(icon::kPlay, ScriptName()).c_str(), all.shown == 0)) all.shown = 0;
     int ended = 0;
     for (Shell& shell : all.shells) {
         if (!hasList) break;
         ImGui::PushID(shell.id);
+        const bool isBeside = std::ranges::count(all.shells, shell.group, &Shell::group) > 1;
+        const ImVec2 line(ImGui::GetCursorScreenPos().x + Px(kEdge) * 0.5f, ImGui::GetCursorScreenPos().y);
+        if (isBeside) ImGui::Indent(Px(kEdge));
         if (ImGui::Selectable(Labeled(icon::kSquareTerminal, shell.name).c_str(), all.shown == shell.id)) all.shown = shell.id, all.wantsFocus = true;
+        // One line along those that are side by side.
+        if (isBeside) ImGui::Unindent(Px(kEdge)), ImGui::GetWindowDrawList()->AddRectFilled({line.x, line.y}, {line.x + 1, ImGui::GetItemRectMax().y}, color::kFaint);
         if (BeginContextMenu("##shell")) {
             Muted("Name");
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -582,6 +810,12 @@ void NewTerminal(App& app) {
     Open(app, UsualShell());
 }
 
+void SplitTerminal(App& app) {
+    app.ShowBottom(BottomTab::Terminal);
+    if (const Shell* shell = Shown()) Open(app, ShellKind(shell->kind), {}, shell);
+    else Open(app, UsualShell());
+}
+
 void DrawShellEntries(App& app) {
     if (ImGui::IsWindowAppearing()) All().kinds = FindShells();
     for (const ShellKind& kind : All().kinds)
@@ -598,6 +832,7 @@ void ClearTerminal(App& app) {
     All().wantsFocus = true;
     Shell& shell = *Shown();
     shell.screen.ForgetPast();
+    shell.notice.clear();
     shell.from.reset();
     shell.followsEnd = true;
     shell.console.Write(shell.kind.name == "Command Prompt" ? "\x1b" "cls\r" : "\x0c"); // the others know Ctrl+L
@@ -611,14 +846,19 @@ void FindInTerminal(App& app) {
 Json KeepTerminals() {
     Json list = Json::array();
     size_t shown = 0;
-    for (const Shell& shell : All().shells) {
+    for (Shell& shell : All().shells) {
         if (!shell.problem.empty()) continue;
+        FollowFolder(shell);
         if (shell.id == All().shown) shown = list.size();
         Json lines = Json::array();
         size_t end = shell.screen.IsFullScreen() ? 0 : shell.screen.Count(); // a program had the whole screen, and it is gone
         while (end && shell.screen.TextOf(end - 1).empty()) --end;
-        for (size_t i = end > kKeptLines ? end - kKeptLines : 0; i < end; ++i) lines.push_back(shell.screen.TextOf(i));
-        list.push_back({{"shell", shell.kind.name}, {"name", shell.name}, {"lines", std::move(lines)}});
+        std::string line;
+        for (size_t i = end > kKeptLines ? end - kKeptLines : 0; i < end; ++i) {
+            line += shell.screen.TextOf(i);
+            if (!shell.screen.Row(i).isWrapped || i + 1 == end) lines.push_back(std::exchange(line, {}));
+        }
+        list.push_back({{"shell", shell.kind.name}, {"name", shell.name}, {"group", shell.group}, {"share", shell.share}, {"folder", PathText(shell.folder)}, {"lines", std::move(lines)}});
     }
     return {{"list", std::move(list)}, {"shown", shown}};
 }
@@ -626,10 +866,15 @@ Json KeepTerminals() {
 void RestoreTerminals(App& app, const Json& kept) {
     const std::vector<ShellKind> kinds = FindShells();
     std::vector<int> opened;
+    int before = 0; // group of the one before
     for (const Json& each : kept.at("list")) {
+        const int group = each.value("group", 0);
+        const Shell* beside = group && group == before && !opened.empty() ? Shown() : nullptr;
+        before = group;
         const auto kind = std::ranges::find(kinds, each.at("shell").get<std::string>(), &ShellKind::name);
-        Open(app, kind != kinds.end() ? *kind : UsualShell(), each.at("lines").get<std::vector<std::string>>());
-        if (const std::string name = each.value("name", ""); !name.empty() && name != each.at("shell").get<std::string>()) All().shells.back().name = name;
+        Open(app, kind != kinds.end() ? *kind : UsualShell(), each.at("lines").get<std::vector<std::string>>(), beside, PathFrom(each.value("folder", "")).make_preferred());
+        Shown()->share = std::clamp(each.value("share", 1.0f), 0.01f, 100.0f);
+        if (const std::string name = each.value("name", ""); !name.empty() && name != each.at("shell").get<std::string>()) Shown()->name = name;
         opened.push_back(All().shown);
     }
     if (const size_t shown = kept.at("shown").get<size_t>(); shown < opened.size()) All().shown = opened[shown];
@@ -637,14 +882,18 @@ void RestoreTerminals(App& app, const Json& kept) {
 }
 
 std::string ShellState() {
-    const Shell* shell = Shown();
+    Shell* shell = Shown();
+    if (shell) FollowFolder(*shell);
     std::string text;
     for (size_t i = 0; shell && i < shell->screen.Count(); ++i) text += shell->screen.TextOf(i) + "\n";
     text.erase(text.find_last_not_of('\n') + 1);
     std::string names;
     for (const Shell& each : All().shells) names += (names.empty() ? "" : ",") + Quoted(each.name);
-    return std::format("\"shells\":{},\"shellNames\":[{}],\"shellHasKeys\":{},\"shellAtEnd\":{},\"shellProgram\":{},\"shellProblem\":{},\"shellFound\":[{},{}],\"shellSelected\":{},\"shell\":{}", All().shells.size(), names, TerminalHasKeys(), shell && shell->followsEnd,
-                       Quoted(shell ? PathText(shell->kind.program) : ""), Quoted(shell ? shell->problem : ""), All().foundAt, All().foundCount, Quoted(shell ? SelectedText(*shell) : ""), Quoted(text));
+    std::string widths; // of those side by side
+    for (const Shell& each : All().shells)
+        if (shell && each.group == shell->group) widths += (widths.empty() ? "" : ",") + std::to_string(each.screen.Columns());
+    return std::format("\"shellWidths\":[{}],\"shells\":{},\"shellNames\":[{}],\"shellHasKeys\":{},\"shellAtEnd\":{},\"shellColumns\":{},\"shellMissingSigns\":{},\"shellProgram\":{},\"shellFolder\":{},\"shellNotice\":{},\"shellProblem\":{},\"shellFound\":[{},{}],\"shellSelected\":{},\"shell\":{}", widths, All().shells.size(), names, TerminalHasKeys(), shell && shell->followsEnd, shell ? shell->screen.Columns() : 0, MissingSigns(),
+                       Quoted(shell ? PathText(shell->kind.program) : ""), Quoted(shell ? PathText(shell->folder) : ""), Quoted(shell ? shell->notice : ""), Quoted(shell ? shell->problem : ""), All().foundAt, All().foundCount, Quoted(shell ? SelectedText(*shell) : ""), Quoted(text));
 }
 
 void ReadTerminals(App& app) {
@@ -655,20 +904,22 @@ void ReadTerminals(App& app) {
 void DrawTerminal(App& app) {
     ReadTerminals(app);
     Terminals& all = All();
-    constexpr int kFirstFrames = 2;
+    constexpr int kFirstFrame = 1;
     const int frame = ImGui::GetFrameCount();
     const bool isOpened = std::exchange(all.drawnFrame, frame) + 1 < frame;
     if (all.shells.empty() && !HasScriptOutput()) Open(app, UsualShell());
-    if (isOpened) all.wantsFocus = frame > kFirstFrames; // a panel that was open when the editor closed leaves the keys to the document
+    // A panel that was open when the editor closed leaves the keys to the document. A script can open one from the second frame on.
+    if (isOpened) all.wantsFocus = frame > kFirstFrame;
     if (!Shown() && !HasScriptOutput() && !all.shells.empty()) all.shown = all.shells.front().id;
     const bool hasList = all.shells.size() + (HasScriptOutput() ? 1 : 0) > 1;
     const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x - Px(hasList ? kListWidth : metric::kAction) - ImGui::GetStyle().ItemSpacing.x);
-    const ImVec2 corner(ImGui::GetCursorPosX() + width - ImGui::GetStyle().ScrollbarSize, ImGui::GetCursorPosY());
-    if (Shell* shell = Shown()) DrawShellText(app, *shell, width);
+    ImVec2 corner = ImGui::GetCursorPos();
+    if (const Shell* shell = Shown()) corner.x = DrawGroup(app, *shell, width) - ImGui::GetStyle().ScrollbarSize;
     else all.wantsFocus = false, DrawScriptOutput(app, width);
     ImGui::SameLine();
     DrawList(app, hasList);
     if (Shell* shell = Shown(); shell && all.isFinding) DrawFind(*shell, corner);
+    AskPaste();
 }
 
 } // namespace next

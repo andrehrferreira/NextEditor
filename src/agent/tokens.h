@@ -25,10 +25,13 @@ class TokenCount {
 public:
     void Take(const std::string& message, const Json& usage);
     const TokenUse& Total() const { return m_total; }
+    /// All that the model read for the newest message, which is how long the conversation is.
+    int64_t Context() const { return m_context; }
 
 private:
     std::map<std::string, TokenUse> m_messages;
     TokenUse m_total;
+    int64_t m_context = 0;
 };
 
 /// Reads what the agents that work add to their own files. The stream has the input of their messages, and only the start

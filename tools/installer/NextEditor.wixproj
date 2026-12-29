@@ -1,0 +1,36 @@
+<!-- Makes the installer from zig-out/release. docs/specs/release.md says how, and why it is WiX 5. -->
+<Project>
+  <PropertyGroup>
+    <RepoDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</RepoDir>
+    <InstallerOut Condition="'$(InstallerOut)' == ''">$(RepoDir)zig-out\installer\</InstallerOut>
+    <BaseIntermediateOutputPath>$(InstallerOut)obj\</BaseIntermediateOutputPath>
+    <OutputPath>$(InstallerOut)</OutputPath>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="WixToolset.Sdk" Version="5.0.2" />
+  <PropertyGroup>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <ReleaseDir Condition="'$(ReleaseDir)' == ''">$(RepoDir)zig-out\release</ReleaseDir>
+    <ProductVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(RepoDir)build.zig.zon')), '\.version = "([0-9.]+)"').Groups[1].Value)</ProductVersion>
+    <OutputName>NextEditor-$(ProductVersion)-windows-x64</OutputName>
+    <LicenseRtf>$(InstallerOut)obj\License.rtf</LicenseRtf>
+    <DefineConstants>ProductVersion=$(ProductVersion);ReleaseDir=$(ReleaseDir);RepoDir=$(RepoDir);LicenseRtf=$(LicenseRtf)</DefineConstants>
+    <!-- These want each file to have a value in the registry and a removal of its own, for profiles that go from one computer to
+         another. AppData\Local does not, and NextEditor.wxs removes the whole folder. 61: the same version may be installed again.
+         40: REINSTALLMODE is meant. 60: the font of the icons is only for the editor, and Windows does not get it. -->
+    <SuppressIces>ICE38;ICE40;ICE60;ICE61;ICE64;ICE91</SuppressIces>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="WixToolset.Sdk" Version="5.0.2" />
+
+  <!-- The page of the license takes only RTF. -->
+  <Target Name="WriteLicense" BeforeTargets="BeforeBuild">
+    <PropertyGroup>
+      <LicenseText>$([System.IO.File]::ReadAllText('$(RepoDir)LICENSE').Replace('\', '\\').Replace('{', '\{').Replace('}', '\}').Replace('%0A', '\par%0A'))</LicenseText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(LicenseRtf)" Lines="{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI%3B}}\fs16 $([MSBuild]::Escape($(LicenseText)))}" Overwrite="true" />
+  </Target>
+</Project>

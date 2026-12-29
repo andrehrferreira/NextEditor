@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "code/editor_code.h"
+#include "code/editor_picture.h"
 #include "platform/files.h"
 #include "remote/operations.h"
 #include <algorithm>
@@ -80,6 +81,7 @@ std::string LinesOf(const std::string& text, int from, int to) {
 
 std::optional<Json> ReadCode(App& app, RemoteCall& call) {
     const std::string path = InFolder(app, call.Get<std::string>("path", ""));
+    if (IsPicture(path) && !IsSvg(path)) throw std::runtime_error(path + " is a picture, and has no text. The operation open shows it");
     CodeEditor* code = CodeOf(app, path);
     if (std::error_code problem; !code && !std::filesystem::is_regular_file(app.Resolve(path), problem)) throw std::runtime_error("There is no file " + path);
     const std::string text = code ? code->Buffer().Text() : app.ReadText(path);
@@ -130,7 +132,7 @@ void ChangeTo(TextBuffer& buffer, const std::string& before, const std::string& 
 CodeEditor& OpenCode(App& app, const std::string& path, bool shows) {
     if (CodeEditor* code = CodeOf(app, path); code && !shows) return *code;
     const std::string before = app.HasDocument() ? app.ActiveDocument()->Name() : "";
-    app.OpenText(path);
+    if (!app.OpenDocument(path)) throw std::runtime_error("There is no file " + path);
     CodeEditor* code = dynamic_cast<CodeEditor*>(app.ActiveEditor());
     if (!shows && !before.empty()) app.OpenDocument(before);
     if (!code) throw std::runtime_error(path + " is not a file of text");

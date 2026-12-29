@@ -1,6 +1,7 @@
 #include "agent/composer.h"
 #include "agent/assistant.h"
 #include "agent/draw_entries.h"
+#include "agent/model_menu.h"
 #include "agent/text_page.h"
 #include "app/app.h"
 #include "platform/clipboard.h"
@@ -15,6 +16,7 @@
 #include <format>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
+#include <new>
 
 namespace next {
 namespace {
@@ -24,6 +26,8 @@ constexpr float kListHeight = 300;
 constexpr float kLongestField = 200;
 constexpr float kFooterPadding = 5;
 constexpr size_t kMostMentions = 50;
+/// Seconds for a picture of the clipboard to arrive.
+constexpr double kPastePatience = 10;
 constexpr ImU32 kBox = IM_COL32(37, 38, 39, 255);
 constexpr ImU32 kSend = brand::kBlue;
 constexpr ImU32 kSendHover = brand::kViolet;
@@ -199,7 +203,27 @@ void Composer::HandlePaste(App& app, Assistant& assistant) {
     if (!m_isActive || !ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V)) return;
     if (const std::vector<std::filesystem::path> files = ClipboardFiles(); !files.empty()) return Attach(app, assistant, files);
     if (const char* text = ImGui::GetClipboardText(); text && *text) return;
-    if (std::optional<Attachment> picture = PictureFromBytes(ClipboardPicture(), "Pasted picture")) assistant.Active().draft.attachments.push_back(std::move(*picture));
+    if (m_pasted.IsWorking()) return;
+    m_pastedIn = assistant.TabName(assistant.Active()), m_pasteGivesUp = ImGui::GetTime() + kPastePatience;
+    // The program that it was copied in may make it only now, and a large one takes long to be made smaller.
+    m_pasted.Start([]() -> std::optional<Attachment> {
+        try {
+            return PictureFromBytes(ClipboardPicture(), "Pasted picture");
+        } catch (const std::bad_alloc&) {
+            return {};
+        }
+    });
+}
+
+void Composer::TakePasted(App& app, Assistant& assistant) {
+    if (std::optional<std::optional<Attachment>> read = m_pasted.Take()) {
+        Conversation* tab = assistant.Find(m_pastedIn);
+        if (tab && *read) tab->draft.attachments.push_back(std::move(**read));
+        if (std::exchange(m_sendsPasted, false) && tab == &assistant.Active()) assistant.Send(app);
+    } else if (m_pasted.IsWorking() && ImGui::GetTime() >= m_pasteGivesUp) {
+        m_pasted.Drop(), m_sendsPasted = false;
+        app.Notify(LogLevel::Warning, "Agent", "The picture was not pasted: the program that it was copied in does not answer");
+    }
 }
 
 Composer::Asked Composer::Send(App& app, Assistant& assistant) {
@@ -212,7 +236,8 @@ Composer::Asked Composer::Send(App& app, Assistant& assistant) {
             return {command, rest};
         }
     }
-    assistant.Send(app);
+    if (m_pasted.IsWorking() && m_pastedIn == assistant.TabName(assistant.Active())) m_sendsPasted = true;
+    else assistant.Send(app);
     return {};
 }
 
@@ -379,9 +404,13 @@ Composer::Asked Composer::DrawField(App& app, Assistant& assistant, float width)
     return asked;
 }
 
-void Composer::DrawModelMenu(Assistant& assistant) {
+void Composer::DrawModelMenu(App& app, Assistant& assistant) {
     if (!BeginMenuPopup("##model")) return;
     Conversation& tab = assistant.Active();
+    if (tab.HasOtherModel()) {
+        DrawOtherModels(app, assistant, m_otherModel);
+        return ImGui::EndPopup();
+    }
     const std::vector<ModelChoice> models = ModelsOf(assistant);
     ImGui::SeparatorText("Model");
     for (const ModelChoice& model : models) {
@@ -449,11 +478,11 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
     ImGui::SameLine();
     if (FooterButton("slash", icon::kSquareSlash, "Commands")) OpenList(assistant, "/");
     ImGui::SameLine();
-    std::string model = NameOfModel(assistant, tab.Model());
-    if (!tab.Effort().empty()) model += "  " + tab.Effort();
+    std::string model = tab.HasOtherModel() ? NameOfOtherModel(tab.ModelOfOthers()) : NameOfModel(assistant, tab.Model());
+    if (!tab.HasOtherModel() && !tab.Effort().empty()) model += "  " + tab.Effort();
     if (FooterButton("model", model, "The model, and how much it thinks") || std::exchange(m_opensModel, false)) ImGui::OpenPopup("##model");
     PutMenuOverLast(false);
-    DrawModelMenu(assistant);
+    DrawModelMenu(app, assistant);
 
     const AgentMode& mode = ModeOf(tab.Mode());
     const char* modeIcon = tab.Mode() == "plan" ? icon::kListTodo : tab.Mode() == "acceptEdits" ? icon::kPencil : tab.Mode() == "bypassPermissions" ? icon::kTriangleAlert : icon::kShieldCheck;
@@ -514,6 +543,7 @@ Composer::Asked Composer::Draw(App& app, Assistant& assistant, PictureShelf& pic
     const auto keep = [&](Asked other) {
         if (other.command != ChatCommand::None) asked = std::move(other);
     };
+    TakePasted(app, assistant);
     HandlePaste(app, assistant);
     FillList(app, assistant);
     const ImVec2 from = ImGui::GetCursorScreenPos();

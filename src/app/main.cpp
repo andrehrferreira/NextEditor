@@ -8,10 +8,15 @@
 #include "platform/crash_report.h"
 #include "platform/file_types.h"
 #include "platform/files.h"
+#include "platform/guard.h"
 #include "platform/host.h"
+#include "platform/later.h"
+#include "platform/look_back.h"
 #include "platform/places.h"
 #include "platform/process.h"
+#include "platform/recorder.h"
 #include "platform/shortcut.h"
+#include "platform/watch.h"
 #include "remote/channel.h"
 #include "remote/operations.h"
 #include "settings/settings.h"
@@ -55,17 +60,24 @@ Options
 
 For checks
   --hidden                             do not show the window, and remember nothing without --settings
-  --step "<step>"                      play a step, as in src/app/driver.h; can be repeated
+  --step "<step>"                      play a step, as in src/app/driver.h; can be repeated. It stands for the person, so it needs
+                                       --hidden or --settings
   --claude <program>                   what the agent uses in the place of Claude Code; "off" for none
   --accounts <folder>                  stands for the folder of the person, with the accounts of the agents
   --apart                              with --hidden: do what a window of the person does when it opens. It leaves the program
                                        that started it, and brings back the windows that were cut off
-  --forge <script>                     stands for gh and glab, for a check; "off" for none. A hidden window has none without it
+  --forge <script>                     stands for gh and glab, for a check; "off" for none. A window that is hidden or has
+                                       a --step has none without it
   --github <address>                   stands for GitHub; "off" for none
   --size <width>x<height>              size of the window
   --start-menu <folder>                stands for the Start menu of the person. A hidden window, or one with --settings, writes no
                                        shortcut without it
   --host "<arguments>"                 more arguments for the host that it starts, as in src/nexthost/host_main.cpp
+  --windows-log <file>                 stands for the log of Windows, one event in each line: time, source, number and text, with a
+                                       tab between them. A hidden window without it reads none
+  --guard <file>                       numbers in the place of what the guard of the agents measures, as in tests/test_guard.py. A
+                                       hidden window without it has no guard
+  --try-every <seconds>                between two tries of Windows and of Git Bash while agents work
   --scale <number>                     scale instead of the one of the monitor
 )";
 
@@ -92,7 +104,14 @@ struct Arguments {
     fs::path accounts;
     /// Set when an editor that broke started this program to write its report.
     std::string crashReport;
+    /// The same, of one whose window does not answer.
+    std::string hangReport;
     fs::path log;
+    /// Stands for the log of Windows in the checks.
+    fs::path windowsLog;
+    /// Stands for what the guard measures in the checks.
+    fs::path guard;
+    next::Recorder::Pace pace;
     /// Folder of the report of the crash that closed the editor before.
     fs::path afterCrash;
     /// Folder of the settings and the sessions, instead of the one of the person.
@@ -147,6 +166,10 @@ bool TakeValue(Arguments& arguments, std::string_view name, const std::string& v
     else if (name == "--claude") arguments.claude = value;
     else if (name == "--accounts") arguments.accounts = next::PathFrom(value);
     else if (name == "--crash-report") arguments.crashReport = value;
+    else if (name == "--hang-report") arguments.hangReport = value;
+    else if (name == "--windows-log") arguments.windowsLog = next::PathFrom(value);
+    else if (name == "--guard") arguments.guard = next::PathFrom(value);
+    else if (name == "--try-every") arguments.pace.probe = std::atof(value.c_str());
     else if (name == "--log") arguments.log = next::PathFrom(value);
     else if (name == "--after-crash") arguments.afterCrash = next::PathFrom(value);
     else if (name == "--settings") arguments.settings = next::PathFrom(value);
@@ -164,7 +187,7 @@ bool TakeValue(Arguments& arguments, std::string_view name, const std::string& v
 
 /// What belongs to this window alone, and not to the ones that it opens.
 bool IsOnlyHere(std::string_view name) {
-    constexpr std::string_view kNames[] = {"--empty", "--apart", "--step", "--ready", "--update-problem", "--after-crash", "--crash-report", "--log"};
+    constexpr std::string_view kNames[] = {"--empty", "--apart", "--step", "--ready", "--update-problem", "--after-crash", "--crash-report", "--hang-report", "--log"};
     return std::ranges::contains(kNames, name);
 }
 
@@ -279,6 +302,22 @@ next::AgentLimits LimitsOfAgents() {
     return {settings.Number("agent.cpu-limit"), settings.Number("agent.memory-limit"), settings.Number("agent.program-limit")};
 }
 
+next::GuardLimits LimitsOfGuard() {
+    const next::Settings& settings = next::GetSettings();
+    return {settings.On("agent.guard"), settings.Number("agent.guard-memory"), settings.Number("agent.guard-start"), settings.Number("agent.guard-late")};
+}
+
+/// An editor that nobody sees watches nothing by itself: the one of an agent would judge the computer of the person.
+void OpenGuard(const Arguments& arguments, const fs::path& store, next::Recorder& recorder) {
+    if (store.empty() || (arguments.window.hidden && arguments.guard.empty())) return;
+    next::GetGuard().Open(next::HostIdOf(store), LimitsOfGuard(), arguments.guard.empty() ? next::SensesOfComputer() : next::SensesFromFile(arguments.guard), [&recorder](std::string_view text) { recorder.Write("guard", text); });
+}
+
+void ShowGuard(App& app) {
+    next::GetGuard().Update(LimitsOfGuard());
+    for (next::GuardNotice& each : next::GetGuard().TakeNew()) each.stays ? app.Log(next::LogLevel::Warning, "Guard", std::move(each.text)) : app.Notify(next::LogLevel::Warning, "Guard", std::move(each.text));
+}
+
 /// Writes the report of an editor that broke, and asks the person if it opens again.
 int ReportCrash(const Arguments& arguments) {
     const int code = next::WriteCrashReport(arguments.crashReport, arguments.log, arguments.targets.empty() ? fs::path() : arguments.targets.front(), arguments.carried);
@@ -300,19 +339,36 @@ std::jthread KeepInStartMenu(const Arguments& arguments) {
     });
 }
 
+/// Tells what the windows left that did not close, when the person does not know it.
+void ShowPast(App& app, const std::vector<next::CrashSummary>& found) {
+    app.hasLookedBack = true;
+    for (const next::CrashSummary& each : found) {
+        app.Log(next::LogLevel::Warning, "Reports", std::format("{}. The report is in {}", each.what, next::PathText(each.folder)));
+        if (!each.isQuiet && !app.crash) app.crash = each;
+    }
+}
+
 /// Runs the window until it closes.
 void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, next::WindowEntry& entry, next::SessionStore& sessions, const fs::path& folder, const std::vector<fs::path>& files) {
+    next::Recorder recorder; // before the agents, which end with the App, so that it has their end
+    next::Watch watch;
     App app(host, arguments.root, folder);
     app.reports = ReportsOf(store);
     app.recent = sessions.Recent();
     if (!arguments.afterCrash.empty()) app.crash = next::ReadCrashSummary(arguments.afterCrash);
     if (arguments.github == "off") app.plugins.github.isOff = true;
     else if (!arguments.github.empty()) app.plugins.github = {arguments.github, arguments.github, false};
-    const bool hasNoForge = arguments.forge == "off" || (arguments.window.hidden && arguments.forge.empty());
+    const bool hasNoForge = arguments.forge == "off" || ((arguments.window.hidden || !arguments.steps.empty()) && arguments.forge.empty()); // a step never presses for the person
     app.pulls.Open(store, {hasNoForge, hasNoForge ? fs::path() : next::PathFrom(arguments.forge)});
     app.updates.Open(store, arguments.carried);
     app.link.Open(app, {.store = store, .forced = arguments.forced, .isHidden = arguments.window.hidden, .options = arguments.host});
     next::GetAgentCeiling().Open(next::HostIdOf(store), LimitsOfAgents());
+    // A check has no windows of before: the others that run now are not its own.
+    if (!store.empty()) recorder.Open(app.reports, std::format("NextEditor, process {}, {}", next::OwnId(), folder.empty() ? "no folder" : next::PathText(folder)), arguments.pace, next::GetAgentCeiling().All(), next::GetAgentCeiling().Own());
+    OpenGuard(arguments, store, recorder);
+    next::Later<std::vector<next::CrashSummary>> past;
+    if (!store.empty()) past.Start([reports = app.reports, log = arguments.window.hidden || !arguments.windowsLog.empty() ? std::optional(arguments.windowsLog) : std::nullopt] { return next::LookBack(reports, log); });
+    app.chat.shared.others.Open({store, arguments.host, arguments.window.hidden});
     app.chat.Open(app, AgentPlaces(arguments, store, entry.WasCutOff())); // before the session, whose tabs of the agent are its conversations
     sessions.Restore(app);
     for (const fs::path& file : files) app.OpenText(app.Relative(file));
@@ -329,14 +385,21 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
         sessions.Follow(app, 0, true);
         app.chat.Save(true);
         next::GetSettings().Update(0, true);
+        watch.Close(), next::GetGuard().Close(); // they write to the recorder
+        recorder.Close(true); // the last one, because it can wait for the disk
     };
     if (!arguments.updateProblem.empty()) app.Notify(next::LogLevel::Error, "Update", arguments.updateProblem);
     bool isReady = false;
     std::optional<next::Driver> driver;
     if (!arguments.steps.empty()) driver.emplace(arguments.steps);
+    watch.Open(recorder, host.Window());
     host.Run([&] {
+        watch.Beat();
+        if (const std::optional<int> still = watch.TakeStill()) app.Notify(next::LogLevel::Warning, "Reports", std::format("The window did not answer for {} s. \"Show the Reports\" has what it was doing", *still));
+        if (const auto found = past.Take()) ShowPast(app, *found);
         next::ComeFirst(host.IsInUse());
         next::GetAgentCeiling().Update(LimitsOfAgents());
+        ShowGuard(app);
         next::ForgetItems();
         app.BeginFrame(ImGui::GetIO().DeltaTime);
         next::DrawWorkbench(app);
@@ -350,6 +413,8 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
             if (const std::optional<next::WindowPlace> place = host.Place()) next::WriteLog("info", "Host", "Window shown at " + next::PlaceText(*place));
         }
     });
+    watch.Close();
+    next::GetGuard().Close();
     host.mayClose = nullptr, host.sessionEnds = nullptr;
     app.link.Close();
     sessions.Follow(app, 0, true);
@@ -364,7 +429,9 @@ namespace next {
 int RunEditor(const std::vector<std::string>& given) {
     Arguments arguments = Parse(given);
     if (!arguments.crashReport.empty()) return ReportCrash(arguments);
+    if (!arguments.hangReport.empty()) return next::WriteHangReport(arguments.hangReport, arguments.log);
     if (!arguments.wrong.empty()) return Refuse(arguments, arguments.wrong + " was not understood. 'nexteditor --help' shows what can be used");
+    if (!arguments.steps.empty() && !arguments.window.hidden && arguments.settings.empty()) return Refuse(arguments, "--step stands for the person in a check, so it needs --hidden or --settings");
     arguments.root = arguments.root.empty() ? FindRoot() : fs::absolute(arguments.root);
     if (!arguments.action.empty()) return RunAction(arguments);
 

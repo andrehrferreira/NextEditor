@@ -2,7 +2,10 @@
 #include "agent/assistant_view.h"
 #include "agent/draw_entries.h"
 #include "agent/mentions.h"
+#include "agent/model_menu.h"
+#include "agent/relay.h"
 #include "app/app.h"
+#include "app/hands.h"
 #include "code/editor_code.h"
 #include "platform/files.h"
 #include "platform/host.h"
@@ -165,6 +168,13 @@ void Assistant::Update(App& app) {
     if (!m_isOpen) return;
     m_dropped.clear();
     shared.accounts.Update(shared.program);
+    shared.others.Update();
+    for (const auto& account : shared.accounts.All()) {
+        if (account->service.empty()) continue;
+        account->state = Account::State::In, account->detail = NameOfOtherModel(account->model);
+        if (account.get() == &shared.accounts.InUse() || std::ranges::any_of(m_tabs, [&](const auto& tab) { return &tab->GoesOnWith() == account.get(); })) shared.others.Want();
+    }
+    if (shared.others.IsStarting()) app.host.Wake();
     // The status bar shows how much of the account in use is used, so that stays fresh once the panel was seen.
     if (Account& used = shared.accounts.InUse(); m_hasAsked && used.state == Account::State::In && !used.IsBusy() && Now() - std::max(used.limitsRead, used.limitsAsked) >= kUsageEvery)
         shared.accounts.AskUsage(used);
@@ -190,6 +200,7 @@ void Assistant::Update(App& app) {
     // The copy of the extension for VS Code goes away when the extension changes version.
     if (std::error_code problem; m_places.program.empty() && !shared.program.empty() && !fs::is_regular_file(shared.program, problem)) FindProgram();
     Save(); // it writes only when something is different, also a letter in a draft
+    std::erase_if(m_trustQuestions, [&](const TrustQuestion& each) { return m_trusted.contains(each.folder) || IsTrustedElsewhere(each.folder); });
 }
 
 void Assistant::FollowNews(App& app) {
@@ -472,7 +483,8 @@ void Assistant::Rename(const std::string& session, const std::string& title) {
 
 std::string Assistant::Seen(App& app) const {
     const Document* document = WorkedOn(app);
-    return document && GetSettings().On("agent.attach") ? kSeenStart + document->Name() + "]" : "";
+    // Its name has no quote inside, so only the end of the line has "].
+    return document && GetSettings().On("agent.attach") ? kSeenStart + ("\"" + WithoutFrames(NameFromOutside(document->Name(), kLongestPlace))) + "\"]" : "";
 }
 
 std::optional<Attachment> Assistant::Selection(App& app) const {
@@ -511,31 +523,76 @@ void Assistant::Trust(const fs::path& folder) {
 // ─── Accounts ───────────────────────────────────────────────────────────────
 
 void Assistant::UseAccount(App& app, const Account& account, bool now, const std::string& why) {
+    // What was said with Claude goes to another company only in the conversation where the person asked for it, and the other way too.
+    const bool isOneOnly = !account.service.empty() || !shared.accounts.InUse().service.empty(), isByItself = !why.empty() && account.service.empty();
+    std::vector<Conversation*> follow;
+    for (const auto& tab : m_tabs) {
+        const bool stays = !tab->IsNew() && (isByItself ? tab->HasOtherModel() : tab.get() != &Active() && (isOneOnly || tab->HasOtherModel()));
+        if (stays) tab->KeepAccount();
+        else follow.push_back(tab.get());
+    }
     shared.accounts.Use(account);
-    if (why.empty()) m_chosen = account.Id();
+    // A project of which nothing is known never begins with a service that is paid for each answer.
+    if (why.empty() && account.service.empty()) m_chosen = account.Id();
     shared.hasChanged = true;
     shared.accountNews = why.empty() ? "The account is " + account.name + " now" : why;
     app.Log(LogLevel::Info, "Agent", why.empty() ? "The person chose the account " + account.name : why);
-    for (const auto& tab : m_tabs) tab->FollowAccount(app, now);
+    for (Conversation* tab : follow) tab->FollowAccount(app, now);
+}
+
+void Assistant::UseOtherModel(App& app, const std::string& model) {
+    Account* account = shared.accounts.OfService(kOpenRouterAccount, "OpenRouter");
+    if (!account) return app.Notify(LogLevel::Error, "Agent", "There is no place for the conversations with OpenRouter");
+    account->model = model, account->state = Account::State::In, account->detail = NameOfOtherModel(model);
+    Active().UseModelOfOthers(model);
+    UseAccount(app, *account, false, "OpenRouter answers now, with " + NameOfOtherModel(model));
+}
+
+const Account& Assistant::Shown() const {
+    const Conversation& tab = *m_tabs[m_active];
+    return tab.HasOtherModel() || !shared.accounts.InUse().service.empty() ? tab.GoesOnWith() : shared.accounts.InUse();
 }
 
 // ─── Other windows ──────────────────────────────────────────────────────────
 
 std::string Assistant::WhyNoMessages(const OtherWindow& other) const {
     if (!GetSettings().On("agent.messages")) return "The settings of the editor do not let the conversations of different windows talk. Only the person changes that";
-    // The person may have trusted a folder in its own window after this one read the file. A file that another window replaces at
-    // that moment cannot be read, so that needs the turn.
-    const auto isTrustedThere = [&](const std::string& key) {
-        if (m_places.store.empty()) return false;
-        const FileTurn turn(m_places.store / kStoreFile, kLastTurn);
-        return std::ranges::contains(PartOf(Json::parse(ReadFile(m_places.store / kStoreFile), nullptr, false), "trusted"), Json(key));
-    };
-    for (const fs::path& folder : {m_folder, other.editor == kOwnEditor ? other.folder : fs::path()}) {
-        const std::string key = KeyOf(folder);
-        if (folder.empty() || m_trusted.contains(key) || isTrustedThere(key)) continue;
-        return "The person did not say that they trust " + key + ", and messages go only between folders that they trust";
+    const std::vector<std::string> folders = Untrusted(other);
+    if (folders.empty()) return "";
+    return "The person did not say that they trust " + folders.front() + ", and messages go only between folders that they trust. They say it in the window of that folder, with the command \"Agent: Trust This Folder\", or in the notice that a refused message leaves";
+}
+
+bool Assistant::IsTrustedElsewhere(const std::string& key) const {
+    if (m_places.store.empty()) return false;
+    // A file that another window replaces at this moment cannot be read, so that needs the turn.
+    const FileTurn turn(m_places.store / kStoreFile, kLastTurn);
+    return std::ranges::contains(PartOf(Json::parse(ReadFile(m_places.store / kStoreFile), nullptr, false), "trusted"), Json(key));
+}
+
+std::vector<std::string> Assistant::Untrusted(const OtherWindow& other) const {
+    std::vector<std::string> folders;
+    for (const fs::path& folder : {m_folder, other.editor == kOwnEditor ? other.folder : fs::path()})
+        if (const std::string key = KeyOf(folder); !folder.empty() && !m_trusted.contains(key) && !IsTrustedElsewhere(key)) folders.push_back(key);
+    return folders;
+}
+
+bool Assistant::IsTrusted() const { return m_trusted.contains(KeyOf(m_folder)); }
+
+void Assistant::AskTrust(App& app, const OtherWindow& other, const std::string& why) {
+    for (const std::string& folder : Untrusted(other)) {
+        // Without an open folder it is the one of the person, with all that they have.
+        if (folder == KeyOf(m_places.home) || m_notNow.contains(folder) || std::ranges::contains(m_trustQuestions, folder, &TrustQuestion::folder)) continue;
+        m_trustQuestions.push_back({folder, why + " It did not arrive: messages go only between folders that you trust. After your yes it can be sent again."});
+        app.Log(LogLevel::Warning, "Agent", std::format("{} It did not arrive, because the person did not say that they trust {}", why, folder));
+        app.host.Wake();
     }
-    return "";
+}
+
+void Assistant::AskTrust() {
+    if (IsAgentInput() || IsTrusted()) return;
+    const std::string folder = KeyOf(m_folder);
+    std::erase_if(m_trustQuestions, [&](const TrustQuestion& each) { return each.folder == folder; });
+    m_trustQuestions.insert(m_trustQuestions.begin(), {folder, "The conversations of this window and those of other windows send messages to each other only between folders that you trust."});
 }
 
 Json Assistant::Describe() const {
@@ -585,7 +642,7 @@ Json Assistant::Tokens() const {
             const bool isAgent = !tool.empty(), isWorking = isAgent ? running != lines.Agents().end() : tab->IsWorking();
             const std::string name = !isAgent ? "main" : entry ? AgentNameOf(entry->tool) : isWorking ? running->name : "Agent";
             const TokenUse& use = count.Total();
-            Json each = {{"name", name}, {"in", use.input}, {"out", use.output}, {"cache", use.cache}, {"working", isWorking}, {"conversation", tab->Title()}, {"session", tab->Session()}};
+            Json each = {{"name", name}, {"in", use.input}, {"out", use.output}, {"cache", use.cache}, {"context", count.Context()}, {"working", isWorking}, {"conversation", tab->Title()}, {"session", tab->Session()}};
             if (isAgent && isWorking) each["seconds"] = std::max<int64_t>(0, Now() - running->started), each["doing"] = running->doing;
             all.push_back(std::move(each));
         }
@@ -622,9 +679,11 @@ std::string Assistant::State() const {
     text += ",\"agentSteps\":" + list(entries, [&](const ChatEntry& entry) { return entry.kind == Kind::Tool ? Quoted(entry.tool.name + " " + kTools[static_cast<int>(entry.tool.state)]) : std::string(); });
     text += ",\"agentLines\":" + list(entries, [&](const ChatEntry& entry) { return entry.kind == Kind::Tool ? std::string() : Quoted(std::string(kKinds[static_cast<int>(entry.kind)]) + ": " + entry.text); });
     text += ",\"agentAccount\":" + Quoted(shared.accounts.InUse().name) + ",\"agentStatus\":" + Quoted(StatusText(shared.accounts.InUse())) + ",\"agentAutomatic\":" + (shared.accounts.isAutomatic ? "true" : "false");
+    text += ",\"agentOther\":" + Quoted(tab.HasOtherModel() ? OtherModelText(tab) : "") + ",\"agentOtherKey\":" + (shared.others.HasKey() ? "true" : "false");
     text += ",\"agentAccounts\":" + list(shared.accounts.All(), [&](const auto& account) { return Quoted(account->name + " " + kAccounts[static_cast<int>(account->state)] + (account->FullUntil(Now()) ? " full" : "") + (account->isOn ? "" : " off") + (account->isLoggingIn ? " waiting" : "")); });
     text += ",\"agentLimits\":" + std::to_string(std::ranges::count_if(shared.accounts.All(), [](const auto& account) { return account->limitsRead != 0; }));
     text += ",\"agentHistory\":" + list(m_history, [](const Past& past) { return past.isArchived ? std::string() : Quoted(past.conversation.title); });
+    text += ",\"agentTrustAsks\":" + list(m_trustQuestions, [](const TrustQuestion& each) { return Quoted(each.folder); });
     text += ",\"agentWorkingTabs\":" + std::to_string(std::ranges::count_if(m_tabs, [](const auto& each) { return each->IsWorking(); }));
     text += std::format(",\"agentSeen\":{},\"agentUnread\":{}", IsSeen(), std::ranges::count_if(m_tabs, [](const auto& each) { return each->hasNews; }));
     const auto view = m_views.find(&tab);

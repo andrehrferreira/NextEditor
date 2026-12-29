@@ -101,7 +101,7 @@ std::string StateOf(App& app) {
     text += "," + PanelState(app) + "," + GroupState(app) + ",\"plugins\":" + PluginState(app) + ",\"settings\":" + SettingsState();
     text += std::format(",\"branch\":{},\"changes\":{},{}", Quoted(app.git.State().branch), app.git.State().changes.size(), app.ssh.State());
     text += ",\"pulls\":" + app.pulls.State();
-    text += std::format(",\"unsaved\":{},\"asks\":{},\"crashReport\":{}", ListOf(app.Unsaved(), [](const std::string& name) { return name; }), app.leaving.has_value(), app.crash ? Quoted(app.crash->where) : "null");
+    text += std::format(",\"unsaved\":{},\"asks\":{},\"crashReport\":{},\"lookedBack\":{}", ListOf(app.Unsaved(), [](const std::string& name) { return name; }), app.leaving.has_value(), app.crash ? Quoted(app.crash->where) : "null", app.hasLookedBack);
     const size_t first = app.log.size() - std::min(app.log.size(), kLinesOfLog);
     text += std::format(",\"log\":{},\"lines\":{}", Quoted(app.log.empty() ? "" : app.log.back().text), ListOf(std::vector(app.log.begin() + static_cast<std::ptrdiff_t>(first), app.log.end()), [](const LogLine& line) { return line.text; }));
     if (const auto place = app.host.Place()) text += std::format(",\"window\":[{},{},{},{}],\"maximized\":{}", place->left, place->top, place->right, place->bottom, place->isMaximized);
@@ -123,6 +123,7 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "run") problem = RunCommand(app, rest) ? "" : "command not available: " + rest;
     else if (verb == "open") app.OpenText(rest);
     else if (verb == "break") CrashOnPurpose(rest);
+    else if (verb == "hang") HangOnPurpose(std::atoi(rest.c_str()));
     else if (verb == "shot") app.host.CaptureTo(rest);
     else if (verb == "lose-card") app.host.LoseCard();
     else if (verb == "keyboard") problem = app.host.UseKeyboard(std::strtoul(rest.c_str(), nullptr, 16)) ? "" : "there is no keyboard " + rest;

@@ -26,6 +26,9 @@ public:
     bool IsRunning() const;
     unsigned long ExitCode() const;
     unsigned long Id() const;
+    /// The folder where the program is now. With `ofChild` the one of the program of the same name that it started, as the bash
+    /// of Git does. Empty when Windows does not say it.
+    std::filesystem::path Folder(bool ofChild);
 
 private:
     struct State;

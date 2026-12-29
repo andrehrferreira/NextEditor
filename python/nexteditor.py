@@ -17,12 +17,14 @@ import os
 from pathlib import Path
 import socket
 import stat
+import threading
 import time
 
 PIPES = r"\\.\pipe"  # of Windows. Linux has sockets in a folder of the person
 PREFIX = "NextEditor-"
 BUSY = 231  # code of Windows for a pipe whose next place is not ready yet
 ALL_LINES = 1 << 30
+ANSWERS_IN = 5  # seconds for an editor to say what it has open
 
 
 class EditorError(Exception):
@@ -76,18 +78,33 @@ def is_same(one, other):
     return bool(one and other) and Path(one).resolve() == Path(other).resolve()
 
 
+def ask_all(client):
+    """The editors that are open, each with its state. One that hangs or closes is left out, so that it does not stop the others."""
+    answers = {}
+
+    def ask(process):
+        try:
+            editor = Editor(process, client)
+            answers[process] = editor, editor.status()
+        except EditorError:
+            pass  # it is closing, or does not let others in
+
+    asking = [threading.Thread(target=ask, args=(process,), daemon=True) for process in processes()]
+    for each in asking:
+        each.start()
+    give_up = time.monotonic() + ANSWERS_IN
+    for each in asking:
+        each.join(max(0, give_up - time.monotonic()))
+    return [answers[process] for process in sorted(answers.copy())]
+
+
 def connect(folder=None, process=None, client="Python"):
     """The editor to talk to: the one of this process, the one that has this folder open, or the only one that is open."""
     process = process or (None if folder else os.environ.get("NEXTEDITOR"))
     if process:
         return Editor(int(process), client)
     found = []
-    for each in processes():
-        try:
-            editor = Editor(each, client)
-            state = editor.status()
-        except EditorError:
-            continue  # it is closing, or does not let others in
+    for editor, state in ask_all(client):
         if is_same(state["folder"], folder) if folder else not state.get("hidden"):
             found.append((state["folder"] or "one without a folder", editor))
         else:

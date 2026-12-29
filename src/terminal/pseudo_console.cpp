@@ -1,12 +1,16 @@
 #include "terminal/pseudo_console.h"
 #include "platform/process.h"
+#include "platform/programs.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <format>
 #include <mutex>
 #include <thread>
 #include <windows.h>
+
+#include <winternl.h>
 
 namespace next {
 namespace {
@@ -20,6 +24,25 @@ void Close(HANDLE& handle) {
     handle = nullptr;
 }
 
+/// Windows has no call for the folder of another program, so this reads it where that program keeps it.
+/// @ref Microsoft "PEB structure" and "RTL_USER_PROCESS_PARAMETERS structure"
+std::filesystem::path FolderOf(HANDLE process) {
+    constexpr size_t kFolder = 0x38; // CurrentDirectory.DosPath of the parameters, in a program of 64 bits
+    const auto read = [&](const void* from, void* to, size_t size) {
+        SIZE_T done = 0;
+        return ReadProcessMemory(process, from, to, size, &done) && done == size;
+    };
+    PROCESS_BASIC_INFORMATION basic{};
+    const unsigned char* parameters = nullptr;
+    UNICODE_STRING text{};
+    if (NtQueryInformationProcess(process, ProcessBasicInformation, &basic, sizeof basic, nullptr) < 0 || !basic.PebBaseAddress) return {};
+    if (!read(reinterpret_cast<const unsigned char*>(basic.PebBaseAddress) + offsetof(PEB, ProcessParameters), static_cast<void*>(&parameters), sizeof parameters) || !read(parameters + kFolder, &text, sizeof text)) return {};
+    std::wstring folder(text.Length / sizeof(wchar_t), L'\0');
+    if (!read(text.Buffer, folder.data(), text.Length) || folder.starts_with(L"\\\\?\\") || folder.starts_with(L"\\\\.\\")) return {}; // such as /proc in bash
+    while (folder.size() > 3 && folder.ends_with(L'\\')) folder.pop_back();
+    return folder;
+}
+
 } // namespace
 
 struct PseudoConsole::State {
@@ -28,6 +51,9 @@ struct PseudoConsole::State {
     HANDLE input = nullptr;
     HANDLE output = nullptr;
     DWORD id = 0;
+    /// The program of the same name that this one started, once somebody asked for it.
+    HANDLE child = nullptr;
+    std::string name;
     /// A program that is busy may not read, and the editor cannot wait for it.
     std::thread writer;
     std::mutex mutex;
@@ -62,6 +88,7 @@ struct PseudoConsole::State {
         arrived.notify_one();
         if (writer.joinable()) CancelSynchronousIo(writer.native_handle()), writer.join();
         Close(input);
+        Close(child);
         Close(process);
     }
 };
@@ -102,6 +129,7 @@ std::string PseudoConsole::Start(const std::filesystem::path& program, const std
     CloseHandle(information.hThread);
     state->process = information.hProcess;
     state->id = information.dwProcessId;
+    state->name = Utf8(program.filename().native());
     state->writer = std::thread([raw = state.get()] { raw->WriteAll(); });
     m_state = std::move(state);
     return "";
@@ -143,5 +171,18 @@ unsigned long PseudoConsole::ExitCode() const {
 }
 
 unsigned long PseudoConsole::Id() const { return m_state ? m_state->id : 0; }
+
+std::filesystem::path PseudoConsole::Folder(bool ofChild) {
+    if (!m_state) return {};
+    if (!ofChild) return FolderOf(m_state->process);
+    HANDLE& child = m_state->child;
+    if (child && WaitForSingleObject(child, 0) != WAIT_TIMEOUT) Close(child);
+    if (!child) {
+        const std::vector<Program> programs = ReadPrograms();
+        const auto found = std::ranges::find_if(programs, [&](const Program& each) { return each.parent == m_state->id && _stricmp(each.name.c_str(), m_state->name.c_str()) == 0; });
+        if (found != programs.end()) child = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, FALSE, found->id);
+    }
+    return child ? FolderOf(child) : std::filesystem::path();
+}
 
 } // namespace next

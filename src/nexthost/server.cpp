@@ -155,9 +155,9 @@ void HostServer::Deliver() {
     while (m_delivered < m_lastEvent) {
         const auto next = std::ranges::find_if(m_events, [&](const HostEvent& event) { return event.number > m_delivered; });
         if (next == m_events.end()) break;
-        const HostEvent event = *next; // a part may publish another one, which moves the list
-        m_delivered = event.number;
-        for (Part& part : m_parts) InPart(part, [&](HostPart& each) { each.TakeEvent(*this, event); });
+        const auto event = std::make_unique<const HostEvent>(*next); // a copy: a part may publish another one, which lets the oldest go
+        m_delivered = event->number;
+        for (Part& part : m_parts) InPart(part, [&](HostPart& each) { each.TakeEvent(*this, *event); });
     }
     m_delivered = m_lastEvent;
 }

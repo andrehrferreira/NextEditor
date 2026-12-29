@@ -5,6 +5,8 @@
 Managed by @hivehub/rulebook — few rules, all deliberate.
 
 ## Project overrides (user-owned, survive updates, win on conflict)
+- **Tokens (owner, 2026-12-28):** NextEditor saves tokens by itself for everyone who uses it. Each feature that writes to a
+  conversation, wakes one or keeps one waiting says what it costs, and takes the cheaper way. Rule and plan: `docs/specs/model-by-task.md`.
 <!-- @AGENTS.override.md (skipped — target file not present) -->
 
 ## Commands

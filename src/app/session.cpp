@@ -1,6 +1,7 @@
 #include "app/session.h"
 #include "app/app.h"
 #include "code/editor_code.h"
+#include "code/editor_picture.h"
 #include "code/editor_preview.h"
 #include "platform/crash_report.h"
 #include "platform/files.h"
@@ -98,6 +99,8 @@ Json Describe(App& app, const std::optional<WindowPlace>& window) {
             if (state.unsaved) tab["unsaved"] = *state.unsaved, tab["version"] = state.version;
         } else if (const PreviewEditor* preview = dynamic_cast<const PreviewEditor*>(document.editor.get())) {
             tab["scroll"] = ShortNumber(preview->FirstLine());
+        } else if (const PictureEditor* picture = dynamic_cast<const PictureEditor*>(document.editor.get())) {
+            if (const PicturePlace place = picture->Keep(); place.zoom > 0) tab["zoom"] = place.zoom, tab["place"] = {place.x, place.y};
         } else if (!document.kept.empty()) {
             tab.update(Json::parse(document.kept)); // a tab that was not looked at since the start keeps what it had
         }
@@ -218,10 +221,12 @@ std::string PlaceText(const WindowPlace& place) {
 void RestoreEditor(const std::string& kept, Editor& editor) {
     CodeEditor* code = dynamic_cast<CodeEditor*>(&editor);
     PreviewEditor* preview = dynamic_cast<PreviewEditor*>(&editor);
-    const Json tab = code || preview ? Json::parse(kept, nullptr, false) : Json();
+    PictureEditor* picture = dynamic_cast<PictureEditor*>(&editor);
+    const Json tab = code || preview || picture ? Json::parse(kept, nullptr, false) : Json();
     if (!tab.is_object()) return;
     try {
         if (preview) return preview->ScrollTo(tab.value("scroll", 0.0f));
+        if (picture) return tab.contains("zoom") ? picture->Restore({tab["zoom"].get<float>(), tab.at("place").at(0).get<float>(), tab.at("place").at(1).get<float>()}) : void();
         CodeState state;
         if (tab.contains("cursor")) state.cursor = state.anchor = PlaceFrom(tab["cursor"]);
         if (tab.contains("anchor")) state.anchor = PlaceFrom(tab["anchor"]);

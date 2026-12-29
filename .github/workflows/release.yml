@@ -1,46 +1,131 @@
 name: Release
 
-# A tag such as v0.1.0 becomes a release, once every check of the CI passes.
+# A tag such as v0.1.0 becomes a draft of a release, with the installer and a zip of the same build, once every check of the CI
+# passes. Started by hand it does not wait for the checks and publishes nothing: the files are the artifact of the run.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Not the group of ci.yml, which has the name of this workflow when it runs from here and would wait for itself.
+concurrency:
+  group: release-files-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   checks:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   release:
+    name: Build, install, remove and pack
     needs: checks
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
-      contents: write
+      contents: write # for the draft of the release
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read the version, which the tag has to name
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content -Raw build.zig.zon), '\.version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (-not $version) { throw "build.zig.zon has no version such as 0.1.0" }
+          if ($env:TAG -and $env:TAG -cne "v$version") { throw "The tag is $env:TAG, and the version in build.zig.zon is $version. They have to be the same" }
+          "VERSION=$version", "NAME=NextEditor-$version-windows-x64" >> $env:GITHUB_ENV
+      # Without a cache, so that nothing of another run is in a release.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
-      - run: zig build --summary failures
-      - name: Publish the zip
+          use-cache: false
+      - run: zig build release -Dtarget=x86_64-windows-gnu --summary failures
+      - run: dotnet build tools/installer/NextEditor.wixproj -c Release
+
+      - name: Install it, open the editor, remove it
+        shell: pwsh
+        run: |
+          $msi = "`"$PWD\zig-out\installer\$env:NAME.msi`""
+          $release = "$PWD\zig-out\release"
+          $folder = "$env:LOCALAPPDATA\Programs\NextEditor"
+          $menu = [Environment]::GetFolderPath('Programs')
+          $kept = "$env:APPDATA\NextEditor\kept.txt"
+
+          function Invoke-Msi([string] $what) {
+            $log = "$env:RUNNER_TEMP\msi.log"
+            $done = Start-Process msiexec -ArgumentList $what, $msi, '/qn', '/norestart', '/l*v', "`"$log`"" -Wait -PassThru
+            if ($done.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec $what ended with $($done.ExitCode)" }
+          }
+          function Get-Entry { @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction Ignore | Where-Object DisplayName -eq 'NextEditor') }
+          function Get-Shortcut { @(Get-ChildItem $menu -Recurse -Filter 'NextEditor*.lnk') }
+          function Assert-Shortcut([string] $when) {
+            $found = Get-Shortcut
+            if ($found.Count -ne 1) { throw "$when the Start menu has $($found.Count) shortcuts" }
+            $link = (New-Object -ComObject WScript.Shell).CreateShortcut($found[0].FullName)
+            if ($link.TargetPath -ne "$folder\app\current\nexteditor.exe" -or $link.WorkingDirectory.TrimEnd('\') -ne $folder) { throw "$when the shortcut leads to $($link.TargetPath) in $($link.WorkingDirectory)" }
+          }
+
+          New-Item -ItemType File -Force $kept | Out-Null
+          Invoke-Msi '/i'
+          $entry = Get-Entry
+          if ($entry.Count -ne 1 -or $entry[0].DisplayVersion -ne $env:VERSION) { throw "The installed apps have $($entry.Count) entries, with the version $($entry.DisplayVersion)" }
+          $files = Get-ChildItem $release -Recurse -File
+          foreach ($file in $files) {
+            $installed = Join-Path $folder $file.FullName.Substring($release.Length)
+            if ((Get-FileHash $file.FullName).Hash -ne (Get-FileHash $installed).Hash) { throw "$installed is not the file of the build" }
+          }
+          Assert-Shortcut 'After the installation'
+
+          # The editor says that its window is ready, as it does to nextupdate.exe, and keeps its shortcut.
+          $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'NextEditorRelease')
+          $editor = Start-Process "$folder\app\current\nexteditor.exe" -ArgumentList '--empty', '--hidden', '--start-menu', "`"$menu`"", '--ready', 'NextEditorRelease' -PassThru
+          if (-not $ready.WaitOne(60000)) { throw 'The installed editor did not open' }
+          Start-Sleep 2
+          $editor.Kill()
+          $editor.WaitForExit()
+          Assert-Shortcut 'After the editor'
+
+          # What an update of the editor leaves goes too, and what the person has stays.
+          New-Item -ItemType File -Force "$folder\app\previous\left.txt" | Out-Null
+          Invoke-Msi '/x'
+          if (Test-Path $folder) { Get-ChildItem $folder -Recurse | Select-Object -First 20; throw 'The folder is still there' }
+          if ((Get-Shortcut).Count -or (Get-Entry).Count) { throw 'The shortcut or the entry of the installed apps is still there' }
+          if (-not (Test-Path $kept)) { throw 'What the editor remembers was removed' }
+          "$($files.Count) files were installed, the editor opened, and nothing stayed"
+
+      - name: Put the installer, the zip and their SHA-256 together
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item "zig-out/installer/$env:NAME.msi" dist
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\zig-out\release", "$PWD\dist\$env:NAME.zip", 'Optimal', $false)
+          # As sha256sum writes it, so that sha256sum -c reads it.
+          $sums = Get-ChildItem dist | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)`n" }
+          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", -join $sums)
+          Get-Content dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      # A person reads the draft and publishes it.
+      - name: Make the draft of the release
+        if: env.TAG != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          $zip = "nexteditor-$env:TAG-windows-x64.zip"
-          $ErrorActionPreference = "Stop"
-          Copy-Item LICENSE zig-out/bin
-          New-Item -ItemType Directory zig-out/bin/licenses | Out-Null
-          Copy-Item thirdparty/imgui/LICENSE.txt zig-out/bin/licenses/imgui.txt
-          Copy-Item thirdparty/stb/LICENSE zig-out/bin/licenses/stb.txt
-          Copy-Item thirdparty/nlohmann/LICENSE.MIT zig-out/bin/licenses/nlohmann-json.txt
-          Copy-Item assets/icons/LICENSE zig-out/bin/licenses/lucide.txt
-          Copy-Item thirdparty/cpython/LICENSE.txt zig-out/bin/licenses/cpython.txt
-          Compress-Archive zig-out/bin/* $zip
-          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256"
-          gh release create $env:TAG $zip "$zip.sha256" --generate-notes --verify-tag
+          $notes = (Get-Content -Raw .github/release-notes.md).Replace('{{TAG}}', $env:TAG).Replace('{{NAME}}', $env:NAME).Replace('{{VERSION}}', $env:VERSION)
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $notes)
+          gh release create $env:TAG (Get-ChildItem dist).FullName --draft --verify-tag --title "NextEditor $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"

@@ -1,0 +1,39 @@
+{
+    "manifest_version": 3,
+    "name": "NextEditor",
+    "version": "1.0.0",
+    "description": "Lets the agents of NextEditor work in the tabs that you give them.",
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8eUF0/V228DX0+jc78Re/j+SMbc+qLAaVohNcEZLxEI4VUviwUmTyijeU1r71yZCOjNvZwhnhEqcqDE9vBVPCz3vZ0lzzFHcPR94XCH8T8sgWAsc+9ZzwULLYmt6Y5hyoF/bzho7k2N3i1okld4HuPhtYdUD5BwA7kv2evJHI5qSP8Vyt156zdXQCY+1+RsWEHBeveCGSk2cxWF/783G5YAfWKIzjeQa+hERh3p4tbcieRPaEQE+cFmJdmVheTq+xq04Ktgj5UdG35Nai9wngaq0aTTnFgrVFgar4co7K8ZMh9MfOql6xXA6hOLOs/rGcPzS4N6HZmu35Xj76T42TwIDAQAB",
+    "minimum_chrome_version": "125",
+    "icons": {
+        "16": "icons/16.png",
+        "48": "icons/48.png",
+        "128": "icons/128.png"
+    },
+    "action": {
+        "default_title": "NextEditor",
+        "default_popup": "popup.html"
+    },
+    "options_page": "settings.html",
+    "background": {
+        "service_worker": "background.js",
+        "type": "module"
+    },
+    "permissions": [
+        "alarms",
+        "debugger",
+        "downloads",
+        "nativeMessaging",
+        "scripting",
+        "storage",
+        "tabGroups",
+        "tabs",
+        "webNavigation"
+    ],
+    "host_permissions": [
+        "<all_urls>"
+    ],
+    "content_security_policy": {
+        "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'"
+    }
+}

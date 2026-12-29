@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 
-from tools import ROOT, find_zig, tool, turn
+from tools import ROOT, TURN, find_zig, tool, turn
 
 DEFINES = ("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "IMGUI_ENABLE_TEST_ENGINE", "_WIN32_WINNT=0x0a00", "__MSVCRT_VERSION__=0xE00", "Py_LIMITED_API=0x030D0000",
            # What Zig says to its own copy of the library of C++.
@@ -44,7 +44,7 @@ def main():
         return file, done.returncode, done.stdout
 
     wrong, said = [], set()
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // (4 if os.name == "nt" else 1))) as pool:
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // (8 if os.name == "nt" else 1))) as pool:
         for file, code, text in pool.map(look, files):
             if code:
                 wrong.append(file)
@@ -57,6 +57,6 @@ def main():
 
 
 if __name__ == "__main__":
-    with turn():
+    with turn(place=TURN.with_name("tidy.txt")):  # it only reads, so it goes beside a build, but one at a time
         code = main()
     sys.exit(code)

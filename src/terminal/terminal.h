@@ -18,6 +18,8 @@ bool TerminalHasKeys();
 bool PassesTerminal(std::string_view command, int keys);
 /// Opens one more shell in the panel, and gives it the keys.
 void NewTerminal(App& app);
+/// Opens one more beside the one in front, with the same program.
+void SplitTerminal(App& app);
 /// The shells that this computer has, as entries of the menu that is open now. A click opens a terminal with that one.
 void DrawShellEntries(App& app);
 /// There is a shell in front, so the three below have something to do.
@@ -30,9 +32,10 @@ void ClearTerminal(App& app);
 void FindInTerminal(App& app);
 /// Shows what the script prints, which has just started.
 void ShowScriptOutput();
-/// The shells that are open, with the last lines of each one, for the session.
+/// The shells that are open, with the last lines and the folder of each one, for the session.
 Json KeepTerminals();
-/// Opens the shells of a session again. The lines of before are above the first prompt; the programs that ran are gone.
+/// Opens the shells of a session again, each one in its folder. The lines of before are above the first prompt; the programs that
+/// ran are gone.
 void RestoreTerminals(App& app, const Json& kept);
 /// For the checks: how many shells there are, and the text of the one on the screen.
 std::string ShellState();

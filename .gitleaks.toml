@@ -4,3 +4,9 @@ useDefault = true
 [[allowlists]]
 description = "Dear ImGui: the names of keys of the keyboard are not keys of a service"
 paths = ['''^thirdparty/imgui/''']
+
+[[allowlists]]
+description = "The public key of the Chrome extension, which gives it a fixed id"
+condition = "AND"
+paths = ['''^extension/manifest\.json$''']
+regexes = ['''MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A''']

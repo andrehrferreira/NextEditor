@@ -9,7 +9,7 @@ namespace next {
 const std::vector<RemoteOperation>& RemoteOperations() {
     static const std::vector<RemoteOperation> operations = [] {
         std::vector<RemoteOperation> all;
-        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PushOperations()}) std::ranges::move(group, std::back_inserter(all));
+        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PushOperations(), ReportOperations()}) std::ranges::move(group, std::back_inserter(all));
         return all;
     }();
     return operations;

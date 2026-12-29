@@ -14,6 +14,7 @@ namespace {
 
 constexpr ULONGLONG kMeasureEvery = 2000; // milliseconds
 constexpr double kOfTheLimit = 0.95;      // from this part of the limit on, it is the limit that holds them
+constexpr double kSlower = 4;             // times slower when the guard says so
 
 void PutLimit(HANDLE job, double percent) {
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION rate{};
@@ -35,10 +36,10 @@ double LimitOf(HANDLE job) {
 using Limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
 
 /// Behind the usual programs, on any processor and with all the memory.
-Limits Last(DWORD more) {
+Limits Last(DWORD more, bool isSlow) {
     Limits limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PRIORITY_CLASS | more;
-    limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+    limits.BasicLimitInformation.PriorityClass = isSlow ? IDLE_PRIORITY_CLASS : BELOW_NORMAL_PRIORITY_CLASS;
     return limits;
 }
 
@@ -74,25 +75,48 @@ SIZE_T BytesOf(double percent) {
 void AgentCeiling::Open(const std::string& name, const AgentLimits& limits) {
     m_limits = limits;
     m_own = CreateJobObjectW(nullptr, nullptr);
-    Put(m_own, Last(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE));
+    Put(m_own, Last(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, false));
     const std::wstring shared = L"Local\\NextEditor-agents-" + std::wstring(name.begin(), name.end());
     m_shared = CreateJobObjectW(nullptr, name.empty() ? nullptr : shared.c_str());
     const bool isThere = GetLastError() == ERROR_ALREADY_EXISTS;
     m_isAlone = !m_shared;
-    if (!isThere) PutLimit(Limited(), limits.processor), Fence();
+    if (!isThere) Cap(), Fence();
     else Look(0);
 }
 
 void AgentCeiling::Update(const AgentLimits& limits) {
     if (!m_own) return;
+    const std::scoped_lock lock(m_mutex);
     const AgentLimits before = std::exchange(m_limits, limits);
-    if (limits.processor != before.processor) PutLimit(Limited(), limits.processor);
+    if (limits.processor != before.processor) Cap();
     if (limits.memory != before.memory || limits.programs != before.programs) Fence();
     if (GetTickCount64() - m_measuredAt >= kMeasureEvery) Measure();
 }
 
+void AgentCeiling::Cap() {
+    const double all = m_limits.processor > 0 ? m_limits.processor : 100;
+    PutLimit(Limited(), m_isSlow ? all / kSlower : m_limits.processor);
+}
+
+void AgentCeiling::Slow(bool isSlow, bool acts) {
+    const std::scoped_lock lock(m_mutex);
+    if (!m_own || std::exchange(m_isSlow, isSlow) == isSlow) return;
+    const auto put = [&](HANDLE job) {
+        Limits limits = LimitsOf(job);
+        limits.BasicLimitInformation.PriorityClass = Last(0, isSlow).BasicLimitInformation.PriorityClass;
+        if (!Put(job, limits)) WriteLog("warning", "Agent", std::format("Windows did not change the priority of the programs of the agents (error {})", GetLastError()));
+    };
+    put(m_own);
+    if (m_isAlone) return Cap();
+    if (!acts) return;
+    put(m_shared);
+    // From what is there, because the last change of any window counts, and not what this one has in its settings.
+    const double now = LimitOf(m_shared), all = now > 0 ? now : 100, next = isSlow ? all / kSlower : all * kSlower;
+    PutLimit(m_shared, next < 100 ? next : 0);
+}
+
 void AgentCeiling::Fence() {
-    Limits limits = Last(m_isAlone ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0);
+    Limits limits = Last(m_isAlone ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : 0, m_isSlow);
     JOBOBJECT_BASIC_LIMIT_INFORMATION& basic = limits.BasicLimitInformation;
     if (m_limits.programs > 0) basic.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS, basic.ActiveProcessLimit = static_cast<DWORD>(m_limits.programs);
     if (m_limits.memory > 0) basic.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY, limits.JobMemoryLimit = BytesOf(m_limits.memory);
@@ -107,6 +131,7 @@ void AgentCeiling::Fence() {
 
 void AgentCeiling::Hold(void* process) {
     if (!m_own) return EndWithEditor(process);
+    const std::scoped_lock lock(m_mutex);
     // The shared job comes first, because the one of this window has to be inside of it, and not the other way around.
     if (!m_isAlone && !AssignProcessToJobObject(m_shared, process)) {
         const DWORD error = GetLastError();
@@ -117,7 +142,7 @@ void AgentCeiling::Hold(void* process) {
         }
         WriteLog("warning", "Agent", std::format("The agents of this window have limits of their own, because Windows refused the shared ones (error {})", error));
         m_isAlone = true;
-        PutLimit(m_own, m_limits.processor), Fence();
+        Cap(), Fence();
     }
     if (AssignProcessToJobObject(m_own, process)) return;
     WriteLog("warning", "Agent", std::format("A program of an agent runs without a limit (error {})", GetLastError()));
@@ -149,7 +174,7 @@ void AgentCeiling::Measure() {
     if (isFirst || !now.ActiveProcesses) return;
     const double percent = worked / seconds / GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) * 100, limit = LimitOf(job);
     const bool isHeld = limit > 0 && percent >= limit * kOfTheLimit;
-    m_text = isHeld ? std::format("CPU {:.0f}% (limit)", limit) : std::format("CPU {:.0f}%", percent);
+    m_text = m_isSlow ? std::format("CPU {:.0f}% (slowed down)", percent) : isHeld ? std::format("CPU {:.0f}% (limit)", limit) : std::format("CPU {:.0f}%", percent);
 }
 
 AgentCeiling& GetAgentCeiling() {

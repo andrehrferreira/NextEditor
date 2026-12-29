@@ -37,6 +37,8 @@ After a crash (`--after-crash`) the mods wait until the person turns them on, be
 | `on(event, run)` | Calls `run` when something happens (table below) |
 | `call(operation, then=None, **parameters)` | An operation of the editor, one of `nexteditor --operations`, and returns its answer |
 | `document()` | The file of text in front as a `Document`, or None. While a panel is the active tab, it is the file that the person worked with before, so that a button of a panel works with it |
+| `agents()` | The conversations of the window and their agents, only to read ([The agents at work](#the-agents-at-work)) |
+| `agents_revision` | A number that grows when `agents()` has something new |
 | `state` | A dict that the next version of the mod gets, until the editor closes or the mod is turned off |
 | `theme` | The colors of the editor by name: `editor.theme["panel"] = "#402030"`. What a mod changes goes back when it ends |
 | `folder` | Path of the open folder |
@@ -70,6 +72,48 @@ Lengths are pixels at 100 percent scale. Places `(x, y)` start at the corner of 
 | Anywhere, in a panel or in the event `frame` | `line`, `rect`, `circle`, `text_at`, `text_size`, `image_at`, `area`, `mouse` |
 
 The controls of a panel raise `Error` outside of a panel. A picture is a path from the folder of the mod.
+
+## The agents at work
+
+`agents()` gives a list with one dict for each conversation of the window, in the order of their tabs. It is what the column Work shows, from the same count.
+
+| Of a conversation | Is |
+|-------------------|----|
+| `title`, `session` | Its name, and the id of its session, empty before the first answer |
+| `state` | `working`, `idle`, `waits for the person`, `interrupted` or `stopped at the limit of the account` |
+| `active` | True for the one in which the person writes |
+| `agents` | Those that work, the first one first, and then the ones that ended since the conversation opened in this window, the last one first |
+
+| Of an agent | Is |
+|-------------|----|
+| `name`, `kind`, `description` | As Claude started it: its name, its type, such as `Explore`, and what it is for in a few words |
+| `state` | `working`, `done`, `failed`, or `stopped` when the person, another agent or the end of its process stopped it |
+| `doing` | What it does now, such as `Bash  Runs the tests`. Empty after its end |
+| `since` | From when it has this state, as `time.time()` counts: when it began, or when it ended |
+| `input`, `output`, `cache` | Its tokens: read for the first time, written, and read again from the cache |
+
+How often to ask: read `agents_revision` in every frame, and call `agents()` only when the number is another one. The editor looks for changes four times a second, only while a mod asks, and the number itself costs nothing. The time that an agent works is not in it, because it would change all the time: count it from `since`.
+
+```python
+import editor
+from editor import ui
+
+seen = {"revision": 0, "chats": []}
+
+
+def draw():
+    if seen["revision"] != editor.agents_revision:
+        seen["revision"] = editor.agents_revision
+        seen["chats"] = editor.agents()
+    for chat in seen["chats"]:
+        for agent in chat["agents"]:
+            ui.text(f"{agent['name']}: {agent['doing'] or agent['state']}")
+
+
+editor.panel("Agents", draw)
+```
+
+It only reads: nothing in it talks to an agent or stops one, and changing the answer changes nothing. What an agent was told, what it says and what it answered are not in it, nor the account, because a mod can be from somebody else. Of a tool that the editor does not know, `doing` has only the name.
 
 ## Panels
 

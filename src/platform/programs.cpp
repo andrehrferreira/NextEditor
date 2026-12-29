@@ -1,4 +1,6 @@
 #include "platform/programs.h"
+#include "platform/process.h"
+#include <chrono>
 #include <format>
 #include <windows.h>
 
@@ -10,6 +12,8 @@ namespace {
 constexpr ULONG kFirstSize = 1 << 20;
 constexpr NTSTATUS kTooSmall = static_cast<NTSTATUS>(0xC0000004);
 constexpr auto kCommandLine = static_cast<PROCESSINFOCLASS>(60);
+constexpr std::size_t kMostPrograms = 4096;
+constexpr DWORD kLookEvery = 10; // milliseconds
 constexpr double kSecond = 1e7; // Windows counts in units of 100 nanoseconds
 
 // winternl.h leaves out most of the fields of both, which are the same since Windows Vista.
@@ -85,7 +89,7 @@ std::vector<Program> ReadPrograms() {
         const auto& entry = *reinterpret_cast<const ProgramEntry*>(at);
         if (entry.id) // 0 counts the time in which nothing runs
             programs.push_back({static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(entry.id)), static_cast<unsigned long>(reinterpret_cast<ULONG_PTR>(entry.parent)),
-                                Utf8({entry.name.Buffer, entry.name.Length / sizeof(wchar_t)}), static_cast<double>(entry.user.QuadPart + entry.kernel.QuadPart) / kSecond, entry.promised, entry.threads, StateOf(entry)});
+                                Utf8({entry.name.Buffer, entry.name.Length / sizeof(wchar_t)}), static_cast<double>(entry.user.QuadPart + entry.kernel.QuadPart) / kSecond, entry.promised, entry.threads, StateOf(entry), static_cast<unsigned long long>(entry.born.QuadPart)});
         if (!entry.next) return programs;
         at += entry.next;
     }
@@ -104,6 +108,37 @@ unsigned long ParentOf(void* process) {
     PROCESS_BASIC_INFORMATION basic{};
     if (NtQueryInformationProcess(process, ProcessBasicInformation, &basic, sizeof basic, nullptr) < 0) return 0;
     return static_cast<unsigned long>(basic.InheritedFromUniqueProcessId);
+}
+
+std::set<unsigned long> ProgramsIn(void* job) {
+    std::vector<unsigned char> memory(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + kMostPrograms * sizeof(ULONG_PTR));
+    auto& list = *reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(memory.data());
+    if (!job || !QueryInformationJobObject(job, JobObjectBasicProcessIdList, &list, static_cast<DWORD>(memory.size()), nullptr)) return {};
+    return {list.ProcessIdList, list.ProcessIdList + list.NumberOfProcessIdsInList};
+}
+
+int ProgramCountIn(void* job) {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION now{};
+    return job && QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &now, sizeof now, nullptr) ? static_cast<int>(now.ActiveProcesses) : 0;
+}
+
+float WorkOfThread() {
+    FILETIME unused, kernel{}, user{};
+    GetThreadTimes(GetCurrentThread(), &unused, &unused, &kernel, &user);
+    const auto ticks = [](const FILETIME& time) { return static_cast<uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime; };
+    return static_cast<float>(ticks(kernel) + ticks(user)) / 10000;
+}
+
+double SecondsToRun(const std::filesystem::path& program, const std::vector<std::string>& arguments, double longest) {
+    ChildProcess child;
+    const auto start = std::chrono::steady_clock::now();
+    const auto passed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+    if (!child.StartWithChildren(program, arguments)) return -1;
+    while (child.IsRunning()) {
+        if (passed() > longest) return longest;
+        Sleep(kLookEvery);
+    }
+    return passed();
 }
 
 } // namespace next

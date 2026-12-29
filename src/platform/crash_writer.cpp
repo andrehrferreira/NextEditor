@@ -2,15 +2,20 @@
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/process.h"
+#include "platform/programs.h"
+#include "platform/reports.h"
+#include "platform/windows_log.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <format>
-#include <fstream>
+#include <functional>
+#include <map>
 #include <vector>
 #include <windows.h>
 
 #include <dbghelp.h>
+#include <tlhelp32.h>
 
 namespace next {
 namespace {
@@ -18,7 +23,9 @@ namespace {
 constexpr std::size_t kShownCalls = 64;
 /// Enough for a stack of 1 MB that is full.
 constexpr int kDeepestStack = 100000;
-constexpr std::size_t kShownLines = 40;
+constexpr std::size_t kMostThreads = 64;
+constexpr int kShownBusy = 25, kShownLarge = 10;
+constexpr DWORD kMeasured = 1000; // milliseconds
 constexpr std::size_t kLongestName = 1024;
 
 /// The process that broke, stopped in its handler and waiting for the report.
@@ -78,35 +85,59 @@ std::string NameOf(HANDLE process, DWORD64 address) {
     return std::format("{}  ({}:{})", name, std::filesystem::path(line.FileName).filename().string(), line.LineNumber);
 }
 
-std::vector<std::string> ReadStack(const Broken& broken) {
-    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
-    // Only the folder of the program, so that Windows never looks for symbols on the network.
-    SymInitialize(broken.process, OwnProgram().parent_path().string().c_str(), TRUE);
-    CONTEXT context = broken.context;
+/// What dbghelp knows about the process, from here to the end of the block.
+class Symbols {
+public:
+    explicit Symbols(HANDLE process) : m_process(process) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
+        // Only the folder of the program, so that Windows never looks for symbols on the network.
+        SymInitialize(process, OwnProgram().parent_path().string().c_str(), TRUE);
+    }
+    ~Symbols() { SymCleanup(m_process); }
+    Symbols(const Symbols&) = delete;
+    Symbols& operator=(const Symbols&) = delete;
+
+private:
+    HANDLE m_process;
+};
+
+/// One function that is waiting for the one before it, and how often it is there one after the other.
+struct Call {
+    DWORD64 address = 0;
+    int repeated = 0;
+};
+
+std::vector<Call> ReadStack(HANDLE process, HANDLE thread, CONTEXT context) {
     STACKFRAME64 frame{};
     frame.AddrPC = {context.Rip, 0, AddrModeFlat};
     frame.AddrFrame = {context.Rbp, 0, AddrModeFlat};
     frame.AddrStack = {context.Rsp, 0, AddrModeFlat};
-    std::vector<std::string> stack;
-    DWORD64 last = 0;
-    int repeated = 0;
-    const auto endRepetition = [&] {
-        if (repeated > 0) stack.back() += std::format("  and {} times more", repeated);
-        repeated = 0;
-    };
-    for (int depth = 0; depth < kDeepestStack && stack.size() < kShownCalls; ++depth) {
-        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, broken.process, broken.thread, &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr) || !frame.AddrPC.Offset) break;
-        if (frame.AddrPC.Offset == last) {
-            ++repeated;
+    std::vector<Call> stack;
+    for (int depth = 0; depth < kDeepestStack; ++depth) {
+        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr) || !frame.AddrPC.Offset) break;
+        if (!stack.empty() && frame.AddrPC.Offset == stack.back().address) {
+            ++stack.back().repeated;
             continue;
         }
-        endRepetition();
-        last = frame.AddrPC.Offset;
-        stack.push_back(NameOf(broken.process, last - (depth == 0 ? 0 : 1))); // a return address is one past its call
+        if (stack.size() == kShownCalls) break;
+        stack.push_back({frame.AddrPC.Offset});
     }
-    endRepetition();
-    SymCleanup(broken.process);
     return stack;
+}
+
+std::vector<std::string> NamesOf(HANDLE process, const std::vector<Call>& stack) {
+    std::vector<std::string> names;
+    for (const Call& call : stack) {
+        names.push_back(NameOf(process, call.address - (names.empty() ? 0 : 1))); // a return address is one past its call
+        if (call.repeated) names.back() += std::format("  and {} times more", call.repeated);
+    }
+    return names;
+}
+
+std::string ListOf(const std::vector<std::string>& stack) {
+    std::string text;
+    for (std::size_t i = 0; i < stack.size(); ++i) text += std::format("  {:>2}  {}\n", i, stack[i]);
+    return text;
 }
 
 /// The first function of the editor itself, because the libraries only show where the mistake was noticed.
@@ -116,30 +147,73 @@ std::string WhereItBroke(const std::vector<std::string>& stack) {
     return stack.empty() ? "unknown" : stack.front();
 }
 
-void WriteDump(const Broken& broken, const std::filesystem::path& path) {
+/// The calls of each thread, without the values that are between them. The other kinds have pieces of the memory, and there can be
+/// text of a file, a message or a password in those.
+void WriteDump(HANDLE process, DWORD processId, const std::filesystem::path& path, MINIDUMP_EXCEPTION_INFORMATION* exception) {
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
-    MINIDUMP_EXCEPTION_INFORMATION exception{broken.threadId, reinterpret_cast<EXCEPTION_POINTERS*>(static_cast<ULONG_PTR>(broken.pointers)), TRUE};
-    MiniDumpWriteDump(broken.process, broken.processId, file, static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo), &exception, nullptr, nullptr);
+    MiniDumpWriteDump(process, processId, file, static_cast<MINIDUMP_TYPE>(MiniDumpFilterMemory | MiniDumpFilterModulePaths | MiniDumpWithThreadInfo), exception, nullptr, nullptr);
     CloseHandle(file);
 }
 
-std::deque<std::string> EndOf(const std::filesystem::path& log) {
-    std::deque<std::string> lines;
-    std::ifstream file(log);
-    for (std::string line; std::getline(file, line);) {
-        lines.push_back(std::move(line));
-        if (lines.size() > kShownLines) lines.pop_front();
-    }
-    return lines;
+/// The first lines, which ReadCrashSummary reads.
+std::string TopOf(const std::string& what, const std::string& where, const std::string& when) { return std::format("NextEditor, crash report\n\n{}{}\n{}{}\nWhen:    {}\n", kWhat, what, kWhere, where, when.substr(0, 19)); }
+
+/// What every report has: the recorder, the log and the dump. Called after crash.txt is there.
+void Finish(const std::filesystem::path& folder, const std::filesystem::path& log, DWORD process, const std::vector<std::string>& recorded) {
+    CopyRecorder(folder, process, recorded);
+    CopyLog(folder, log);
 }
 
-void WriteText(const std::filesystem::path& path, const std::string& when, const std::string& what, const std::string& where, const std::vector<std::string>& stack, const std::filesystem::path& log) {
-    std::ofstream file(path);
-    file << "NextEditor, crash report\n\n" << kWhat << what << '\n' << kWhere << where << '\n' << "When:    " << when << "\n\nCalls, from the last one to the first\n";
-    for (std::size_t i = 0; i < stack.size(); ++i) file << std::format("  {:>2}  {}\n", i, stack[i]);
-    file << "\nEnd of the log (all of it is in editor.log)\n";
-    for (const std::string& line : EndOf(log)) file << "  " << line << '\n';
+/// The threads of a process that goes on running, the first one before the others. Each one stands still only while it is read.
+std::string ThreadsOf(HANDLE process, DWORD processId, DWORD first, std::string& where) {
+    std::vector<DWORD> ids{first};
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof entry;
+    for (BOOL isThere = Thread32First(all, &entry); isThere && ids.size() < kMostThreads; isThere = Thread32Next(all, &entry))
+        if (entry.th32OwnerProcessID == processId && entry.th32ThreadID != first) ids.push_back(entry.th32ThreadID);
+    CloseHandle(all);
+    std::string text;
+    for (const DWORD id : ids) {
+        const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+        if (!thread) continue; // it ended
+        std::vector<Call> stack;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_FULL;
+        if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+            if (GetThreadContext(thread, &context)) stack = ReadStack(process, thread, context);
+            ResumeThread(thread);
+        }
+        CloseHandle(thread);
+        const std::vector<std::string> names = NamesOf(process, stack);
+        if (id == first) where = WhereItBroke(names);
+        text += std::format("\n{} {}, calls from the last one to the first\n{}", id == first ? "The thread of the window," : "Thread", id, ListOf(names));
+    }
+    return text;
+}
+
+/// What runs on the computer, by its name and never with its line: first what works most in a second, then what has most memory.
+std::string RunningPrograms() {
+    std::map<unsigned long, double> before;
+    for (const Program& each : ReadPrograms()) before[each.id] = each.worked;
+    Sleep(kMeasured);
+    std::vector<Program> programs = ReadPrograms();
+    for (Program& each : programs) {
+        const auto known = before.find(each.id);
+        each.worked = known == before.end() ? 0 : std::max(0.0, each.worked - known->second);
+    }
+    std::string text = std::format("\nPrograms that run, {} (seconds of processor in the last second, memory, threads)\n", programs.size());
+    const auto show = [&](auto from, auto to) {
+        for (; from != to; ++from) text += std::format("  {:<32} {:>6}  {:>5.2f} s  {:>7.0f} MB  {:>4}  {}\n", from->name, from->id, from->worked, static_cast<double>(from->memory) / (1 << 20), from->threads, from->state);
+    };
+    const auto busy = std::ranges::next(programs.begin(), kShownBusy, programs.end());
+    std::ranges::partial_sort(programs, busy, std::greater{}, &Program::worked);
+    show(programs.begin(), busy);
+    const auto large = std::ranges::next(busy, kShownLarge, programs.end());
+    std::ranges::partial_sort(busy, large, programs.end(), std::greater{}, &Program::memory);
+    show(busy, large);
+    return text;
 }
 
 /// Returns false when the person does not want it.
@@ -157,20 +231,47 @@ bool OfferToOpenAgain(const std::filesystem::path& folder, const std::string& wh
 int WriteCrashReport(const std::string& request, const std::filesystem::path& log, const std::filesystem::path& opened, const std::vector<std::string>& carried) {
     Broken broken;
     if (!broken.Open(request)) return EXIT_FAILURE;
-    SYSTEMTIME now;
-    GetLocalTime(&now);
-    const std::string day = std::format("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
-    const std::filesystem::path folder = log.parent_path().parent_path() / "crashes" / std::format("{}_{:02}-{:02}-{:02}_{}", day, now.wHour, now.wMinute, now.wSecond, broken.processId);
-    std::error_code problem;
-    std::filesystem::create_directories(folder, problem);
-
-    const std::vector<std::string> stack = ReadStack(broken);
+    const std::string now = TimeText();
+    const std::filesystem::path reports = log.parent_path().parent_path(), folder = ReportFolder(reports, broken.processId, now);
+    std::vector<std::string> stack;
+    {
+        const Symbols symbols(broken.process);
+        stack = NamesOf(broken.process, ReadStack(broken.process, broken.thread, broken.context));
+    }
     const std::string where = WhereItBroke(stack);
-    WriteText(folder / "crash.txt", std::format("{} {:02}:{:02}:{:02}", day, now.wHour, now.wMinute, now.wSecond), WhatHappened(broken.record), where, stack, log);
-    WriteDump(broken, folder / "crash.dmp");
-    std::filesystem::copy_file(log, folder / "editor.log", problem);
+    const std::vector<std::string> recorded = LinesOfWindow(reports, broken.processId);
+    WriteWhole(folder / "crash.txt", TopOf(WhatHappened(broken.record), where, now) + "\nCalls, from the last one to the first\n" + ListOf(stack) + EndOfLog(log) + TextOfRecorder(recorded));
+    MINIDUMP_EXCEPTION_INFORMATION exception{broken.threadId, reinterpret_cast<EXCEPTION_POINTERS*>(static_cast<ULONG_PTR>(broken.pointers)), TRUE};
+    WriteDump(broken.process, broken.processId, folder / "crash.dmp", &exception);
+    Finish(folder, log, broken.processId, recorded);
+    KeepNewestReports(reports);
     TerminateProcess(broken.process, broken.record.ExceptionCode); // its frozen window goes away before the question
     return broken.quiet || OfferToOpenAgain(folder, where, opened, carried) ? EXIT_SUCCESS : kStaysClosed;
+}
+
+int WriteHangReport(const std::string& request, const std::filesystem::path& log) {
+    DWORD processId = 0, threadId = 0;
+    int seconds = 0;
+    if (std::sscanf(request.c_str(), "%lu %lu %d", &processId, &threadId, &seconds) != 3) return EXIT_FAILURE;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, processId);
+    if (!process) return EXIT_FAILURE;
+    const std::string now = TimeText(), what = std::format("{} for {} s", kStopped, seconds);
+    const std::filesystem::path reports = log.parent_path().parent_path(), folder = ReportFolder(reports, processId, now);
+    const std::vector<std::string> recorded = LinesOfWindow(reports, processId);
+    const std::string rest = EndOfLog(log) + TextOfRecorder(recorded);
+    // First without the calls, because to read them can take long on a computer that hangs, or never end.
+    WriteWhole(folder / "crash.txt", TopOf(what, "unknown, the calls were not read", now) + rest);
+    std::string where = "unknown", threads;
+    {
+        const Symbols symbols(process);
+        threads = ThreadsOf(process, processId, threadId, where);
+    }
+    WriteWhole(folder / "crash.txt", TopOf(what, where, now) + threads + RunningPrograms() + rest);
+    WriteDump(process, processId, folder / "crash.dmp", nullptr);
+    Finish(folder, log, processId, recorded);
+    CloseHandle(process);
+    KeepNewestReports(reports);
+    return EXIT_SUCCESS;
 }
 
 } // namespace next

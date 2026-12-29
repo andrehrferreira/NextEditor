@@ -1,4 +1,5 @@
 #pragma once
+#include "mods/mod_agents.h"
 #include "mods/python_object.h"
 #include "plugins/plugins.h"
 #include <memory>
@@ -114,6 +115,7 @@ public:
     std::string Folder(const App& app) const;
 
     std::vector<Mod> all;
+    ModAgents agents;
 
 private:
     /// What is open now, to tell the mods when it changes.

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer of NextEditor: zig-out/release in the profile of the person, without the administrator. The editor changes its
+     own files when it updates itself, so removing takes the whole folder app/, and not only what this file put there. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <!-- UpgradeCode is how a new version finds the old one to replace it: it never changes. -->
+  <Package Name="NextEditor" Manufacturer="NextEditor" Version="$(ProductVersion)" UpgradeCode="E879CCB3-9732-44DE-96BD-EF93A96181BC" Scope="perUser">
+    <SummaryInformation Description="NextEditor $(ProductVersion)" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NextEditor is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Every file is written. Windows would skip those that an update of the editor made newer, and then remove them with the old version. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <Icon Id="NextEditor.ico" SourceFile="$(RepoDir)assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="NextEditor.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/andrehrferreira/nexteditor" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="NextEditor is in the Start menu now." />
+
+    <!-- Known only after an installation, and needed before Windows works out the folders. -->
+    <Property Id="INSTALLEDAPP">
+      <RegistrySearch Root="HKCU" Key="Software\NextEditor" Name="AppFolder" Type="raw" />
+    </Property>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="NextEditor" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Files Include="$(ReleaseDir)\**" Directory="INSTALLFOLDER" />
+      <Component Directory="INSTALLFOLDER">
+        <RegistryValue Root="HKCU" Key="Software\NextEditor" Name="AppFolder" Value="[INSTALLFOLDER]app" KeyPath="yes" />
+        <!-- The same file, program, folder and name as in src/platform/shortcut.cpp, so that the editor corrects this one and adds none. -->
+        <Shortcut Name="NextEditor" Directory="ProgramMenuFolder" Target="[INSTALLFOLDER]app\current\nexteditor.exe" WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="NextEditor" />
+        </Shortcut>
+        <util:RemoveFolderEx On="uninstall" Property="INSTALLEDAPP" />
+        <RemoveFolder On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

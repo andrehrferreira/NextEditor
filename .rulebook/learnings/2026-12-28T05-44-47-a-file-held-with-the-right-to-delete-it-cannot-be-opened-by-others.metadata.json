@@ -1,0 +1,16 @@
+{
+  "id": "2026-12-28T05-44-47-a-file-held-with-the-right-to-delete-it-cannot-be-opened-by-others",
+  "title": "A file held with the right to delete it cannot be opened by others",
+  "content": "The recorder opened its file with GENERIC_WRITE and DELETE, and shared it for reading. The usual open of Python, and of most programs, does not share the deletion, so Windows refused it with Permission denied. Hold the file without DELETE, close it, and delete it by its path; write a last line first, because the deletion can fail while somebody reads.",
+  "source": "manual",
+  "tags": [
+    "windows",
+    "files"
+  ],
+  "createdAt": "2026-12-28T05:44:47.878Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-28T05:44:47.878Z",
+  "technique": "native-editor",
+  "check": "tests/test_reports.py and tests/test_ssh.py read the files of the store with open() while the editor runs",
+  "proven": true
+}

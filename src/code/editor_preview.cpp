@@ -3,8 +3,10 @@
 #include "app/app.h"
 #include "app/commands.h"
 #include "code/editor_code.h"
+#include "code/editor_picture.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/programs.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
 #include "ui/widgets.h"
@@ -16,6 +18,7 @@
 #include <format>
 #include <imgui_internal.h>
 #include <set>
+#include <windows.h>
 
 namespace next {
 namespace {
@@ -371,7 +374,9 @@ void PreviewEditor::DrawPage(App& app, CodeEditor* code) {
 
 void PreviewEditor::Draw(App& app) {
     const auto start = std::chrono::steady_clock::now();
+    const float work = WorkOfThread();
     DrawWhole(app);
+    m_slowestWork = std::max(m_slowestWork, WorkOfThread() - work);
     m_slowest = std::max(m_slowest, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 
@@ -426,22 +431,24 @@ std::string PreviewEditor::State() const {
     }
     size_t pictures = 0;
     for (const auto& [address, picture] : m_pictures) pictures += picture.isThere;
-    return std::format("\"preview\":{},\"firstLine\":{:.1f},\"scroll\":{:.0f},\"height\":{:.0f},\"blocks\":[{}],\"count\":{},\"pictures\":{},\"link\":{},\"slowest\":{:.1f},\"copied\":{}", Quoted(m_path), m_firstLine + 1, m_scroll, m_height, blocks,
-                       m_file.blocks.size(), pictures, Quoted(m_pressed), m_slowest, Quoted(m_page.Copied()));
+    return std::format("\"preview\":{},\"firstLine\":{:.1f},\"scroll\":{:.0f},\"height\":{:.0f},\"blocks\":[{}],\"count\":{},\"pictures\":{},\"link\":{},\"slowest\":{:.1f},\"slowestWork\":{:.1f},\"copied\":{}", Quoted(m_path), m_firstLine + 1, m_scroll, m_height, blocks,
+                       m_file.blocks.size(), pictures, Quoted(m_pressed), m_slowest, m_slowestWork, Quoted(m_page.Copied()));
 }
 
 // ─── Commands ───────────────────────────────────────────────────────────────
 
 bool IsMarkdown(const std::string& path) { return LanguageOf(path).grammar == Grammar::Markdown; }
 
+bool HasPreview(const std::string& path) { return IsMarkdown(path) || IsSvg(path); }
+
 bool CanPreview(const App& app) {
     const Document* front = app.ActiveDocument();
-    return front && (front->IsPreview() || IsMarkdown(front->path));
+    return front && (front->IsPreview() || HasPreview(front->path));
 }
 
 void TogglePreview(App& app) {
     const Document& front = *app.ActiveDocument();
-    if (front.IsPreview()) app.OpenText(front.Previewed());
+    if (front.IsPreview()) app.OpenDocument(front.Previewed());
     else app.OpenDocument(std::string(kPreviewDocument) + front.path);
 }
 

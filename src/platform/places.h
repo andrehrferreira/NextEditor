@@ -24,8 +24,8 @@ void ForgetVariable(const std::string& name);
 std::filesystem::path HomeFolder();
 /// Where programs keep what they remember of the person: %APPDATA%, or ~/.config. Empty when the computer does not say it.
 std::filesystem::path SettingsFolder();
-/// Looks for a program by its name without an ending, where the computer looks for the ones that a person types. Empty when there is
-/// none.
+/// Looks for a program by its name without an ending, in the folders of the variable PATH. Never in the current folder, which can be one
+/// that the person only opened to read. Empty when there is none.
 std::filesystem::path FindInPath(const std::string& name);
 
 } // namespace next

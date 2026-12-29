@@ -46,8 +46,58 @@ The two first of the fastest cores are never of the agents, with both processors
 - The first window gives the job its limits. One that opens later leaves them as they are, and after that the last change wins for all. A job without the processors, from an editor of before, gets what it did not have, and so does one from which a program took them away, in 2 seconds.
 - When Windows refuses the shared job, the window has the same limits for itself, and the log says so.
 - An editor that an agent opens is under the fence of that agent too. A limit inside of another counts from the one outside: 10% inside of 40% is 4% of the computer.
-- The status bar shows what they use every 2 seconds, such as "CPU 23%" or "CPU 40% (limit)", and nothing while no program of them runs.
+- The status bar shows what they use every 2 seconds, such as "CPU 23%", "CPU 40% (limit)" or "CPU 8% (slowed down)", and nothing while no program of them runs.
 - A program that starts agents for the windows, as [nexthost](nexthost.md) will, has to open the same fence first.
+
+## The guard
+
+The fence cannot stop everything: the person and the agents together can still fill the memory, and Windows can stop answering for another reason than the processor. Then the guard first slows the programs of the agents down, and only when that is not enough it ends one of them and looks again.
+
+### What it measures
+
+One window looks once a second for all of them, on a thread of its own, and another one goes on when that one closes. Without a program of the agents it does nothing.
+
+| Measure | Setting | Default | Why this much |
+|---------|---------|---------|---------------|
+| Memory that is free, and memory that Windows can still promise, the smaller one | `agent.guard-memory` | 5% of the memory | 3.2 GB of 64 GB. Below it Windows takes the memory of the programs that the person uses, and what cannot be promised makes any program fail |
+| Seconds until a new `cmd.exe` ended | `agent.guard-start` | 5 s | At most 0.28 s in 31 tries of the recorder on 2026-12-28, while agents worked |
+| How late a sleep of 1 s ends | `agent.guard-late` | 1 s | The thread comes before the usual ones, so only a computer that stands still makes it late |
+
+`agent.guard` turns all of it off. Only the person changes these settings, and 0 is not to look at that measure. `cmd.exe` starts outside of the fence, once a minute, and each 2 seconds for a minute after anything strange.
+
+### What it does
+
+| When | Step |
+|------|------|
+| Too much for 5 seconds | The agents get a quarter of their processor and the lowest priority. The status bar says "slowed down", and a message says why |
+| Still too much for 10 seconds after that | One program ends |
+| Still too much for 10 seconds after that | The next one, and so on |
+| All is well for 30 seconds | They get their speed back |
+
+The memory counts only when no look in between was good. A sleep that ended late counts for 10 seconds, so one alone does nothing.
+
+### Which program
+
+- The cause is what grew since the last moment in which all was well: memory, or work of the processor when Windows does not answer. When one program outside of the fence, with all its processes of the same name, grew more than all the agents together, nothing ends and the notice names it.
+- Of the agents it is the program that grew most. When it was started by the same program as the last one that ended, that one ends instead, because it would start more of them. Of many small ones it is also the one that starts them.
+- Never Claude Code, a program of the editor, its server for the tools, or anything outside of the job. It opens the process first and then checks the time of its start, the job, its name and its parent, so an id that is used again cannot hit another program. What it cannot find out counts as a no.
+- A server of the person that Claude Code itself starts, such as one for MCP, is a program of the agents.
+
+### Who is told
+
+- A notice in all the windows, until somebody closes it in one: the program, what it took, and the numbers. Also the messages, and the recorder with the kind `guard`.
+- The conversation, with the result of its next command, or with the next message when the command worked behind the answer. Its agents are told too, each one once and for 10 minutes, because the editor does not know whose command it was.
+
+### What it cannot catch
+
+- **The two hangs of 2026-12-27 were not of the kind that it knows best.** The memory was not full. Both came while a script of the tests tied programs to one processor, which is strong evidence and no proof. Against that stands the fence, where a program cannot choose its processors. In the second hang no command answered for 5 minutes: the start of `cmd.exe` may show that, but nobody saw the guard do it.
+- When Windows stops all at once, the guard stops with it. It needs 5 seconds to slow down, and 15 to end a program.
+- When Windows does not answer, the program that worked most is a guess: one that holds a lock and does nothing can be the cause.
+- It does not measure the disk or the video card.
+- It ends the program and not what that one had started, which goes on and is looked at again.
+- A hidden editor, such as one of an agent or of a check, has no guard.
+
+`platform/guard_rules.cpp` decides and touches nothing, and `platform/guard.cpp` measures and ends. `tests/test_guard.py` checks both with numbers that are made up and programs that sleep. No test has ever brought a computer near its end.
 
 ## Limits
 

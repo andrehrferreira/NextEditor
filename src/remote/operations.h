@@ -73,6 +73,7 @@ std::vector<RemoteOperation> WindowOperations();
 std::vector<RemoteOperation> MessageOperations();
 std::vector<RemoteOperation> HostOperations();
 std::vector<RemoteOperation> PushOperations();
+std::vector<RemoteOperation> ReportOperations();
 
 // ─── Shared by them ─────────────────────────────────────────────────────────
 

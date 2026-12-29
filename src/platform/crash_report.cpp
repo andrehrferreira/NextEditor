@@ -1,6 +1,7 @@
 #include "platform/crash_report.h"
 #include "platform/crash_codes.h"
 #include "platform/process.h"
+#include "platform/secrets.h"
 #include <algorithm>
 #include <atomic>
 #include <csignal>
@@ -8,6 +9,8 @@
 #include <cwchar>
 #include <exception>
 #include <format>
+#include <iterator>
+#include <fstream>
 #include <stdexcept>
 #include <vector>
 #include <windows.h>
@@ -27,6 +30,7 @@ wchar_t g_logPath[MAX_PATH];
 /// The folder and the arguments of the editor that opens again, each one in quotes.
 wchar_t g_opened[kOpenedSize] = L"\"\"";
 wchar_t g_command[kCommandSize];
+wchar_t g_hang[MAX_PATH * 3];
 bool g_quiet = false;
 std::atomic_flag g_broken;
 struct Cleared {
@@ -111,9 +115,25 @@ void WriteLog(std::string_view level, std::string_view source, std::string_view 
     if (g_log == INVALID_HANDLE_VALUE) return;
     SYSTEMTIME now;
     GetLocalTime(&now);
-    const std::string line = std::format("{:02}:{:02}:{:02}.{:03}  {:<7}  {:<9}  {}\r\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, level, source, text);
+    const std::string line = std::format("{:02}:{:02}:{:02}.{:03}  {:<7}  {:<9}  {}\r\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, level, source, HideSecrets(text));
     DWORD written = 0;
     WriteFile(g_log, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+}
+
+bool StartHangReport(unsigned long thread, int seconds) {
+    if (g_log == INVALID_HANDLE_VALUE) return false;
+    swprintf(g_hang, std::size(g_hang), L"\"%ls\" --hang-report \"%lu %lu %d\" --log \"%ls\"", g_program, GetCurrentProcessId(), thread, seconds, g_logPath);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION reporter{};
+    if (!CreateProcessW(g_program, g_hang, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &reporter)) return false;
+    CloseHandle(reporter.hThread), CloseHandle(reporter.hProcess);
+    return true;
+}
+
+void HangOnPurpose(int seconds) {
+    const ULONGLONG end = GetTickCount64() + static_cast<ULONGLONG>(seconds) * 1000;
+    while (!g_stopsCalling && GetTickCount64() < end) Sleep(100);
 }
 
 void CrashOnPurpose(std::string_view kind) {

@@ -15,6 +15,7 @@ namespace fs = std::filesystem;
 
 constexpr const char* kOwnFolder = ".claude";
 constexpr const char* kOtherFolders = ".claude-accounts";
+constexpr const char* kOfServices = ".claude-";
 
 bool IsFolder(const fs::path& folder) {
     std::error_code problem;
@@ -100,6 +101,7 @@ std::string LimitName(const std::string& kind) {
 std::string StatusText(const Account& account) {
     constexpr const char* kDot = " · ";
     std::string text = account.name;
+    if (!account.service.empty()) return text + kDot + account.detail;
     if (account.state == Account::State::Out) return text + kDot + "not logged in";
     if (!account.plan.empty()) text += kDot + std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(account.plan[0])))) + account.plan.substr(1);
     if (const int64_t until = account.FullUntil(Now())) return text + kDot + "full until " + ClockText(until);
@@ -134,6 +136,7 @@ void Accounts::Open(const fs::path& home, bool isOwnHome, const Json& saved) {
         Add(PathFrom(TextOf(each, "folder")), TextOf(each, "name"));
         m_all.back()->isOn = PartOf(each, "on").is_null() || FlagOf(each, "on");
         m_all.back()->isNew = FlagOf(each, "new");
+        m_all.back()->service = TextOf(each, "service"), m_all.back()->model = TextOf(each, "model");
     }
     if (m_all.empty()) {
         const fs::path given = isOwnHome ? GivenFolder() : fs::path();
@@ -148,6 +151,7 @@ Json Accounts::Saved() const {
     for (const auto& account : m_all) {
         list.push_back({{"name", account->name}, {"folder", account->Id()}, {"on", account->isOn}});
         if (account->isNew) list.back()["new"] = true;
+        if (!account->service.empty()) list.back()["service"] = account->service, list.back()["model"] = account->model;
     }
     return {{"accounts", std::move(list)}, {"automatic", isAutomatic}};
 }
@@ -202,6 +206,20 @@ std::string Accounts::AddNew(const std::string& name) {
     return "";
 }
 
+Account* Accounts::OfService(const std::string& service, const std::string& name) {
+    const auto known = std::ranges::find_if(m_all, [&](const auto& account) { return account->service == service; });
+    if (known != m_all.end()) return known->get();
+    if (m_home.empty()) return nullptr;
+    // A folder of its own, without a login, so that nothing of an account of Claude can go there.
+    const fs::path folder = m_home / (std::string(kOfServices) + service);
+    std::error_code problem;
+    fs::create_directories(folder, problem);
+    if (problem) return nullptr;
+    Add(folder, name);
+    m_all.back()->service = service;
+    return m_all.back().get();
+}
+
 void Accounts::Forget(const Account& account) {
     if (m_all.size() < 2) return;
     const std::string used = &account == &InUse() ? "" : InUse().Id();
@@ -221,7 +239,7 @@ void Accounts::Move(size_t from, size_t to) {
 // ─── What Claude Code says about them ───────────────────────────────────────
 
 void Accounts::AskStatus(Account& account) {
-    if (m_program.empty() || account.isAskingStatus) return;
+    if (m_program.empty() || account.isAskingStatus || !account.service.empty()) return;
     account.isAskingStatus = next::AskStatus(account.status, m_program, account.folder);
     if (!account.isAskingStatus) account.state = Account::State::Failed, account.detail = "Claude Code could not be started";
 }
@@ -242,7 +260,7 @@ void Accounts::ReadStatus(Account& account) {
 }
 
 void Accounts::AskUsage(Account& account) {
-    if (m_program.empty() || account.isAskingUsage) return;
+    if (m_program.empty() || account.isAskingUsage || !account.service.empty()) return;
     ClaudeStart start;
     start.program = m_program, start.account = account.folder, start.folder = FolderOf(account);
     if (!IsFolder(start.folder) || !account.usage.Start(start).empty()) return;
@@ -291,7 +309,7 @@ void Accounts::TakeRefusal(Account& account) {
 }
 
 void Accounts::Login(Account& account, bool isLogin) {
-    if (m_program.empty()) return;
+    if (m_program.empty() || !account.service.empty()) return;
     account.login.Kill();
     const bool isOpen = OpenLogin(account.login, m_program, account.folder, isLogin);
     account.isLoggingIn = isOpen && isLogin, account.isLoggingOut = isOpen && !isLogin;
@@ -334,7 +352,7 @@ bool Accounts::IsBusy() const {
 std::vector<Account*> Accounts::WithRoom(const Account& other) const {
     std::vector<Account*> rested;
     for (const auto& account : m_all)
-        if (account.get() != &other && account->isOn && account->state != Account::State::Out && !account->FullUntil(Now())) rested.push_back(account.get());
+        if (account.get() != &other && account->service.empty() && account->isOn && account->state != Account::State::Out && !account->FullUntil(Now())) rested.push_back(account.get());
     return rested;
 }
 
@@ -352,7 +370,7 @@ const Account* Accounts::Roomiest(const Account& other) const {
 int64_t Accounts::FirstReturn() const {
     int64_t first = 0;
     for (const auto& account : m_all) {
-        if ((!account->isOn && account.get() != &InUse()) || account->state == Account::State::Out) continue;
+        if (!account->service.empty() || (!account->isOn && account.get() != &InUse()) || account->state == Account::State::Out) continue;
         const int64_t until = account->FullUntil(Now());
         if (!until) return 0;
         first = first ? std::min(first, until) : until;

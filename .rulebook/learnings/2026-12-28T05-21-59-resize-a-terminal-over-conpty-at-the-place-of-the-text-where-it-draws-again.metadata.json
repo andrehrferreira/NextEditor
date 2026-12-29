@@ -1,0 +1,13 @@
+{
+  "id": "2026-12-28T05-21-59-resize-a-terminal-over-conpty-at-the-place-of-the-text-where-it-draws-again",
+  "title": "Resize a terminal over ConPTY at the place of the text where it draws again",
+  "content": "Cause: after a resize the pseudo console of Windows draws its whole screen again (ESC[?25l, then ESC[8;h;wt or ESC[H), with whole lines and without a history of its own. What is already in the pipe is still for the old size, so a terminal that wraps its rows at once loses rows or shows them twice. Fix: ask for the size, wrap the rows only when that redraw begins in the text, and drop the same rows as Windows: the last ones stay, never without the cursor. Ask the console itself for the width of each sign. The redraw can also hold text that was never sent before, such as a prompt: ESC[?25l, a line feed, ESC[H and a screen that begins some rows lower than the own one. Its rows are then drawn over rows that nobody kept. Fix: remember the rows above the cursor when the redraw begins, look at its end how many rows the new text moved them up, and keep those. A shell whose lines end only with the next one makes this happen at nearly each resize.",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-28T05:21:59.844Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-28T05:21:59.844Z",
+  "technique": "native-editor",
+  "check": "tests/test_terminal.py WidthTest: 3000 numbered lines while the width changes six times, each number there once; and the same with a script that writes the line feed before each line, so the last one is not sent yet",
+  "proven": true
+}

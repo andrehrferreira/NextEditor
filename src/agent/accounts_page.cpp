@@ -147,11 +147,11 @@ void AccountsPage::DrawButtons(App& app, Assistant& assistant, Account& account,
     if (!BeginMenuPopup("##more")) return;
     if (MenuEntry("Rename", icon::kPencil)) m_isRenaming = m_wantsName = true, m_renamed = account.Id(), m_name = account.name;
     if (MenuEntry("Look again", icon::kRefreshCw)) accounts.AskStatus(account), accounts.AskUsage(account);
-    if (MenuEntry(account.isOn ? "Do not go on with it when a limit ends" : "Go on with it when a limit ends", account.isOn ? icon::kEyeOff : icon::kEye)) account.isOn = !account.isOn, assistant.shared.hasChanged = true;
+    if (account.service.empty() && MenuEntry(account.isOn ? "Do not go on with it when a limit ends" : "Go on with it when a limit ends", account.isOn ? icon::kEyeOff : icon::kEye)) account.isOn = !account.isOn, assistant.shared.hasChanged = true;
     if (MenuEntry("Move up", icon::kArrowUp, nullptr, false, index > 0)) accounts.Move(index, index - 1), assistant.shared.hasChanged = true;
     if (MenuEntry("Move down", icon::kArrowDown, nullptr, false, index + 1 < accounts.All().size())) accounts.Move(index, index + 1), assistant.shared.hasChanged = true;
     ImGui::Separator();
-    if (account.state == Account::State::In && MenuEntry("Log out...", icon::kLogOut)) m_isLeaving = true, m_leaving = account.Id();
+    if (account.state == Account::State::In && account.service.empty() && MenuEntry("Log out...", icon::kLogOut)) m_isLeaving = true, m_leaving = account.Id();
     if (account.state != Account::State::In && !account.isLoggingIn && MenuEntry("Log in again...", icon::kLogIn)) accounts.Login(account, true);
     if (MenuEntry("Open its folder", icon::kFolderOpen)) app.host.OpenFolder(accounts.FolderOf(account));
     const bool canForget = accounts.All().size() > 1 && !isUsed;
@@ -172,7 +172,8 @@ void AccountsPage::DrawOne(App& app, Assistant& assistant, size_t index) {
     const bool isOut = account.state == Account::State::Out || account.state == Account::State::Failed;
     Wrapped(AccountStateText(account), account.isLoggingIn ? color::kBlue : isOut ? color::kGold : color::kMuted);
     if (account.isLoggingIn || account.isLoggingOut) app.host.Wake();
-    if (account.state == Account::State::In) {
+    if (!account.service.empty()) Wrapped("Paid from the credit there. The model is chosen in the account of a conversation", color::kFaint, metric::kTinyText);
+    if (account.state == Account::State::In && account.service.empty()) {
         ImGui::Dummy({0, Px(2)});
         for (const AccountLimit& limit : account.limits) DrawLimit(limit, ImGui::GetContentRegionAvail().x);
         if (account.isAskingUsage) Wrapped("Asking for the limits...", color::kFaint, metric::kTinyText);

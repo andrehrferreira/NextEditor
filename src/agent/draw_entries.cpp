@@ -784,14 +784,14 @@ size_t EntryView::WorkOf(const std::vector<ChatEntry>& entries, size_t index) {
     return work;
 }
 
-bool EntryView::IsMeasured(const ChatEntry& entry, float width) const {
+bool EntryView::IsMeasured(const ChatEntry& entry, float width, bool isEnd) const {
     const ChatEntry::Drawn& drawn = entry.drawn;
-    return drawn.measured == entry.revision && drawn.width == width && drawn.fold == entry.fold && drawn.view == static_cast<int>(show);
+    return drawn.measured == entry.revision && drawn.width == width && drawn.fold == entry.fold && drawn.view == static_cast<int>(show) && drawn.isEnd == isEnd;
 }
 
-void EntryView::KeepHeight(ChatEntry& entry, float width, float height) const {
+void EntryView::KeepHeight(ChatEntry& entry, float width, float height, bool isEnd) const {
     ChatEntry::Drawn& drawn = entry.drawn;
-    drawn.height = height, drawn.width = width, drawn.measured = entry.revision, drawn.fold = entry.fold, drawn.view = static_cast<int>(show);
+    drawn.height = height, drawn.width = width, drawn.measured = entry.revision, drawn.fold = entry.fold, drawn.view = static_cast<int>(show), drawn.isEnd = isEnd;
 }
 
 float EntryView::KnownHeight(const ChatEntry& entry) const { return IsTurn(entry, show) ? Px(kTurn) : entry.drawn.height > 0 ? entry.drawn.height : Px(kBeforeMeasured); }
@@ -810,7 +810,8 @@ EntryView::Heights EntryView::Measure(std::vector<ChatEntry>& entries, float wid
     size_t budget = kMeasuredInWork;
     for (size_t r = rows.size(); r-- > 0 && budget > 0;) {
         ChatEntry& entry = *rows[r].entry;
-        if (IsTurn(entry, show) || IsMeasured(entry, width)) continue;
+        const bool isEnd = IsEnd(rows, r, isWorking);
+        if (IsTurn(entry, show) || IsMeasured(entry, width, isEnd)) continue;
         if (!isOpen) { // a window where nothing is seen and nothing hears the mouse
             isOpen = true;
             ImGui::BeginChild("##measure", {width, 1}, 0, ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
@@ -822,9 +823,9 @@ EntryView::Heights EntryView::Measure(std::vector<ChatEntry>& entries, float wid
         heights.isFolded |= entry.drawn.view == static_cast<int>(show) && entry.drawn.fold != entry.fold;
         ImGui::SetCursorPos({0, 0});
         ImGui::PushID(static_cast<int>(r));
-        DrawOne(entry, width, rows[r].index, IsEnd(rows, r, isWorking));
+        DrawOne(entry, width, rows[r].index, isEnd);
         ImGui::PopID();
-        KeepHeight(entry, width, ImGui::GetCursorPosY());
+        KeepHeight(entry, width, ImGui::GetCursorPosY(), isEnd);
     }
     if (isOpen) {
         ImGui::PopStyleVar();
@@ -854,7 +855,7 @@ EntryAction EntryView::Draw(std::vector<ChatEntry>& entries, float width, bool i
     std::vector<bool> measures(rows.size(), false);
     size_t budget = show == EntryShow::Work ? 0 : kMeasuredPerFrame;
     for (size_t r = rows.size(); r-- > 0 && budget > 0;)
-        if (const ChatEntry& entry = *rows[r].entry; !IsTurn(entry, show) && !IsMeasured(entry, width)) measures[r] = true, --budget;
+        if (const ChatEntry& entry = *rows[r].entry; !IsTurn(entry, show) && !IsMeasured(entry, width, IsEnd(rows, r, isWorking))) measures[r] = true, --budget;
 
     float y = 0, moved = 0;
     for (size_t r = 0; r < rows.size(); ++r) {
@@ -885,10 +886,11 @@ EntryAction EntryView::Draw(std::vector<ChatEntry>& entries, float width, bool i
                 for (size_t back = i; back > 0 && !IsSaid(entries[back - 1]) && m_toolPictures.size() < kChatPictures; --back)
                     for (const std::string& picture : entries[back - 1].tool.pictures | std::views::reverse)
                         if (m_toolPictures.size() < kChatPictures) m_toolPictures.insert(m_toolPictures.begin(), &picture);
-            DrawOne(entry, width, i, IsEnd(rows, r, isWorking));
+            const bool isEnd = IsEnd(rows, r, isWorking);
+            DrawOne(entry, width, i, isEnd);
             const float height = ImGui::GetCursorPosY() - origin.y - y;
             if (top + known < clip.Min.y) moved += height - known; // what grows above must not push what is being read
-            if (fold == entry.fold) KeepHeight(entry, width, height); // one that was just opened is measured in the next frame
+            if (fold == entry.fold) KeepHeight(entry, width, height, isEnd); // one that was just opened is measured in the next frame
             if (IsStep(entry)) {
                 const bool isLast = after == rows.size() ? !isWorking : !IsStep(*rows[after].entry);
                 ImGui::SetCursorScreenPos({screen.x, top});

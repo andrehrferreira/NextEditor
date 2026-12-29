@@ -11,9 +11,6 @@ constexpr uint32_t kLocalMark = 0x04034b50, kEntryMark = 0x02014b50, kEndMark = 
 constexpr size_t kLocalSize = 30, kEntrySize = 46, kEndSize = 22;
 constexpr uint32_t kStored = 0, kDeflated = 8;
 
-constexpr size_t kLargestTotal = 32u << 20;
-constexpr size_t kMostFiles = 4096;
-
 template <typename T>
 uint32_t Read(std::string_view bytes, size_t at) {
     T value{};
@@ -38,7 +35,7 @@ bool Unpack(std::string_view bytes, const Entry& entry, std::string& text) {
 
 } // namespace
 
-std::map<std::string, std::string> ReadZip(std::string_view bytes, std::string& problem) {
+std::map<std::string, std::string> ReadZip(std::string_view bytes, std::string& problem, size_t mostBytes, size_t mostFiles) {
     problem = "This is not a .zip, or it is damaged";
     if (bytes.size() < kEndSize) return {};
     size_t end = bytes.size() - kEndSize;
@@ -57,7 +54,7 @@ std::map<std::string, std::string> ReadZip(std::string_view bytes, std::string& 
         at += kEntrySize + name + rest;
         if (path.ends_with('/')) continue;
         total += entry.size;
-        if (total > kLargestTotal || files.size() >= kMostFiles) return problem = "It is too large for a plugin", std::map<std::string, std::string>{};
+        if (total > mostBytes || files.size() >= mostFiles) return problem = "It is too large", std::map<std::string, std::string>{};
         if (!Unpack(bytes, entry, files[path])) return {};
     }
     problem.clear();

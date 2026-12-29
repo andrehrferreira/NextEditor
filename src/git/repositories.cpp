@@ -107,25 +107,23 @@ private:
     }
 
     void FindUnsent(Repository& repository) const {
-        const auto count = [&](std::vector<std::string> arguments) {
-            arguments.insert(arguments.begin(), {"rev-list", "--count"});
-            return NumberIn(Ask(repository.root, std::move(arguments)).value_or(""));
-        };
         const std::string branch = repository.branch.empty() ? "" : std::string(kBranches) + repository.branch;
         std::vector<std::string> parts;
-        if (!branch.empty()) parts = Split(Ask(repository.root, {"for-each-ref", "--format=%(push)%0a%(push:remotename)%0a%(push:remoteref)%0a%(upstream)", branch}).value_or(""), '\n');
-        parts.resize(4);
-        const std::string &push = parts[0], &upstream = parts[3];
-        if (!push.empty() && Ask(repository.root, {"rev-parse", "--verify", "--quiet", push})) {
+        // All of it in one call, because each git is a program that has to start, and on a busy computer that is most of the time.
+        if (!branch.empty()) parts = Split(Ask(repository.root, {"for-each-ref", "--format=%(push)%0a%(push:remotename)%0a%(push:remoteref)%0a%(upstream)%0a%(push:track,nobracket)", branch}).value_or(""), '\n');
+        parts.resize(5);
+        const std::string &push = parts[0], &upstream = parts[3], &apart = parts[4]; // "ahead 1, behind 2", "gone", or nothing when they are the same
+        if (!push.empty() && apart != "gone") {
             repository.remote = parts[1];
             const std::string prefix = std::string(kRemotes) + repository.remote + "/";
             repository.target = !parts[2].empty() ? parts[2] : push.starts_with(prefix) ? std::string(kBranches) + push.substr(prefix.size()) : push;
-            repository.unsent = count({push + ".." + branch});
-            const int others = repository.unsent ? count({branch + ".." + push}) : 0;
+            const auto after = [&](std::string_view word) { return apart.contains(word) ? NumberIn(std::string_view(apart).substr(apart.find(word) + word.size())) : 0; };
+            repository.unsent = after("ahead ");
+            const int others = repository.unsent ? after("behind ") : 0;
             if (others) repository.problem = std::format("{} has {} that {} not here. Pull first", repository.Destination(), Counted(static_cast<size_t>(others), "commit"), others == 1 ? "is" : "are");
             return;
         }
-        repository.unsent = count({"HEAD", "--not", "--remotes"});
+        repository.unsent = NumberIn(Ask(repository.root, {"rev-list", "--count", "HEAD", "--not", "--remotes"}).value_or(""));
         if (!repository.unsent) return;
         const std::string commits = Counted(static_cast<size_t>(repository.unsent), "commit");
         const auto shortOf = [](const std::string& name) { return name.starts_with(kRemotes) ? name.substr(kRemotes.size()) : name; };

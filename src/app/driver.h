@@ -17,6 +17,7 @@ class App;
 ///   until <text>           wait until the state contains the text, or until a number is there with "name">=5, at most a minute
 ///   see <name>             wait until something on the window has this name, as a place without its quotes, at most a minute
 ///   break <kind>           crash the editor: memory, exception, stack or abort
+///   hang <seconds>         hold the thread of the window for so long
 ///   keyboard <language>    use the keyboard of this language, as 0416 for Brazil, if Windows has it for this person
 ///   scan <place>           press Ctrl and the key at this place of the keyboard, as 29 for the one left of 1
 ///   shot <file.png>        save the window

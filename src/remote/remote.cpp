@@ -15,7 +15,7 @@ namespace {
 
 /// The program is told by the editor before the channel gives up on the editor.
 constexpr double kBeforeChannel = 5;
-constexpr double kLongestGoodbye = 1;
+constexpr ULONGLONG kLongestGoodbye = 1000; // milliseconds
 
 std::string Line(const Json& json) { return json.dump(-1, ' ', false, Json::error_handler_t::replace); }
 std::string Failure(const std::string& problem) { return Line({{"error", problem}}); }
@@ -71,6 +71,7 @@ void Remote::Begin(const std::shared_ptr<RemoteRequest>& request) {
 bool Remote::Advance(App& app, Pending& pending) {
     RemoteCall& call = pending.call;
     std::string answer;
+    const bool wasClosing = m_isClosing;
     try {
         call.seconds = ImGui::GetTime() - pending.arrived;
         const std::optional<Json> result = pending.operation->run(app, call);
@@ -80,6 +81,7 @@ bool Remote::Advance(App& app, Pending& pending) {
     } catch (const std::exception& problem) {
         answer = Failure(problem.what());
     }
+    if (m_isClosing && !wasClosing) m_closer = pending.request;
     if (answer.empty()) return false;
     if (call.cleanup) call.cleanup(app);
     pending.request->Answer(std::move(answer));
@@ -104,8 +106,9 @@ void Remote::EndFrame(App& app) {
 
     std::erase_if(m_leaving, [](const auto& request) { return request->IsSent(); });
     if (!m_isClosing) return;
-    if (!m_closeBy) m_closeBy = ImGui::GetTime() + kLongestGoodbye;
-    if ((m_leaving.empty() && m_pending.empty()) || ImGui::GetTime() > m_closeBy) app.host.CloseNow();
+    // The time begins when the one that asked has its answer, and not with the frame, which was long when it started the updater.
+    if (!m_closeBy && !std::ranges::contains(m_pending, m_closer, &Pending::request)) m_closeBy = GetTickCount64() + kLongestGoodbye;
+    if ((m_leaving.empty() && m_pending.empty()) || (m_closeBy && GetTickCount64() > m_closeBy)) app.host.CloseNow();
     app.host.Wake();
 }
 

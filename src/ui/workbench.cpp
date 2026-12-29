@@ -227,7 +227,7 @@ void DrawTabs(App& app, int group, float width, float height, GroupFrame& frame)
     const GroupNode* node = FindGroup(app.groups, group);
     const bool isFocused = group == app.activeGroup;
     const auto front = std::ranges::find_if(tabs, [&](size_t tab) { return node && app.documents[tab].Name() == node->active; });
-    const bool isPreview = front != tabs.end() && app.documents[*front].IsPreview(), canPreview = isPreview || (front != tabs.end() && IsMarkdown(app.documents[*front].path));
+    const bool isPreview = front != tabs.end() && app.documents[*front].IsPreview(), canPreview = isPreview || (front != tabs.end() && HasPreview(app.documents[*front].path));
     const float actions = Px(kCommandWidth) * (canPreview ? 2 : 1);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kStrip);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -568,8 +568,11 @@ void DrawWorkbench(App& app) {
     DrawToasts(app);
     DrawUnsaved(app);
     app.rulebook.DrawQuestion(app);
+    app.chat.DrawTrust(app);
     app.ssh.DrawQuestion(app);
+    app.serviceKey.Draw(app);
     DrawCrashNotice(app);
+    DrawGuardNotice(app);
     app.mods.EndFrame(app);
 }
 

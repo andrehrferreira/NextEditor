@@ -299,7 +299,8 @@ class ExplorerGitTest(FolderTest):
 
 
 class SourceControlTest(FolderTest):
-    SHOW = "run side.changes", "see side/Changes (2)"
+    # The commit has no remote to go to. The section that says so comes when git was read, over the files, and moves them.
+    SHOW = "run side.changes", "see side/Push", "see side/Changes (2)"
 
     def git(self, *arguments):
         return subprocess.run(["git", *arguments], cwd=self.folder, capture_output=True, encoding="utf-8", check=True).stdout.strip()
@@ -354,7 +355,7 @@ class SourceControlTest(FolderTest):
         self.assertEqual(((self.folder / "src/kept.txt").read_text(encoding="utf-8"), (self.folder / "new.txt").exists()), ("kept\n", False))
 
     def test_file_opens_by_its_path_also_from_a_folder_inside(self):
-        states = play("run side.changes", "see side/Changes (2)", 'click "side/kept.txt"', "wait 5", "state", 'click "side/new.txt"', "wait 5", "state", folder=self.folder / "src")
+        states = play(*self.SHOW, 'click "side/kept.txt"', "wait 5", "state", 'click "side/new.txt"', "wait 5", "state", folder=self.folder / "src")
         self.assertEqual([state["document"] for state in states], ["kept.txt", (self.folder / "new.txt").as_posix()])
 
     def test_empty_box_of_the_message_has_a_hint(self):

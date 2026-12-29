@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>NextEditor: the browser</title>
+<link rel="stylesheet" href="look.css">
+<main>
+<h1>What agents of NextEditor can do in this browser</h1>
+<p class="dim">They work only in the tabs of the group NextEditor and in those that you give them. They never read or fill passwords, cards and codes, and ask you before they buy, send, publish, delete, save, create, allow, accept, upload or download. Only you change this page.</p>
+<h2>Sites that you closed</h2>
+<ul id="closed"></ul>
+<form class="row" data-list="closed"><input type="text" placeholder="example.com" aria-label="Site to close"><button>Close this site</button></form>
+<h2>Closed for good</h2>
+<p class="dim">These, and every site whose name says that it is a bank, a payment page or a password manager.</p>
+<div id="always"></div>
+<h2>Addresses of this computer and its network</h2>
+<ul id="local"></ul>
+<form class="row" data-list="local"><input type="text" placeholder="localhost:3000" aria-label="Address to allow"><button>Allow this address</button></form>
+<p class="row"><label><input type="checkbox" id="files"> Files of this computer (file://). Chrome also needs “Allow access to file URLs” in the details of the extension</label></p>
+<h2>JavaScript</h2>
+<p class="dim">On these sites an agent can run code of its own in the page. Such code can do all that the page can, also buy or send without a question, and reach what you are signed in to. Turn it on only for sites that you are building.</p>
+<ul id="scripts"></ul>
+<form class="row" data-list="scripts"><input type="text" placeholder="localhost:3000" aria-label="Site for JavaScript"><button>Turn it on here</button></form>
+<h2>Log</h2>
+<div class="row"><button id="clear">Empty the log</button></div>
+<table id="log"></table>
+</main>
+<script src="settings.js" type="module"></script>
+</html>

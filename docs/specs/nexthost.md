@@ -175,14 +175,14 @@ public:
 
 | Setting | Default | |
 |---------|---------|---|
-| `host.enabled` | on | Off: no host, no assistant, no services |
+| `host.enabled` | off until it is proven | Off: no host, no assistant, no services |
 | `host.with-windows` | on | Start when the person signs in to Windows. It counts only with the assistant on |
 | `keep.programs` | off until it is proven | AI programs and shells go in keepers |
 | `keep.hours` | 2 | Without a window |
 
 ## Tests
 
-- `--store <folder>` gives a host of its own, `--owner <process>` ends it with the test, `--hidden` is for the bar. A hidden editor starts a host only when it has `--settings`, with itself as the owner.
+- `--store <folder>` gives a host of its own, `--owner <process>` ends it with the test, `--hidden` is for the bar, `--break <file>` breaks it for real when that file is there, to look at its report. A hidden editor starts a host only when it has `--settings`, with itself as the owner.
 - A part is tested through the pipe by `tests/test_host.py` and one file for each part. `tests/fake_claude.py` stands for Claude, `tests/fake_services.py` for the services, and a file of sound for the microphone.
 - Nothing of a test looks for the folder of the person, so without `--store` a hidden program refuses to start.
 

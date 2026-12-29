@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <mutex>
 #include <string>
 
 namespace next {
@@ -29,8 +31,15 @@ public:
     void Update(const AgentLimits& limits);
     /// Takes a program that does not run yet. Windows ends it, and what it started, when this editor ends.
     void Hold(void* process);
-    /// What the agents of all the windows use now, such as "CPU 23%" or "CPU 40% (limit)". Empty while no program of them runs.
+    /// Gives them a quarter of what they have of the processor, and lets every other program go first, or gives it back. For the
+    /// guard, from its thread. The window that decides it `acts` for all of them, and the others only follow.
+    void Slow(bool isSlow, bool acts);
+    /// What the agents of all the windows use now, such as "CPU 23%", "CPU 40% (limit)" or "CPU 8% (slowed down)". Empty while no program of them runs.
     const std::string& Text() const { return m_text; }
+
+    /// The jobs, for the recorder: that of all the windows, and that of this one, whose programs are in both. Null before Open.
+    void* All() const { return Limited(); }
+    void* Own() const { return m_own; }
 
 private:
     void Measure();
@@ -40,11 +49,16 @@ private:
     void* Limited() const { return m_isAlone ? m_own : m_shared; }
     /// Puts the memory, the number of programs and the processors on that job.
     void Fence();
+    /// The same with the part of the processor.
+    void Cap();
 
+    /// Of what the thread of the guard changes too.
+    std::mutex m_mutex;
     void* m_shared = nullptr;
     /// Those of this window, inside of the shared one. It ends them with the editor.
     void* m_own = nullptr;
-    bool m_isAlone = false;
+    std::atomic<bool> m_isAlone = false;
+    bool m_isSlow = false;
     AgentLimits m_limits;
     std::string m_text;
     unsigned long long m_measuredAt = 0; // milliseconds

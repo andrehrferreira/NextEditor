@@ -1,0 +1,190 @@
+#include "nexthost/services/services.h"
+#include "nexthost/services/project_files.h"
+#include "platform/files.h"
+#include "platform/secrets.h"
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <thread>
+#include <utility>
+
+namespace next::services {
+namespace {
+
+constexpr size_t kLargestAnswer = 200 << 20, kLargestBalance = 1 << 20, kLongestReason = 600;
+/// Seconds between two questions about the credit of a service, unless something was made with it.
+constexpr double kCreditEvery = 600;
+constexpr const char *kPart = "services", *kChoices = "state.json", *kKeys = "keys.dat", *kJobs = "jobs.json", *kStandIns = "stand-ins.json";
+constexpr const char *kStandIn = "stand-in", *kStandInName = "Stand-in";
+
+int64_t Now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+double Steady() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+/// The words of a service, without what looks like a secret and not longer than a person reads.
+std::string Readable(const std::string& reason) {
+    std::string text = HideSecrets(reason);
+    if (text.size() <= kLongestReason) return text;
+    size_t end = kLongestReason;
+    while (end && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end; // not in the middle of a letter
+    return text.substr(0, end) + "...";
+}
+
+/// Everything that waits for the network: the request, what its answer means, and the files that it only gave the address of.
+Outcome Ask(const Service& service, const WebRequest& request, const WebKeys& keys) {
+    Outcome outcome = service.read(SendWeb(request, keys, kLargestAnswer), Now());
+    for (Outcome::Result& result : outcome.results) {
+        if (result.address.empty()) continue;
+        const bool isAllowed = result.address.starts_with("https://") || IsUnder(result.address, service.addresses);
+        const WebReply file = isAllowed ? SendWeb({.address = result.address}, {}, kLargestAnswer) : WebReply{.problem = "its address is not one that a file comes from"};
+        if (file.status != 200) return {.answer = Answer::Broken, .reason = "It was made, but the file did not come: " + (file.problem.empty() ? "status " + std::to_string(file.status) : file.problem), .mayBeMade = true};
+        result.bytes = file.body;
+    }
+    return outcome;
+}
+
+} // namespace
+
+void Services::Open(HostBase& host) {
+    const std::filesystem::path store = host.Store(kPart);
+    std::error_code problem;
+    std::filesystem::create_directories(store, problem);
+    if (host.IsHidden()) TakeStandIns(store / kStandIns);
+    for (const std::string& wrong : {m_choices.Read(store / kChoices), m_keys.Read(store / kKeys)})
+        if (!wrong.empty()) host.Log(LogLevel::Warning, kPart, wrong);
+    m_jobs = std::make_unique<Jobs>(m_services, m_choices, Jobs::Outside{
+        .steady = Steady,
+        .now = Now,
+        .hasKey = [this](const Service& service) { return m_keys.Has(service.id); },
+        .send = [this, &host](const Service& service, WebRequest request, std::function<void(Outcome)> done) { Send(host, service, std::move(request), std::move(done)); },
+        .keep = [this, &host] { Write(host); },
+        .picture = [](const Job& job, const std::string& from) { return ReadPicture(job.project, from); },
+        .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, static_cast<int>(job.files.size()) + 1, bytes); },
+        .tell = [this, &host](const char* kind, const std::string& text, const Service& service, const Job* job) { Tell(host, kind, text, service, job); }});
+    Resume(host);
+    m_version = Now() * 1000; // of another life of the host than any before
+    m_board = Board();
+}
+
+void Services::TakeStandIns(const std::filesystem::path& file) {
+    const Json addresses = Json::parse(ReadFile(file), nullptr, false);
+    if (addresses.is_object() && addresses.contains(kStandIn)) {
+        Service another = *Find(m_services, "router");
+        another.id = kStandIn, another.name = kStandInName;
+        m_services.push_back(std::move(another));
+    }
+    for (Service& service : m_services) {
+        const std::string address = addresses.is_object() ? addresses.value(service.id, "") : "";
+        if (IsOwnComputer(address)) service.addresses = {address};
+        else service.begin = nullptr; // a check never reaches a real service, and not the router of the person either
+    }
+}
+
+void Services::Send(HostBase& host, const Service& service, WebRequest request, std::function<void(Outcome)> done) {
+    Run(host, service, [this, &service, request = std::move(request), done = std::move(done)](const WebKeys& keys) -> std::function<void()> {
+        Outcome outcome;
+        try {
+            outcome = Ask(service, request, keys);
+            outcome.reason = Readable(outcome.reason);
+        } catch (const std::exception&) {
+            outcome = {.answer = Answer::Broken, .reason = "Its answer was not understood", .mayBeMade = true};
+        }
+        return [this, &service, done, outcome = std::move(outcome)] {
+            if (outcome.answer == Answer::Done || outcome.answer == Answer::Empty) m_left[service.id].askedAt = 0; // another credit is left now
+            done(outcome);
+        };
+    });
+}
+
+void Services::Run(HostBase& host, const Service& service, std::function<std::function<void()>(const WebKeys&)> work) {
+    // A service lives as long as the host, and nothing of it changes after Open.
+    std::thread([&host, arrived = m_arrived, keys = m_keys.For(service), work = std::move(work)] {
+        std::function<void()> then = work(keys);
+        {
+            const std::scoped_lock lock(arrived->mutex);
+            arrived->all.push_back(std::move(then));
+        }
+        host.Wake();
+    }).detach();
+}
+
+void Services::LookAtCredits(HostBase& host) {
+    const double now = Steady();
+    if (now > m_watchedUntil) return;
+    for (const Service& service : m_services) {
+        if (!service.balance || !service.begin || !m_keys.Has(service.id) || !m_choices.IsOn(service.id)) continue;
+        Left& left = m_left[service.id];
+        if (left.isAsking || (left.askedAt && now - left.askedAt < kCreditEvery)) continue;
+        left.isAsking = true, left.askedAt = now;
+        Run(host, service, [this, &host, &service, now](const WebKeys& keys) -> std::function<void()> {
+            std::optional<Credit> credit;
+            try {
+                credit = service.credit(SendWeb(service.balance(service), keys, kLargestBalance));
+            } catch (const std::exception&) {
+                credit.reset(); // the page shows none, and the work goes on without it
+            }
+            return [this, &host, &service, credit, now] { TakeCredit(host, service, credit, now); };
+        });
+    }
+}
+
+void Services::TakeCredit(HostBase& host, const Service& service, const std::optional<Credit>& credit, double askedAt) {
+    Left& left = m_left[service.id];
+    left.isAsking = false;
+    if (left.askedAt != askedAt || !m_keys.Has(service.id)) return; // of another key, or from before something was made
+    const std::optional<Credit> before = std::exchange(left.credit, credit);
+    if (!credit) return;
+    const int64_t now = Now();
+    if (credit->isKeyWrong) {
+        left.credit.reset();
+        if (m_choices.Put(service.id, {.answer = Answer::BadKey, .since = now}, now)) Tell(host, "service.empty", std::string(service.name) + " did not take its key", service, nullptr);
+    } else if (before && credit->left > before->left && m_choices.MarkOf(service.id, now)) m_choices.TakeMark(service.id); // it was filled again
+}
+
+void Services::Tell(HostBase& host, const char* kind, const std::string& text, const Service& service, const Job* job) const {
+    HostEvent event{.kind = kind, .text = text, .more = {{"service", service.id}}};
+    if (job) event.folder = PathText(job->project), event.project = PathText(job->project.filename()), event.session = job->session, event.more["job"] = job->id;
+    host.Publish(std::move(event));
+    host.Log(LogLevel::Info, kPart, std::format("{} {}{}{}", kind, service.id, job ? " " : "", job ? job->id : ""));
+}
+
+void Services::Update(HostBase& host) {
+    std::vector<std::function<void()>> arrived;
+    {
+        const std::scoped_lock lock(m_arrived->mutex);
+        arrived.swap(m_arrived->all);
+    }
+    for (const std::function<void()>& each : arrived) each();
+    m_jobs->Update();
+    LookAtCredits(host);
+    if (Json board = Board(); board != m_board) m_board = std::move(board), ++m_version;
+    Write(host);
+}
+
+void Services::Write(HostBase& host) {
+    if (const std::string problem = m_choices.Write(); !problem.empty()) host.Log(LogLevel::Error, kPart, "What was chosen could not be written: " + problem);
+    std::string kept = m_jobs->Kept().dump(1, ' ', false, Json::error_handler_t::replace);
+    if (kept == m_kept) return;
+    if (const std::string problem = WriteWhole(host.Store(kPart) / kJobs, kept); !problem.empty()) host.Log(LogLevel::Error, kPart, "What is being made could not be written, and is lost if the host ends: " + problem);
+    m_kept = std::move(kept);
+}
+
+void Services::Resume(HostBase& host) {
+    const std::filesystem::path file = host.Store(kPart) / kJobs;
+    std::error_code problem;
+    if (!std::filesystem::exists(file, problem)) return;
+    try {
+        m_jobs->Resume(Json::parse(ReadFile(file)));
+    } catch (const std::exception&) {
+        host.Log(LogLevel::Warning, kPart, "What was being made before cannot be read");
+    }
+}
+
+void Services::Describe(Json& status) const {
+    status["jobs"] = m_jobs ? std::ranges::count_if(m_jobs->All(), [](const auto& job) { return job->state == Job::State::Working; }) : 0;
+}
+
+namespace {
+const HostPartEntry kEntry(kPart, [] () -> std::unique_ptr<HostPart> { return std::make_unique<Services>(); });
+} // namespace
+
+} // namespace next::services

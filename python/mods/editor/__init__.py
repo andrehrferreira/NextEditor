@@ -17,7 +17,7 @@ from _editor import Error
 
 from . import ui
 
-__all__ = ["Document", "Error", "call", "command", "document", "log", "on", "panel", "theme", "ui", "warn"]
+__all__ = ["Document", "Error", "agents", "call", "command", "document", "log", "on", "panel", "theme", "ui", "warn"]
 
 
 def command(id, title, run):
@@ -123,6 +123,16 @@ def document():
     return None if path is None else Document(path)
 
 
+def agents():
+    """The conversations of the window and their agents, as the column Work shows them. A mod can only read it.
+
+    [{"title", "session", "state", "active", "agents": [{"name", "kind", "description", "state", "doing", "since", "input",
+    "output", "cache"}]}]. The state of an agent is "working", "done", "failed" or "stopped", `since` is the time.time() from
+    which it is so, and the last three are tokens. Ask again only when `agents_revision` is another number.
+    """
+    return _editor.agents()
+
+
 class _Theme:
     """The colors of the editor by name. The ones that a mod changes go back when it ends."""
 
@@ -146,9 +156,11 @@ theme = _Theme()
 
 
 def __getattr__(name):
-    # These two depend on the mod that asks and on what is open.
+    # These depend on the mod that asks and on what is open.
     if name == "state":
         return _editor.memory()
     if name == "folder":
         return _editor.folder()
+    if name == "agents_revision":
+        return _editor.agents_revision()
     raise AttributeError(f"module 'editor' has no attribute {name!r}")

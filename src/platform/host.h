@@ -69,6 +69,8 @@ public:
     /// ID3D11Device and ID3D11DeviceContext, for LiveTexture.
     void* Device() const;
     void* Context() const;
+    /// HWND, for who has to ask Windows about it.
+    void* Window() const;
 
     /// Loads on first use and keeps the picture. Returns nullptr when the file cannot be read.
     const Picture* Load(const std::filesystem::path& file);

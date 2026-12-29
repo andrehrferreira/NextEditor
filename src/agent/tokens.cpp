@@ -24,6 +24,7 @@ void TokenCount::Take(const std::string& message, const Json& usage) {
     known.input = std::max(known.input, number("input_tokens") + number("cache_creation_input_tokens"));
     known.output = std::max(known.output, number("output_tokens"));
     known.cache = std::max(known.cache, number("cache_read_input_tokens"));
+    if (known.input + known.cache > 0) m_context = known.input + known.cache;
     m_total = {m_total.input + known.input - before.input, m_total.output + known.output - before.output, m_total.cache + known.cache - before.cache};
 }
 

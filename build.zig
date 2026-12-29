@@ -5,6 +5,7 @@ const std = @import("std");
 ///   zig build                      build into zig-out/bin, with the files that come with the editor beside it
 ///   zig build run -- <folder>      build and open it
 ///   zig build --prefix app         build another copy, so that the one that is open does not hold its files
+///   zig build release -Dtarget=x86_64-windows-gnu    what the person installs, in zig-out/release (docs/specs/release.md)
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode") orelse .ReleaseFast;
@@ -20,12 +21,12 @@ pub fn build(b: *std.Build) void {
     module.addCSourceFiles(.{ .root = b.path("thirdparty/imgui"), .files = &.{
         "imgui.cpp",                     "imgui_draw.cpp",              "imgui_tables.cpp", "imgui_widgets.cpp",
         "backends/imgui_impl_win32.cpp", "backends/imgui_impl_dx11.cpp", "misc/cpp/imgui_stdlib.cpp",
-    }, .flags = &.{ "-std=c++23", "-DIMGUI_IMPL_WIN32_DISABLE_GAMEPAD", "-DIMGUI_ENABLE_TEST_ENGINE" } });
+    }, .flags = &.{ "-std=c++23", "-DIMGUI_IMPL_WIN32_DISABLE_GAMEPAD", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" } });
 
     // Includes name the folder: #include "code/code_view.h"
     module.addIncludePath(b.path("src"));
-    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, "nexthost/", "nextvoice/" }, .windows), .flags = &flags });
-    for ([_][]const u8{ "d3d11", "dxgi", "d3dcompiler_47", "dwmapi", "imm32", "gdi32", "user32", "shell32", "ole32", "psapi", "winhttp", "comdlg32", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi", "version" }) |library|
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/" }, .windows), .flags = &flags });
+    for ([_][]const u8{ "d3d11", "d2d1", "dxgi", "d3dcompiler_47", "dwmapi", "imm32", "gdi32", "user32", "shell32", "ole32", "psapi", "winhttp", "comdlg32", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi", "version" }) |library|
         module.linkSystemLibrary(library, .{});
     module.addWin32ResourceFile(.{ .file = b.path("assets/nexteditor.rc") });
 
@@ -33,7 +34,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "nexteditor", .root_module = module, .win32_manifest = b.path("src/platform/utf8.manifest") });
     exe.subsystem = .Windows;
     b.installArtifact(exe);
-    for ([_][]const u8{ "assets", "bin", "settings", "python", "plugin_template" }) |folder|
+    for ([_][]const u8{ "assets", "bin", "settings", "python", "plugin_template", "extension" }) |folder|
         b.installDirectory(.{ .source_dir = b.path(folder), .install_dir = .bin, .install_subdir = folder, .exclude_extensions = &.{ ".pyc", ".rc" } });
     // Python for the mods. The editor loads it when the first one runs, so nothing is linked with it.
     b.installDirectory(.{ .source_dir = b.dependency("python", .{}).path("."), .install_dir = .bin, .install_subdir = "python/runtime", .exclude_extensions = &.{ ".cat", "pythonw.exe" } });
@@ -57,6 +58,17 @@ pub fn build(b: *std.Build) void {
     askpass_exe.subsystem = .Console;
     b.installArtifact(askpass_exe);
 
+    // Between Chrome and the agents. Chrome starts it.
+    const browser = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    browser.addIncludePath(b.path("src"));
+    browser.addSystemIncludePath(b.path("thirdparty/nlohmann"));
+    browser.addCSourceFiles(.{ .root = b.path("src"), .files = &.{ bridge, "platform/files.cpp", "platform/process.cpp", "remote/channel.cpp" }, .flags = &flags });
+    for ([_][]const u8{ "user32", "shell32", "ole32", "advapi32", "bcrypt" }) |library| browser.linkSystemLibrary(library, .{});
+    browser.addWin32ResourceFile(.{ .file = b.path("assets/nexteditor.rc") });
+    const browser_exe = b.addExecutable(.{ .name = "nextbrowser", .root_module = browser, .win32_manifest = b.path("src/platform/utf8.manifest") });
+    browser_exe.subsystem = .Windows;
+    b.installArtifact(browser_exe);
+
     // The host. A part of it is a folder in src/nexthost/, and needs nothing here unless it uses more of the editor.
     const host = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     host.addIncludePath(b.path("src"));
@@ -64,11 +76,44 @@ pub fn build(b: *std.Build) void {
     host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "nexthost/", &.{}, .windows), .flags = &flags });
     host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "platform/", &draws, .windows), .flags = &flags });
     host.addCSourceFiles(.{ .root = b.path("src"), .files = &shared_with_host, .flags = &flags });
-    for ([_][]const u8{ "user32", "shell32", "ole32", "psapi", "winhttp", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi" }) |library| host.linkSystemLibrary(library, .{});
+    for ([_][]const u8{ "user32", "shell32", "ole32", "psapi", "winhttp", "ws2_32", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi" }) |library| host.linkSystemLibrary(library, .{});
     host.addWin32ResourceFile(.{ .file = b.path("assets/nexteditor.rc") });
     const host_exe = b.addExecutable(.{ .name = "nexthost", .root_module = host, .win32_manifest = b.path("src/platform/utf8.manifest") });
     host_exe.subsystem = .Windows;
     b.installArtifact(host_exe);
+
+    // The folder that the installer and the zip have: the same files, where nextupdate.exe looks for them, with the licenses.
+    const release = b.step("release", "Write zig-out/release, for the installer and the zip");
+    if (optimize == .Debug) release.dependOn(&b.addFail("a release is not a Debug build").step);
+    if (target.query.isNativeCpu()) release.dependOn(&b.addFail("made for the processor of this computer only: add -Dtarget=x86_64-windows-gnu").step);
+    const emptied = b.addRemoveDirTree(.{ .cwd_relative = b.getInstallPath(.prefix, "release") });
+    const release_app: std.Build.InstallDir = .{ .custom = "release/app/current" };
+    for (b.getInstallStep().dependencies.items) |step| {
+        const copy = if (step.cast(std.Build.Step.InstallArtifact)) |program|
+            &b.addInstallArtifact(program.artifact, .{ .dest_dir = .{ .override = release_app }, .pdb_dir = .{ .override = release_app } }).step
+        else if (step.cast(std.Build.Step.InstallDir)) |folder| copy: {
+            var options = folder.options;
+            options.install_dir = release_app;
+            break :copy &b.addInstallDirectory(options).step;
+        } else std.debug.panic("the release does not know how to copy \"{s}\"", .{step.name});
+        copy.dependOn(&emptied.step);
+        release.dependOn(copy);
+    }
+    const updater_beside = b.addInstallArtifact(update_exe, .{ .dest_dir = .{ .override = .{ .custom = "release/app" } }, .pdb_dir = .disabled });
+    updater_beside.step.dependOn(&emptied.step);
+    release.dependOn(&updater_beside.step);
+    for ([_][2][]const u8{
+        .{ "LICENSE", "LICENSE" },
+        .{ "thirdparty/imgui/LICENSE.txt", "licenses/imgui.txt" },
+        .{ "thirdparty/stb/LICENSE", "licenses/stb.txt" },
+        .{ "thirdparty/nlohmann/LICENSE.MIT", "licenses/nlohmann-json.txt" },
+        .{ "assets/icons/LICENSE", "licenses/lucide.txt" },
+        .{ "thirdparty/cpython/LICENSE.txt", "licenses/cpython.txt" },
+    }) |license| {
+        const copy = b.addInstallFileWithDir(b.path(license[0]), release_app, license[1]);
+        copy.step.dependOn(&emptied.step);
+        release.dependOn(&copy.step);
+    }
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
@@ -105,12 +150,14 @@ fn buildForLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 const updater = "update/update_main.cpp";
 /// The program nextaskpass.exe, which answers ssh for the editor.
 const asker = "git/askpass_main.cpp";
+/// The program nextbrowser.exe, which Chrome starts.
+const bridge = "browser/bridge_main.cpp";
 /// What needs a window, so the host has none of it.
-const draws = [_][]const u8{ "platform/host.cpp", "platform/ico.cpp", "platform/live_texture.cpp", "platform/screen_beat.cpp" };
+const draws = [_][]const u8{ "platform/host.cpp", "platform/ico.cpp", "platform/live_texture.cpp", "platform/read_picture.cpp", "platform/screen_beat.cpp" };
 /// What the host uses of the other folders of the editor.
 const shared_with_host = [_][]const u8{ "agent/claude_link.cpp", "remote/channel.cpp", "remote/parameters.cpp", "settings/settings.cpp" };
 const of_linux = "_linux.cpp";
-const flags = [_][]const u8{ "-std=c++23", "-Wall", "-Wextra", "-Werror", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DIMGUI_ENABLE_TEST_ENGINE" };
+const flags = [_][]const u8{ "-std=c++23", "-Wall", "-Wextra", "-Werror", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" };
 
 /// Every .cpp of a folder whose path in it begins with `start` and with none of `others`, in the same order each time so that the
 /// cache is of use. What Linux does in another way is in a file beside the one of Windows: process_linux.cpp takes the place of

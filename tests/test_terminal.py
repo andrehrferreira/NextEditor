@@ -7,13 +7,15 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
+import re
 import shlex
 import shutil
 import struct
+import sys
 import unittest
 from unittest import mock
 
-from editor import FolderTest, on_windows
+from editor import FolderTest, on_windows, remove
 
 BRAZIL = 0x0416
 WINDOWS = os.environ.get("SystemRoot", "C:/Windows")
@@ -102,6 +104,18 @@ class UseTest(FolderTest):
         copied = self.shell(f"type {CLEAR}{JOIN} echo palavra-ação outra", "key enter", 'until "shell":"palavra', "wait 5", f"double {place}", "wait 5", "state", "key ctrl+c", "type echo [", "key ctrl+v", "type ]", "key enter", r"until \n[palavra-ação]", "state")[0]
         self.assertEqual(copied["shellSelected"], "palavra-ação")
 
+    def test_a_paste_of_many_lines_asks_first(self):
+        """What a selection over two rows copied, in a shell that runs each line as it comes."""
+        self.write("two.txt", "echo first\necho second\n")
+        place = self.first_row()
+        x, y = (int(each) for each in place.split())
+        copy = "type cls& type two.txt", "key enter", 'until "shell":"echo first', "wait 5", f"drag {x - 30} {y} {x + 300} {y + 34}", "wait 5", "key ctrl+c", "wait 5", "key ctrl+v", "wait 10", "state"
+        asked, cancelled, pasted = self.shell(*copy, "key escape", "wait 10", "state", "key ctrl+v", "wait 10", "key enter", r"until \nsecond", "state")
+        for state in (asked, cancelled):
+            self.assertNotIn("\nfirst", state["shell"])
+        self.assertIn("\nfirst", pasted["shell"])
+        self.assertTrue(pasted["shellHasKeys"] or cancelled["shellHasKeys"])
+
     def test_lines_of_before_stay_on_the_screen_until_the_person_goes_back(self):
         count = "for /L %i in (1,1,200) do @echo line %i" if os.name == "nt" else "for i in $(seq 200); do echo line $i; done"
         up, more, end = self.shell(f"type {count}", "key enter", r"until \nline 200\n", "wait 5", "key shift+pageup", "wait 5", "state",
@@ -119,6 +133,176 @@ class UseTest(FolderTest):
         self.assertIn("first-line", before["shell"])
         self.assertNotIn("first-line", after["shell"])
         self.assertIn(">", after["shell"])
+
+
+# The edge of the side bar is what makes the panel narrow and wide again.
+NARROW = 'drag 332 300 1300 300', "wait 5", "later 1", 'until "shellColumns":31', "wait 20"
+WIDE = 'drag 1300 300 332 300', "wait 5", "later 1", 'until "shellColumns":158', "wait 20"
+LONG = "".join(f"{i:03}-" for i in range(1, 27))
+
+
+class WidthTest(FolderTest):
+    """Long lines when the panel gets another width. The terminal of Windows draws its screen again, and nothing may be there twice."""
+
+    def rows(self, state):
+        return [row.rstrip() for row in state["shell"].split("\n")]
+
+    def change_width(self, shell, *steps):
+        """Prints a long line, and looks at it wide, narrow and wide again."""
+        return self.play("run terminal.new", *steps, f"type echo {LONG}", "key enter", f"until \\n{LONG}", "wait 20", "state", *NARROW, "state", *WIDE, "state", *("key enter", "wait 5") * 16, "wait 30", "state", extra=("--set", f"terminal.shell={shell}"))
+
+    def check_width(self, shell, prompt):
+        wide, narrow, again, later = self.change_width(shell, f"until {prompt}")
+        self.assertIn(LONG, self.rows(wide))
+        self.assertNotIn(LONG, self.rows(narrow))
+        # The line that was typed and the one that came.
+        for state in (wide, narrow, again, later):
+            self.assertEqual("".join(self.rows(state)).count(LONG), 2, state["shell"])
+        # A line of which the top of the screen showed only the end is whole again once all of it left the screen.
+        self.assertEqual(self.rows(later).count(LONG), 1, later["shell"])
+
+    def test_long_lines_in_command_prompt(self):
+        self.check_width("Command Prompt", ">")
+
+    def test_long_lines_in_powershell(self):
+        self.check_width("PowerShell", ">")
+
+    @unittest.skipUnless(shutil.which("bash", path="C:/Program Files/Git/bin"), "There is no Git Bash")
+    def test_long_lines_in_git_bash(self):
+        self.check_width("Git Bash", "$")
+
+    def numbers(self, *steps):
+        """The numbers of the lines that are there after the steps, each line whole."""
+        text = self.play("run terminal.new", "until >", *steps, "state", extra=(*CMD, "--set", "terminal.kept-lines=100000"))[0]["shell"].replace("\n", "")
+        return [int(number) for number in re.findall(r"<(\d+)-a{60}-b{60}>", text)]
+
+    def test_lines_that_left_the_screen_are_wrapped_too(self):
+        lines = f"type for /L %i in (1,1,200) do @echo ^<%i-{'a' * 60}-{'b' * 60}^>", "key enter", f"until <200-{'a' * 60}", "wait 5"
+        self.assertEqual(self.numbers(*lines, *NARROW), [*range(1, 201)])
+        self.assertEqual(self.numbers(*lines, *NARROW, *WIDE), [*range(1, 201)])
+
+    def test_nothing_is_lost_or_twice_when_the_width_changes_while_text_comes(self):
+        lines = f"type for /L %i in (1,1,3000) do @echo ^<%i-{'a' * 60}-{'b' * 60}^>", "key enter", "until <100-"
+        self.assertEqual(self.numbers(*lines, *(*NARROW, *WIDE) * 3, "until <3000-", "wait 5"), [*range(1, 3001)])
+
+    def test_text_that_comes_with_the_new_width_moves_the_lines_before_it(self):
+        """The last line has no end yet, so Windows sends it only when it draws its screen again."""
+        script = self.write("lines.py", f"import sys\nfor i in range(1, 3001):\n    sys.stdout.write(f'\\n<{{i}}-{'a' * 60}-{'b' * 60}>')\n    sys.stdout.flush()\n")
+        run = f'type "{sys.executable}" {script.name}', "key enter", "until <100-"
+        self.assertEqual(self.numbers(*run, *(*NARROW, *WIDE) * 3, "until <3000-", "wait 5"), [*range(1, 3001)])
+
+    def test_selection_and_search_stay_at_their_text(self):
+        states = self.play("run terminal.new", "until >", f"type echo {LONG}", "key enter", f"until \\n{LONG}", "wait 5", "key ctrl+f", "wait 5", "type 023-024", "wait 5", "state", *NARROW, "state", *WIDE, "state", extra=CMD)
+        self.assertEqual([state["shellSelected"] for state in states], ["023-024"] * 3)
+        self.assertEqual([state["shellFound"] for state in states], [[2, 2]] * 3)
+
+    def test_a_line_comes_back_whole_after_a_restart(self):
+        self.play_remembering(NARROW[0], "run terminal.new", "until >", "wait 20", f"type echo {LONG}", "key enter", r"until \n001-002", "wait 20", WIDE[0], "wait 5", extra=CMD)
+        again = self.play_remembering("wait 20", "later 1", "wait 20", "state", extra=CMD)[0]
+        self.assertIn(LONG, self.rows(again))
+
+
+class SignTest(FolderTest):
+    """Signs that the font of the terminal does not have."""
+
+    def test_signs_of_usual_tools_have_a_font(self):
+        state = self.play("run terminal.new", "until >", "type echo ✓ ✔ ✗ ❯ ➜ ⠋ ✅ ⚡ ✨ 🚀 ⚠️", "until 🚀 ⚠", "wait 30", "state", extra=CMD)[0]
+        self.assertIn("✓ ✔ ✗ ❯ ➜ ⠋ ✅ ⚡ ✨ 🚀", state["shell"])
+        self.assertEqual(state["shellMissingSigns"], 0)
+
+    def test_the_cursor_goes_over_signs_of_two_cells(self):
+        """The terminal of Windows says where the cursor goes, so both have to give a sign the same width."""
+        for sign in ("日本", "⚡", "✨🚀", "✓"):
+            with self.subTest(sign=sign):
+                state = self.play("run terminal.new", "until >", f"type echo {sign}xz", f"until >echo {sign}xz", "wait 5", "key leftarrow", "wait 5", "type y", "until xyz", "wait 5", "state", extra=CMD)[0]
+                self.assertTrue(state["shell"].endswith(f">echo {sign}xyz"), state["shell"])
+
+
+class SplitTest(FolderTest):
+    """Terminals side by side."""
+
+    def test_split_types_moves_and_ends(self):
+        two, left, narrow, one = self.play(
+            "run terminal.new", "until >", "type echo left-one", "key enter", r"until \nleft-one", "key ctrl+shift+5", "wait 20", "until >", "wait 5", "later 1", "wait 10", "state",
+            "key alt+leftarrow", "wait 10", "type echo again-left", "key enter", r"until \nagain-left", "state",
+            'drag "Edge between terminals" 700 900', "wait 5", "later 1", 'until "shellWidths":[45,93]', "state",
+            "run terminal.kill", "wait 10", "state", extra=CMD)
+        self.assertEqual((two["shells"], len(two["shellWidths"]), two["shellHasKeys"]), (2, 2, True))
+        self.assertNotIn("left-one", two["shell"])
+        self.assertLess(abs(two["shellWidths"][0] - two["shellWidths"][1]), 4)
+        self.assertIn("left-one", left["shell"])
+        self.assertLess(narrow["shellWidths"][0], narrow["shellWidths"][1])
+        self.assertEqual((one["shells"], len(one["shellWidths"]), one["shellHasKeys"]), (1, 1, True))
+        self.assertNotIn("left-one", one["shell"])
+
+    def test_menu_and_button_split_and_a_new_one_is_alone(self):
+        split, more, alone = self.play("run terminal.new", "until >", *MENU, 'click "Split Terminal"', "wait 10", "state", 'click "bottom/Split Terminal"', "wait 10", "state", "run terminal.new", "wait 10", "state", extra=CMD)
+        self.assertEqual([len(state["shellWidths"]) for state in (split, more, alone)], [2, 3, 1])
+
+    def test_split_comes_back_after_a_restart(self):
+        before = self.play_remembering("run terminal.new", "wait 10", "run terminal.new", "wait 10", "run terminal.split", "wait 20", 'drag "Edge between terminals" 700 900', "wait 5", "later 1", 'until "shellWidths":[45,93]', "state", extra=CMD)[0]
+        after = self.play_remembering("wait 10", "later 1", 'until "shellWidths":[45,93]', "state", extra=CMD)[0]
+        self.assertEqual((after["shells"], after["shellWidths"]), (3, before["shellWidths"]))
+
+
+class PlaceTest(FolderTest):
+    """A terminal comes back after a restart in the folder where its shell was."""
+
+    def go(self, shell, folder, *steps):
+        """Goes there in a new terminal, and returns the state of the next start."""
+        where = f'until "shellFolder":{json.dumps(self.place_of(folder), ensure_ascii=False)}'
+        self.play_remembering("run terminal.new", *steps, f'type cd "{folder}"', "key enter", where, "wait 5", extra=("--set", f"terminal.shell={shell}"))
+        return self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", extra=("--set", f"terminal.shell={shell}"))[0]
+
+    def place_of(self, folder):
+        return str(self.folder / folder).replace("\\", "/")
+
+    def check(self, shell, prompt, end):
+        # PowerShell keeps the lines that are typed in the history of the person, but none with this word.
+        folder = "secret ação 日本"
+        (self.folder / folder).mkdir()
+        after = self.go(shell, folder, f"until {prompt}")
+        self.assertEqual((after["shellFolder"], after["shellNotice"], after["shellNames"]), (self.place_of(folder), "", [shell]))
+        # What the new shell itself says, below the lines of before.
+        ready = self.play_remembering("run panel.output", "run panel.terminal", "run terminal.clear", "wait 20", f"until {end}", "state", extra=("--set", f"terminal.shell={shell}"))[0]
+        self.assertIn(end.replace(r"\n", "\n"), ready["shell"])
+
+    def test_command_prompt(self):
+        self.check("Command Prompt", ">", "secret ação 日本>")
+
+    def test_powershell(self):
+        self.check("PowerShell", ">", "secret ação 日本>")
+
+    @unittest.skipUnless(shutil.which("bash", path="C:/Program Files/Git/bin"), "There is no Git Bash")
+    def test_git_bash(self):
+        self.check("Git Bash", "$", r"secret ação 日本\n$")
+
+    def test_each_one_side_by_side_has_its_own(self):
+        for name in ("left", "right"):
+            (self.folder / name).mkdir()
+        self.play_remembering("run terminal.new", "until >", "type cd left", "key enter", "until left>", "run terminal.split", "wait 20", "until >", "type cd right", "key enter", "until right>", "wait 5", extra=CMD)
+        right, left = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "key alt+leftarrow", "wait 5", "state", extra=CMD)
+        self.assertEqual([right["shellFolder"], left["shellFolder"]], [self.place_of("right"), self.place_of("left")])
+
+    def test_a_folder_that_is_gone_says_so_until_the_person_types(self):
+        (self.folder / "gone").mkdir()
+        self.play_remembering("run terminal.new", "until >", "type cd gone", "key enter", "until gone>", "wait 5", extra=CMD)
+        remove(self.folder / "gone")
+        said, typed = self.play_remembering("run panel.output", "run panel.terminal", "wait 20", "state", "type x", "wait 5", "state", extra=CMD)
+        self.assertEqual((said["shellFolder"], said["shellProblem"]), (str(self.folder).replace("\\", "/"), ""))
+        self.assertIn("gone is gone, so this terminal opened in", said["shellNotice"])
+        self.assertEqual(typed["shellNotice"], "")
+
+    def test_a_drive_of_the_network_that_does_not_answer_does_not_hold_the_window(self):
+        self.play_remembering("run terminal.new", "until >", "wait 5", extra=CMD)
+        away = "//192.0.2.1/share/folder"  # an address that is only for documents, so nobody is there
+        kept = next(file for file in self.store.rglob("*.json") if '"terminals"' in file.read_text(encoding="utf-8"))
+        session = json.loads(kept.read_text(encoding="utf-8"))
+        session["terminals"]["list"][0]["folder"] = away
+        kept.write_text(json.dumps(session), encoding="utf-8")
+        opened, said = self.play_remembering("state", f'until "shellNotice":"{away}', "until >", "state", extra=CMD)
+        self.assertEqual((opened["shells"], opened["shellFolder"], opened["shellNotice"]), (1, away, ""))
+        self.assertEqual((said["shellFolder"], said["shellProblem"]), (str(self.folder).replace("\\", "/"), ""))
 
 
 def make_store_link(file, target):
@@ -164,7 +348,7 @@ class PowerShellTest(FolderTest):
     def test_a_64_bit_one_wins_over_an_old_one(self):
         old, new = self.install(self.old, 32), self.install(self.programs)
         self.assertEqual(self.opened()["shellProgram"].replace("/", "\\"), new)
-        shutil.rmtree(self.programs)
+        remove(self.programs)  # the program ends a moment after the editor
         self.assertEqual(self.opened()["shellProgram"].replace("/", "\\"), old)
 
     def test_a_package_of_the_store_is_found(self):
@@ -176,7 +360,7 @@ class PowerShellTest(FolderTest):
     def test_a_terminal_of_before_opens_without_its_program(self):
         self.install(self.old, 32)
         self.assertEqual(self.opened()["shellNames"], ["PowerShell"])
-        shutil.rmtree(self.old)
+        remove(self.old)
         after = self.opened()
         self.assertEqual((after["shellNames"], after["shellProblem"]), (["PowerShell"], ""))
         self.assertTrue(after["shellProgram"].lower().endswith("powershell.exe"), after["shellProgram"])

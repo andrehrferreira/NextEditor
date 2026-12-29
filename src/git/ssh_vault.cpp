@@ -5,9 +5,12 @@
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "platform/json_text.h"
 #include "platform/process.h"
+#include "platform/secret_text.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
+#include "ui/secret_field.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cctype>
@@ -29,16 +32,10 @@
 #include <windows.h>
 
 #include <bcrypt.h>
-#include <dpapi.h>
 #include <imgui_internal.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
-
-// Only the types, to clear the letters that a field keeps for its undo.
-namespace ImStb {
-#include "imstb_textedit.h"
-}
 
 namespace next {
 namespace {
@@ -68,43 +65,6 @@ constexpr unsigned long kBetweenTries = 10;
 /// A process, with when it began: Windows gives the number of one that ended to another.
 using ProcessKey = std::pair<DWORD, ULONGLONG>;
 
-/// Text that is cleared from memory when it goes away.
-struct Wiped {
-    Wiped() = default;
-    Wiped(const Wiped&) = delete;
-    Wiped& operator=(const Wiped&) = delete;
-    ~Wiped() { SecureZeroMemory(text.data(), text.capacity()); }
-
-    std::string text;
-};
-
-/// A passphrase in memory that Windows encrypts for this process only.
-class SshSecret {
-public:
-    explicit SshSecret(std::string_view text) : m_size(text.size()), m_data((text.size() / CRYPTPROTECTMEMORY_BLOCK_SIZE + 1) * CRYPTPROTECTMEMORY_BLOCK_SIZE) {
-        std::memcpy(m_data.data(), text.data(), text.size());
-        m_isSafe = CryptProtectMemory(m_data.data(), static_cast<DWORD>(m_data.size()), CRYPTPROTECTMEMORY_SAME_PROCESS);
-        if (!m_isSafe) SecureZeroMemory(m_data.data(), m_data.size()); // never kept in the clear
-    }
-    SshSecret(const SshSecret&) = delete;
-    SshSecret& operator=(const SshSecret&) = delete;
-    ~SshSecret() { SecureZeroMemory(m_data.data(), m_data.size()); }
-
-    bool IsSafe() const { return m_isSafe; }
-    size_t Size() const { return m_size; }
-    /// Appends the passphrase to a text that has room for it, so that no copy is left behind.
-    void AppendTo(Wiped& to) const {
-        std::vector<unsigned char> open = m_data;
-        if (m_isSafe && CryptUnprotectMemory(open.data(), static_cast<DWORD>(open.size()), CRYPTPROTECTMEMORY_SAME_PROCESS)) to.text.append(reinterpret_cast<const char*>(open.data()), m_size);
-        SecureZeroMemory(open.data(), open.size());
-    }
-
-private:
-    size_t m_size;
-    std::vector<unsigned char> m_data;
-    bool m_isSafe = false;
-};
-
 /// A passphrase counts from when it was typed. One that was typed later than now, or for longer than the longest time, does not.
 bool IsInTime(int64_t typed, int64_t until) {
     const int64_t now = Now();
@@ -115,7 +75,7 @@ bool IsInTime(int64_t typed, int64_t until) {
 struct Kept {
     /// The key as ssh named it.
     std::string key;
-    std::unique_ptr<SshSecret> secret;
+    std::unique_ptr<SecretText> secret;
     Clock::time_point until;
     /// When the person typed it, and until when it is kept, in seconds since 1970. Nothing changes them after.
     int64_t typed = 0;
@@ -143,25 +103,6 @@ std::string RandomHex(size_t bytes) {
     std::string text;
     for (const unsigned char each : random) text += std::format("{:02x}", each);
     return text;
-}
-
-/// Encrypts with the key that Windows has for this user, which no other user can use. Empty when Windows cannot.
-std::string Seal(Wiped& text) {
-    DATA_BLOB open{static_cast<DWORD>(text.text.size()), reinterpret_cast<BYTE*>(text.text.data())}, closed{};
-    if (!CryptProtectData(&open, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &closed)) return "";
-    std::string sealed(reinterpret_cast<const char*>(closed.pbData), closed.cbData);
-    LocalFree(closed.pbData);
-    return sealed;
-}
-
-/// Returns false when the text was not encrypted for this user, or was changed after.
-bool Unseal(std::string sealed, Wiped& text) {
-    DATA_BLOB closed{static_cast<DWORD>(sealed.size()), reinterpret_cast<BYTE*>(sealed.data())}, open{};
-    if (!CryptUnprotectData(&closed, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &open)) return false;
-    text.text.assign(reinterpret_cast<const char*>(open.pbData), open.cbData);
-    SecureZeroMemory(open.pbData, open.cbData);
-    LocalFree(open.pbData);
-    return true;
 }
 
 /// The next line of a text, which goes on after it.
@@ -383,31 +324,6 @@ std::vector<fs::path> KeysOfPerson() {
     return keys;
 }
 
-void WipeVector(ImVector<char>& text) {
-    if (text.Data) SecureZeroMemory(text.Data, static_cast<size_t>(text.Capacity));
-}
-
-/// ImGui keeps what a field had and the letters that came from the keyboard. Those of a passphrase are cleared.
-void WipeField(ImGuiID field) {
-    ImGuiContext& g = *GImGui;
-    if (g.ActiveId == field) ImGui::ClearActiveID();
-    if (ImGuiInputTextState& state = g.InputTextState; state.ID == field) {
-        WipeVector(state.TextA), WipeVector(state.TextToRevertTo), WipeVector(state.CallbackTextBackup);
-        state.TextLen = 0;
-        ClearInCrash(1, nullptr, 0);
-        if (state.Stb) SecureZeroMemory(state.Stb->undostate.undo_char, sizeof state.Stb->undostate.undo_char);
-    }
-    if (g.InputTextDeactivatedState.ID == field) WipeVector(g.InputTextDeactivatedState.TextA);
-    WipeVector(g.ClipboardHandlerData); // one that was pasted
-    ImVector<ImWchar>& letters = g.IO.InputQueueCharacters;
-    if (letters.Data) SecureZeroMemory(letters.Data, static_cast<size_t>(letters.Capacity) * sizeof(ImWchar));
-    // Those of the frames that went by. The ones that wait for the next frame stay.
-    for (int i = g.InputEventsQueue.Size; i < g.InputEventsQueue.Capacity; ++i)
-        if (g.InputEventsQueue.Data[i].Type == ImGuiInputEventType_Text) g.InputEventsQueue.Data[i].Text.Char = 0;
-    for (ImGuiInputEvent& event : g.InputEventsTrail)
-        if (event.Type == ImGuiInputEventType_Text) event.Text.Char = 0;
-}
-
 } // namespace
 
 /// A question of ssh, or of the person who unlocks a key first.
@@ -425,7 +341,7 @@ struct SshVault::Question {
     bool isDone = false;
     bool isSent = false;
     /// The answer to a question that is not a passphrase. Those are not kept.
-    std::unique_ptr<SshSecret> answer;
+    std::unique_ptr<SecretText> answer;
 };
 
 /// What the threads of the pipe and the window both use, under the mutex.
@@ -453,7 +369,7 @@ struct SshVault::Shared {
     std::deque<std::shared_ptr<Question>> questions;
     /// While ssh-keygen checks a typed passphrase: the secret that its nextaskpass carries, and the passphrase.
     std::string checkToken;
-    std::unique_ptr<SshSecret> checked;
+    std::unique_ptr<SecretText> checked;
     /// Lines for the log, which the window writes. Never with a passphrase.
     std::vector<std::pair<LogLevel, std::string>> notes;
     /// Open without sharing, so that nobody puts another program in the place of nextaskpass while the editor runs.
@@ -541,7 +457,7 @@ private:
                 kept.insert(std::move(known));
                 continue;
             }
-            Kept taken{key, std::make_unique<SshSecret>(passphrase), Clock::now() + std::chrono::seconds(until - Now()), typed, until, {}, true};
+            Kept taken{key, std::make_unique<SecretText>(passphrase), Clock::now() + std::chrono::seconds(until - Now()), typed, until, {}, true};
             if (!taken.secret->IsSafe()) continue;
             Note(LogLevel::Info, std::format("SSH key {} is unlocked until {}, from another window or from before", FileName(key), ClockText(until)));
             kept.insert_or_assign(KeyName(key), std::move(taken));
@@ -812,7 +728,9 @@ bool SshVault::IsAsking() const {
 std::string SshVault::State() const {
     const std::scoped_lock lock(m_shared->mutex);
     const auto kept = std::ranges::count_if(m_shared->kept, [](const auto& each) { return each.second.IsCurrent(); });
-    return std::format("\"sshKept\":{},\"sshAsks\":{}", kept, m_question != nullptr || !m_shared->questions.empty());
+    const std::string question = m_question ? m_question->program + ": " + m_question->asked : "";
+    return std::format("\"sshKept\":{},\"sshAsks\":{},\"sshQuestion\":{},\"sshEnded\":{},\"sshProblem\":{}", kept, m_question != nullptr || !m_shared->questions.empty(), Quoted(question),
+                       m_question && m_question->isDone, Quoted(m_question ? m_problem : ""));
 }
 
 void SshVault::AskToUnlock() {
@@ -936,7 +854,7 @@ bool SshVault::Send() {
     {
         const std::scoped_lock lock(m_shared->mutex);
         m_shared->checkToken = token;
-        m_shared->checked = std::make_unique<SshSecret>(typed);
+        m_shared->checked = std::make_unique<SecretText>(typed);
     }
     m_problem.clear();
     m_checking.Start([shared = m_shared, file, token] {
@@ -957,13 +875,13 @@ void SshVault::Answer(bool isSent) {
     if (isSent && question.isPassphrase) {
         const float hours = std::clamp(GetSettings().Number("ssh.unlock-hours"), 0.001f, 24.0f);
         const int64_t seconds = std::max<int64_t>(static_cast<int64_t>(hours * 3600), 1), now = Now();
-        Kept kept{question.key, std::make_unique<SshSecret>(typed), Clock::now() + std::chrono::seconds(seconds), now, now + seconds, {}, false};
+        Kept kept{question.key, std::make_unique<SecretText>(typed), Clock::now() + std::chrono::seconds(seconds), now, now + seconds, {}, false};
         if (!kept.secret->IsSafe()) m_shared->Note(LogLevel::Error, "Windows could not protect the passphrase in memory, so it was not kept");
         else {
             m_shared->Note(LogLevel::Info, std::format("SSH key {} unlocked until {}", FileName(question.key), ClockText(kept.untilClock)));
             m_shared->Change([&] { m_shared->kept.insert_or_assign(KeyName(question.key), std::move(kept)); });
         }
-    } else if (isSent) question.answer = std::make_unique<SshSecret>(typed);
+    } else if (isSent) question.answer = std::make_unique<SecretText>(typed);
     m_shared->Drop(m_question);
 }
 

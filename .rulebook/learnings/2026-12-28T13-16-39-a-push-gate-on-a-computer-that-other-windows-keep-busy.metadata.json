@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-28T13-16-39-a-push-gate-on-a-computer-that-other-windows-keep-busy",
+  "title": "A push gate on a computer that other windows keep busy",
+  "content": "Cause: the pre-push gate ran while other project windows used 60% of the processor; three groups of tests that depend on time failed, and five agents plus the approved update stood still for it. Fix: look at the load and at who causes it before the push; when it is busy, keep the tested build in its own folder (zig-out/ready), let the agents write again, and do the update apart from the push. Run the failed classes alone to tell a fault from the load.",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-28T13:16:39.575Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-28T13:16:39.575Z",
+  "technique": "coordination",
+  "check": "Before git push: the processor is below about 40% and no other window runs builds; otherwise the push waits and the agents do not."
+}

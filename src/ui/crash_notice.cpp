@@ -9,7 +9,7 @@ namespace next {
 
 void DrawCrashNotice(App& app) {
     if (!app.crash) return;
-    constexpr const char* kTitle = "The editor closed because of an error";
+    constexpr const char* kTitle = "The editor did not close well the last time";
     if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSize({Px(620), 0});
@@ -21,7 +21,7 @@ void DrawCrashNotice(App& app) {
         ImGui::TextWrapped("%s", app.crash->where.c_str());
         ImGui::PopStyleColor();
         ImGui::Spacing();
-        Muted("The report has the calls, the log and a dump for the debugger. It stays on this computer.");
+        Muted("The report has what was running, the log and what Windows says. It stays on this computer.");
         ImGui::Spacing();
         if (TextButton(icon::kFolderOpen, "Open the report", true)) app.host.OpenFolder(app.crash->folder);
         ImGui::SameLine();

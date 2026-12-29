@@ -87,14 +87,18 @@ private:
     Asked DrawList(Assistant& assistant, float left, float bottom, float width);
     Asked DrawField(App& app, Assistant& assistant, float width);
     Asked DrawFooter(App& app, Assistant& assistant, float width);
-    void DrawModelMenu(Assistant& assistant);
+    void DrawModelMenu(App& app, Assistant& assistant);
     void DrawModeMenu(Assistant& assistant);
     void DrawContext(Assistant& assistant, Asked& asked);
     void HandlePaste(App& app, Assistant& assistant);
+    /// Puts a pasted picture in the conversation where it was pasted, once it is read.
+    void TakePasted(App& app, Assistant& assistant);
     void Change(std::string& text, Edit edit);
 
     MentionFiles m_files;
     std::vector<Item> m_items;
+    /// The name of a model of OpenRouter that the person types.
+    std::string m_otherModel;
     /// The search that the list answers, to make it again only when it changes.
     std::string m_query;
     size_t m_known = 0;
@@ -116,6 +120,12 @@ private:
     bool m_dropsTab = false;
     Later<std::vector<std::filesystem::path>> m_picked;
     Later<std::filesystem::path> m_pickedFolder;
+    /// A picture of the clipboard that is being read, and the tab of its conversation.
+    Later<std::optional<Attachment>> m_pasted;
+    std::string m_pastedIn;
+    double m_pasteGivesUp = 0;
+    /// The person sent the message meanwhile, so it goes with the picture.
+    bool m_sendsPasted = false;
 };
 
 } // namespace next

@@ -23,7 +23,7 @@ std::vector<WindowsEvent> ParseWindowsLog(std::string_view text, const std::stri
 
 /// The time now, in the form of the events and of the recorder.
 std::string TimeText();
-/// The same, this many seconds before a time. Empty when it is not a time.
+/// The same, this many seconds before a time, or after it when they are below 0. Empty when it is not a time.
 std::string TimeBefore(const std::string& time, int seconds);
 
 } // namespace next

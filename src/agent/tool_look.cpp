@@ -6,6 +6,7 @@
 #include "platform/host.h"
 #include <algorithm>
 #include <format>
+#include <ranges>
 #include <imgui.h>
 
 namespace next {
@@ -125,10 +126,23 @@ ToolLook LookOf(const App& app, const ToolUse& tool, const Json& input) {
         const auto [server, own] = ServerTool(tool.name);
         look.name = server, look.what = own;
     } else {
+        look.isGuess = true;
         for (const auto& [field, value] : input.items())
             if (value.is_string() && look.what.empty()) look.what = FirstLine(value.get<std::string>());
     }
     return look;
+}
+
+std::string DoingOf(const App& app, const RunningAgent& agent, const ChatEntry* entry, bool isForPerson) {
+    if (agent.isStopping) return "Stopping...";
+    if (entry)
+        for (const ChatEntry& step : entry->tool.steps | std::views::reverse) {
+            if (step.kind != ChatEntry::Kind::Tool) continue;
+            if (step.tool.state == ToolUse::State::Asking) return "Waits for your answer";
+            const ToolLook look = LookOf(app, step.tool, step.tool.input);
+            return look.what.empty() || (look.isGuess && !isForPerson) ? look.name : look.name + "  " + look.what;
+        }
+    return agent.doing.empty() ? "Starting..." : agent.doing;
 }
 
 std::vector<DiffLine> ChangeOf(const App& app, const ToolUse& tool, const Json& input) {

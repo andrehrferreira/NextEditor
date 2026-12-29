@@ -1,0 +1,135 @@
+#pragma once
+#include "platform/web_send.h"
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// What every AI service has to have. An adapter is one file with functions that do not touch the network: they write a request and
+/// read an answer. See docs/specs/ai-services.md.
+namespace next::services {
+
+enum class Kind { Image, Model3d, Speech, Sound, Chat, Judge };
+
+struct KindWords {
+    Kind kind;
+    /// In the files and the messages.
+    const char* id;
+    /// For the person.
+    const char* title;
+    /// The services in the order to begin with.
+    std::vector<const char*> order;
+};
+const std::vector<KindWords>& Kinds();
+const KindWords& WordsOf(Kind kind);
+
+/// What somebody asked for.
+struct Work {
+    struct Picture {
+        /// Such as "image/png".
+        std::string type;
+        std::string bytes;
+        /// Its name at the service, when that takes pictures before the work.
+        std::string handle = {};
+    };
+    Kind kind = Kind::Image;
+    std::string prompt = {};
+    /// Such as "1024x1024", empty for what the service likes.
+    std::string size = {};
+    /// Of the file, as FormatOfName gives it.
+    std::string format = "png";
+    std::vector<Picture> from = {};
+    /// Who speaks, as the service names it. Empty for the usual one.
+    std::string voice = {};
+    /// How long a sound is, 0 for what the service likes.
+    double seconds = 0;
+    /// Given by the host, by the choice of the person for this service.
+    std::string model = {};
+};
+
+/// What an answer of a service means. The host does the rest, the same for all of them.
+enum class Answer {
+    Done,
+    /// It goes on there. `handle` is its name.
+    Working,
+    /// The credit or the plan ended.
+    Empty,
+    /// The limit of the moment.
+    Slow,
+    /// The content or the parameters.
+    Refused,
+    BadKey,
+    /// No answer, or one that nobody knows.
+    Broken,
+};
+
+struct Outcome {
+    Answer answer = Answer::Broken;
+    /// For the person and for the session, in the words of the service.
+    std::string reason = {};
+    /// When the credit or the limit is back, or when to look again, in seconds since 1970. 0 when the service does not say.
+    int64_t until = 0;
+    /// Broken: something may have been made there, and paid, so it is not asked for again.
+    bool mayBeMade = false;
+    /// Broken: what went on there ended without a result, so there is nothing more to look at.
+    bool isOver = false;
+    std::string handle = {};
+    /// As the service tells it, such as "30 credits".
+    std::string cost = {};
+    struct Result {
+        std::string bytes = {};
+        /// Where to get it, when the answer did not have it.
+        std::string address = {};
+    };
+    std::vector<Result> results = {};
+};
+
+/// What is left at a service.
+struct Credit {
+    /// "1200 credits".
+    std::string words = {};
+    double left = 0;
+    bool isKeyWrong = false;
+};
+
+struct Service {
+    const char* id;
+    const char* name;
+    /// What it is good for, also before there is an adapter for it.
+    std::vector<Kind> kinds;
+    /// What the adapter below can do.
+    std::vector<Kind> ready = {};
+    /// "https://api.example.com/": where its key may go, and the first one is where its requests go.
+    std::vector<std::string> addresses = {};
+    /// It works without a key too.
+    bool isKeyOptional = false;
+    /// The model of each kind, until the person says another one.
+    std::map<Kind, const char*> models = {};
+    /// The most pictures that it takes to start from.
+    size_t mostPictures = 0;
+    WebRequest (*begin)(const Service& service, const Work& work) = nullptr;
+    /// Asks how something is that goes on there. Null when the first answer is the result.
+    WebRequest (*look)(const Service& service, const std::string& handle) = nullptr;
+    /// Sends a picture before the work, for a service that takes none inside of the request. The name that it gets there is the
+    /// `handle` of the outcome.
+    WebRequest (*upload)(const Service& service, const Work::Picture& picture) = nullptr;
+    Outcome (*read)(const WebReply& reply, int64_t now) = nullptr;
+    /// Asks what is left, which costs nothing. Null when the service does not tell.
+    WebRequest (*balance)(const Service& service) = nullptr;
+    /// Nothing when the answer does not say.
+    std::optional<Credit> (*credit)(const WebReply& reply) = nullptr;
+
+    bool Can(Kind kind) const;
+};
+
+/// All that the editor knows of, with and without an adapter.
+std::vector<Service> KnownServices();
+const Service* Find(const std::vector<Service>& services, std::string_view id);
+
+/// The name of the key of a service, as in `{key}` of a header.
+inline constexpr const char* kKeyName = "key";
+
+} // namespace next::services

@@ -1,8 +1,11 @@
 #include "app/commands.h"
 #include "app/app.h"
 #include "app/panels.h"
+#include "browser/browser.h"
+#include "code/editor_picture.h"
 #include "code/editor_preview.h"
 #include "platform/host.h"
+#include "services_page/services_page.h"
 #include "settings/settings.h"
 #include "settings/vscode_import.h"
 #include "terminal/terminal.h"
@@ -99,6 +102,12 @@ void Zoom(int direction) {
     if (next) settings.Of(layer)[kId] = *next;
 }
 
+/// The picture that the mouse is over takes the zoom while it has the keyboard. Everywhere else it is of the whole window.
+void ZoomHere(App& app, int direction) {
+    if (PictureEditor* picture = dynamic_cast<PictureEditor*>(app.ActiveEditor()); picture && picture->TakesZoom()) picture->Zoom(direction);
+    else Zoom(direction);
+}
+
 void SaveAll(App& app) {
     for (size_t i = 0; i < app.documents.size(); ++i)
         if (const std::shared_ptr<Editor> editor = app.documents[i].editor; editor && editor->IsDirty() && editor->CanSave()) editor->Save(app);
@@ -122,9 +131,9 @@ std::vector<Command> BuildCommands() {
         TabCommand("view.previous-tab", "Previous Editor", icon::kArrowUp, kCtrl | kShift | ImGuiKey_Tab, [](size_t count) { return count - 1; }),
         BlockCommand("view.side", "Toggle Primary Side Bar", icon::kPanelLeft, kCtrl | ImGuiKey_B, &Panels::side),
         BlockCommand("view.bottom", "Toggle Panel", icon::kPanelBottom, kCtrl | ImGuiKey_J, &Panels::bottom),
-        {"view.zoom-in", "Zoom In", icon::kPlus, kCtrl | ImGuiKey_Equal, [](App&) { Zoom(1); }, {}, {}},
-        {"view.zoom-out", "Zoom Out", icon::kMinus, kCtrl | ImGuiKey_Minus, [](App&) { Zoom(-1); }, {}, {}},
-        {"view.zoom-reset", "Reset Zoom", icon::kRotateCcw, kCtrl | ImGuiKey_0, [](App&) { Zoom(0); }, {}, {}},
+        {"view.zoom-in", "Zoom In", icon::kPlus, kCtrl | ImGuiKey_Equal, [](App& app) { ZoomHere(app, 1); }, {}, {}},
+        {"view.zoom-out", "Zoom Out", icon::kMinus, kCtrl | ImGuiKey_Minus, [](App& app) { ZoomHere(app, -1); }, {}, {}},
+        {"view.zoom-reset", "Reset Zoom", icon::kRotateCcw, kCtrl | ImGuiKey_0, [](App& app) { ZoomHere(app, 0); }, {}, {}},
         {"view.split-right", "Split Editor Right", icon::kPanelRight, kCtrl | ImGuiKey_Backslash, [](App& app) { app.SplitActive(Side::Right); }, {}, {}},
         {"view.split-down", "Split Editor Down", icon::kPanelBottom, 0, [](App& app) { app.SplitActive(Side::Down); }, {}, {}},
         {"view.close-group", "Close Editor Group", icon::kX, 0, [](App& app) { app.CloseGroup(app.activeGroup); },
@@ -141,10 +150,12 @@ std::vector<Command> BuildCommands() {
         PanelCommand("panel.output", "Output", icon::kScrollText, kCtrl | kShift | ImGuiKey_U, BottomTab::Output),
         PanelCommand("panel.terminal", "Terminal", icon::kSquareTerminal, kCtrl | ImGuiKey_GraveAccent, BottomTab::Terminal),
         {"terminal.new", "Terminal: New Terminal", icon::kPlus, kCtrl | kShift | ImGuiKey_GraveAccent, NewTerminal, {}, {}},
+        {"terminal.split", "Terminal: Split Terminal", icon::kSquareSplitHorizontal, kCtrl | kShift | ImGuiKey_5, SplitTerminal, {}, {}},
         {"terminal.find", "Terminal: Find", icon::kSearch, 0, FindInTerminal, [](const App&) { return HasTerminal(); }, {}},
         {"terminal.clear", "Terminal: Clear", icon::kEraser, 0, ClearTerminal, [](const App&) { return HasTerminal(); }, {}},
         {"terminal.kill", "Terminal: Kill Terminal", icon::kTrash2, 0, KillTerminal, [](const App&) { return HasTerminal(); }, {}},
         {"tools.plugins", "Plugins", icon::kPuzzle, kCtrl | kShift | ImGuiKey_X, [](App& app) { app.OpenDocument("Plugins"); }, {}, {}},
+        {"tools.services", "AI Services", icon::kSparkles, 0, [](App& app) { app.OpenDocument(kServicesDocument); }, {}, {}},
         {"mods.new", "Mods: New Mod", icon::kFilePlus, 0, [](App& app) { app.mods.Make(app); }, [](const App& app) { return !app.mods.Folder(app).empty(); }, {}},
         {"mods.folder", "Mods: Open Folder", icon::kFolderOpen, 0, [](App& app) { app.mods.OpenFolder(app); }, [](const App& app) { return !app.mods.Folder(app).empty(); }, {}},
         {"mods.reload", "Mods: Reload All", icon::kRefreshCw, 0, [](App& app) { app.mods.ReloadAll(); }, [](const App& app) { return !app.mods.all.empty(); }, {}},
@@ -155,10 +166,12 @@ std::vector<Command> BuildCommands() {
         {"git.push-stop", "Git: Stop Push", icon::kCircleStop, 0, [](App& app) { app.push.Stop(); }, [](const App& app) { return app.push.IsRunning(); }, {}},
         {"ssh.unlock", "Unlock SSH Key...", icon::kLockKeyholeOpen, 0, [](App& app) { app.ssh.AskToUnlock(); }, [](const App& app) { return app.ssh.IsOpen(); }, {}},
         {"ssh.lock", "Lock SSH Key", icon::kLockKeyhole, 0, [](App& app) { app.ssh.Lock(app); }, [](const App& app) { return app.ssh.IsUnlocked(); }, {}},
-        {"tools.reports", "Open Logs and Crash Reports", icon::kFolderOpen, 0, [](App& app) { app.host.OpenFolder(app.reports); }, {}, {}},
+        {"tools.reports", "Show the Reports", icon::kFolderOpen, 0, [](App& app) { app.host.OpenFolder(app.reports); }, {}, {}},
+        {"browser.connect", "Browser: Connect Chrome", icon::kGlobe, 0, browser::Connect, {}, {}},
         {"app.restart", "Restart Editor", icon::kRotateCcw, 0, [](App& app) { app.updates.Restart(app); }, {}, {}},
         {"agent.focus", "Agent: Focus Input", icon::kMessageSquare, kAlt | ImGuiKey_Y, [](App& app) { app.chat.Focus(app); }, {}, {}},
         {"agent.new", "Agent: New Conversation", icon::kPlus, kAlt | kShift | ImGuiKey_Y, [](App& app) { app.chat.New(), app.chat.Focus(app); }, {}, {}},
+        {"agent.trust", "Agent: Trust This Folder", icon::kCheck, 0, [](App& app) { app.chat.AskTrust(); }, [](const App& app) { return app.HasFolder() && !app.chat.IsTrusted(); }, {}},
         {"agent.mention", "Agent: Mention Selection", icon::kFileText, kAlt | ImGuiKey_K, [](App& app) { app.chat.Mention(app); }, HasDocument, {}},
         {"agent.fix", "Agent: Fix Problems", icon::kBug, 0, [](App& app) { app.chat.Fix(app); }, {}, {}},
         {"markdown.preview", "Markdown: Open Preview", icon::kEye, kCtrl | kShift | ImGuiKey_V, TogglePreview, CanPreview, {}},

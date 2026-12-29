@@ -11,6 +11,8 @@ inline constexpr unsigned long kAborted = 0xE0555A02;
 
 /// Starts of the lines of crash.txt that are read back.
 inline constexpr std::string_view kWhat = "What:    ";
+/// Start of the first one in the report of a window that did not answer.
+inline constexpr std::string_view kStopped = "The window stopped answering";
 inline constexpr std::string_view kWhere = "Where:   ";
 
 } // namespace next

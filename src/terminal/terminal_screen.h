@@ -2,6 +2,7 @@
 #include <compare>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,7 +16,8 @@ struct TerminalCell {
     uint32_t color = 0;
     uint32_t back = 0;
     bool isUnderlined = false;
-    /// The right half of the letter before it, which is two cells wide.
+    /// Not a letter of the text: the right half of the wide one before it, or with the letter 0 the end of a row where a
+    /// wide one did not fit.
     bool isContinued = false;
 };
 
@@ -42,7 +44,18 @@ public:
     TerminalScreen(int columns, int rows, size_t keptRows);
 
     void Write(std::string_view text);
+    /// Wraps the lines again: those that did not fit are joined when they do. What a program of the whole screen drew is only
+    /// cut, because it draws again. The rows that the terminal of Windows drops from its screen are the ones that leave this one.
     void Resize(int columns, int rows);
+    /// The same, at the place of the text where the terminal of Windows has the new size: it draws its whole screen again
+    /// there, and what comes before is still for the old one.
+    void ResizeAtRedraw(int columns, int rows) { m_resize = {columns, rows}; }
+    bool IsResizing() const { return m_resize.has_value(); }
+    /// Does not wait longer for the screen to be drawn.
+    void FinishResize() { if (m_resize) Resize(m_resize->first, m_resize->second); }
+    /// Places that stay at their letter when the rows change. Whoever shows the terminal puts them here and takes them back.
+    std::vector<TerminalPlace> marks;
+
     /// What the program asked the terminal and has to receive, such as the place of the cursor. Empties it.
     std::string TakeAnswers() { return std::exchange(m_answers, {}); }
 
@@ -58,6 +71,8 @@ public:
     bool ShowsCursor() const { return m_showsCursor; }
     /// The program gave itself a title.
     const std::string& Title() const { return m_title; }
+    /// The folder where the program says that it is, as text. Empty when it never said it.
+    const std::string& Folder() const { return m_folder; }
     /// The arrows have to be sent in their second form.
     bool HasApplicationKeys() const { return m_hasApplicationKeys; }
     /// A paste has to be marked, so that the program does not run its lines.
@@ -69,9 +84,9 @@ public:
     /// for nothing.
     int MouseWanted() const { return m_hasLongMouse ? m_mouse : 0; }
     /// Forgets the rows that left the screen.
-    void ForgetPast() { m_forgotten += m_past.size(), m_past.clear(); }
+    void ForgetPast() { m_forgotten += m_past.size(), m_past.clear(), m_isPastBroken = false; }
 
-    /// The letters of a row, without the spaces at the end.
+    /// The letters of a row, without the spaces at the end of its line.
     std::string TextOf(size_t index) const;
 
 private:
@@ -108,6 +123,11 @@ private:
     TerminalCell Blank() const;
     TerminalRow BlankRow() const { return {std::vector<TerminalCell>(static_cast<size_t>(m_columns), Blank()), false}; }
     void Keep(TerminalRow row);
+    void ForgetOldest();
+    /// Keeps the rows that left the screen of Windows by text that nobody had seen before it was drawn again.
+    void KeepDrawnOver();
+    /// Wraps the last line of the past again. Its rows had two widths, because a part of it was still on the screen.
+    void JoinLastOfPast();
     std::vector<TerminalCell>& Cells(int row) { return m_screen[static_cast<size_t>(row)].cells; }
 
     int m_columns;
@@ -118,6 +138,14 @@ private:
     /// The usual screen, while a program has the whole of it.
     std::vector<TerminalRow> m_saved;
     size_t m_forgotten = 0;
+    /// The last line of the past goes on in the screen, and was wrapped without that part.
+    bool m_isPastBroken = false;
+    /// The size that the terminal of Windows was asked for, until it draws with it.
+    std::optional<std::pair<int, int>> m_resize;
+    /// The rows above the cursor when the terminal of Windows began to draw its screen again, until that is done.
+    std::vector<TerminalRow> m_drawnOver;
+    /// The cursor was hidden and nothing was written since, as before the whole screen is drawn again.
+    bool m_mayRedraw = false;
     int m_row = 0;
     int m_column = 0;
     int m_savedRow = 0;
@@ -129,6 +157,7 @@ private:
     State m_state = State::Text;
     std::string m_text;
     std::string m_title;
+    std::string m_folder;
     std::string m_answers;
     std::vector<int> m_numbers;
     char m_mark = 0;

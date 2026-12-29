@@ -16,18 +16,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr const char* kAgents = "subagents";
 constexpr uintmax_t kEnd = 256 * 1024;
 constexpr size_t kLongestTitle = 120;
 /// Letters of a title made from a message, as a tab and the list have room for.
 constexpr size_t kShortTitle = 40;
-
-/// The folder of a conversation has the whole path of its project in its name, so the file can pass the 260 letters of
-/// Windows. What starts like this has no such end.
-fs::path LongPath(const fs::path& path) {
-    std::error_code problem;
-    const std::wstring whole = fs::absolute(path, problem).lexically_normal().make_preferred().wstring();
-    return whole.empty() || whole.starts_with(L"\\\\") ? path : fs::path(L"\\\\?\\" + whole);
-}
 
 /// Part of a file. What was asked for beyond its end is not there.
 std::string ReadPart(std::ifstream& file, uintmax_t from, uintmax_t size) {
@@ -92,15 +85,6 @@ struct Titles {
     std::string Best() const { return !given.empty() || !made.empty() ? TitleFrom(!given.empty() ? given : made) : ShortTitle(!first.empty() ? first : last); }
 };
 
-/// The name that Claude Code gives to the folder of the conversations of a folder.
-std::string ProjectName(const fs::path& folder) {
-    std::string name = PathText(fs::path(folder).lexically_normal());
-    while (name.size() > 3 && name.ends_with('/')) name.pop_back();
-    for (char& letter : name)
-        if (!std::isalnum(static_cast<unsigned char>(letter))) letter = '-';
-    return name;
-}
-
 /// The folders of the account that belong to this one. A long name is cut by Claude Code, with letters of its own at the end.
 std::vector<fs::path> ProjectFolders(const fs::path& account, const fs::path& folder) {
     constexpr size_t kWholeName = 200;
@@ -153,6 +137,20 @@ std::vector<Json> LastBranch(std::vector<Json> records) {
 
 } // namespace
 
+fs::path LongPath(const fs::path& path) {
+    std::error_code problem;
+    const std::wstring whole = fs::absolute(path, problem).lexically_normal().make_preferred().wstring();
+    return whole.empty() || whole.starts_with(L"\\\\") ? path : fs::path(L"\\\\?\\" + whole);
+}
+
+std::string ProjectName(const fs::path& folder) {
+    std::string name = PathText(fs::path(folder).lexically_normal());
+    while (name.size() > 3 && name.ends_with('/')) name.pop_back();
+    for (char& letter : name)
+        if (!std::isalnum(static_cast<unsigned char>(letter))) letter = '-';
+    return name;
+}
+
 std::vector<PastConversation> ListConversations(const AccountFolders& accounts, const fs::path& folder) {
     std::vector<PastConversation> all;
     for (const auto& [id, account] : accounts) {
@@ -192,6 +190,23 @@ fs::path FindConversation(const fs::path& account, const std::string& session) {
         if (fs::is_regular_file(file, missing)) return file;
     }
     return {};
+}
+
+fs::path FileOfAgent(const fs::path& conversation, const std::string& agent) { return conversation.parent_path() / conversation.stem() / kAgents / PathFrom("agent-" + agent + ".jsonl"); }
+
+fs::path NextFile(const fs::path& file, const fs::path& account, const std::string& session) { return LongPath(account / "projects") / file.parent_path().filename() / PathFrom(session + ".jsonl"); }
+
+void BringAgents(const fs::path& from, const fs::path& to) {
+    const fs::path old = from.parent_path() / from.stem() / kAgents, own = to.parent_path() / to.stem() / kAgents;
+    std::error_code problem;
+    for (fs::recursive_directory_iterator each(old, problem), end; !problem && each != end; each.increment(problem)) {
+        std::error_code missed; // one that does not come along does not keep the others
+        if (!each->is_regular_file(missed)) continue;
+        const fs::path place = own / each->path().lexically_relative(old);
+        fs::create_directories(place.parent_path(), missed);
+        fs::create_hard_link(each->path(), place, missed);
+        if (missed) fs::copy_file(each->path(), place, fs::copy_options::skip_existing, missed);
+    }
 }
 
 std::string ShortTitle(std::string_view text) {

@@ -28,6 +28,8 @@ bool IsInFront(const App& app, BottomTab tab);
 void DrawUnsaved(App& app);
 /// Tells, after the editor opens again, what closed it and where the report is.
 void DrawCrashNotice(App& app);
+/// Tells which program of the agents was ended to keep the computer working, and why, until somebody closes it.
+void DrawGuardNotice(App& app);
 /// Search over files and commands, opened with Ctrl+P and Ctrl+Shift+P.
 void DrawPalette(App& app);
 /// The whole window: title bar, activity bar, side bar, documents, panel below, agent and status bar.

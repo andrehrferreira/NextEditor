@@ -1,0 +1,85 @@
+#pragma once
+#include "nexthost/part.h"
+#include "nexthost/services/choices.h"
+#include "nexthost/services/jobs.h"
+#include "nexthost/services/keys.h"
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace next::services {
+
+/// The AI services as a part of the host: the keys, the order of the person, and the work that is being made. See
+/// docs/specs/ai-services.md.
+class Services : public HostPart {
+public:
+    std::vector<HostOperation> Operations() override;
+    void Open(HostBase& host) override;
+    void Update(HostBase& host) override;
+    bool IsBusy() const override { return m_jobs && m_jobs->IsBusy(); }
+    void Describe(Json& status) const override;
+    void Close(HostBase& host) override { Write(host); }
+
+private:
+    /// What the threads that wait for a service give back.
+    struct Arrived {
+        std::mutex mutex;
+        std::vector<std::function<void()>> all;
+    };
+
+    /// The operations of a session.
+    std::vector<HostOperation> Tools();
+    /// The operations of the page.
+    std::vector<HostOperation> OfPage();
+    /// The tool of a kind of work that makes files.
+    HostOperation Maker(Kind kind, const char* name, const char* description, const char* parameters, std::vector<std::string> required);
+    std::optional<Json> Make(HostBase& host, HostCall& call, Kind kind);
+    std::optional<Json> WaitForJob(HostCall& call) const;
+    /// The jobs of a project, with those that ended a short time ago.
+    Json JobsOf(const std::string& folder) const;
+    Json Standings() const;
+    /// All that the page shows. Never a key.
+    Json Board() const;
+    /// The service of a request, which throws when there is none.
+    const Service& Named(const HostCall& call) const;
+
+    /// A host that nobody sees has only the services that its check stands for, on this computer.
+    void TakeStandIns(const std::filesystem::path& file);
+    void Send(HostBase& host, const Service& service, WebRequest request, std::function<void(Outcome)> done);
+    /// Does `work` on a thread of its own, with the keys of the service, and what it returns in an Update.
+    void Run(HostBase& host, const Service& service, std::function<std::function<void()>(const WebKeys&)> work);
+    /// Asks the services what is left, while somebody looks at the page and not more often than it changes.
+    void LookAtCredits(HostBase& host);
+    void TakeCredit(HostBase& host, const Service& service, const std::optional<Credit>& credit, double askedAt);
+    void Tell(HostBase& host, const char* kind, const std::string& text, const Service& service, const Job* job) const;
+    void Write(HostBase& host);
+    /// Goes on with the jobs of the host before this one.
+    void Resume(HostBase& host);
+
+    std::vector<Service> m_services = KnownServices();
+    Choices m_choices;
+    KeyBook m_keys;
+    std::unique_ptr<Jobs> m_jobs;
+    /// What services/jobs.json has.
+    std::string m_kept;
+    /// What is left at each service, as it said last.
+    struct Left {
+        std::optional<Credit> credit;
+        /// In steady seconds. 0 asks again.
+        double askedAt = 0;
+        bool isAsking = false;
+    };
+    std::map<std::string, Left> m_left;
+    /// Until when the page counts as looked at, in steady seconds.
+    double m_watchedUntil = 0;
+    std::shared_ptr<Arrived> m_arrived = std::make_shared<Arrived>();
+    /// The last board, and a number that changes with it.
+    Json m_board;
+    long long m_version = 0;
+};
+
+} // namespace next::services

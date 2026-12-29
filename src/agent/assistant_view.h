@@ -1,5 +1,6 @@
 #pragma once
 #include "agent/accounts_page.h"
+#include "agent/spending_page.h"
 #include "agent/composer.h"
 #include "agent/draw_entries.h"
 #include "agent/history_list.h"
@@ -35,7 +36,7 @@ public:
     std::string State() const;
 
 private:
-    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent };
+    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending };
     /// What the screen remembers of each conversation.
     struct Place {
         TextPage page;
@@ -58,6 +59,8 @@ private:
         std::optional<size_t> workGoal;
         /// Whose steps the work shows: all when empty, "" for those of the conversation, or the name of one agent.
         std::optional<std::string> workOwner;
+        /// The agents with a chip over the steps, in the order in which they came.
+        std::vector<std::string> workChips;
     };
 
     void DrawHeader(App& app, Assistant& assistant);
@@ -74,7 +77,7 @@ private:
     void DrawWorkColumn(App& app, Assistant& assistant, Place& place);
     /// The steps of all the turns, one title for each message of the person.
     void DrawWork(App& app, Assistant& assistant, Place& place, float height);
-    /// Over the steps: all of them, those of the conversation, or those of one agent.
+    /// Over the steps: all of them, those of the conversation, or those of one agent that works now.
     void DrawWorkFilter(Conversation& tab, Place& place, float width);
     /// If the work has room for a column of its own, at this width of the panel.
     static bool IsWide(float width);
@@ -113,6 +116,7 @@ private:
     Composer m_composer;
     QuestionBox m_question;
     AccountsPage m_accounts;
+    SpendingPage m_spending;
     HistoryList m_history;
     PictureShelf m_pictures;
     Page m_page = Page::Chat;
@@ -124,6 +128,8 @@ private:
     bool m_hasColumn = false;
     /// Share of the column that the agents have over the steps, which the person moves with the line between them.
     float m_agentsShare = 0.5f;
+    /// The name of a model of OpenRouter that the person types.
+    std::string m_otherModel;
     /// The use of the tool that started the agent whose conversation is open.
     std::string m_agent;
     /// What is in it, for the checks of the editor.

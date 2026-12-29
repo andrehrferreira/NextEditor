@@ -2,6 +2,7 @@
 #include "agent/assistant.h"
 #include "app/editor.h"
 #include "app/groups.h"
+#include "code/copy_picture.h"
 #include "git/git.h"
 #include "git/push_all.h"
 #include "git/ssh_vault.h"
@@ -15,6 +16,7 @@
 #include "remote/python_tools.h"
 #include "remote/remote.h"
 #include "rulebook/rulebook.h"
+#include "services_page/key_box.h"
 #include "update/update.h"
 #include <filesystem>
 #include <functional>
@@ -174,6 +176,9 @@ public:
     void ReopenDocument();
     /// The file of a tab has another path now. What is not saved and the place of the cursor stay.
     void MoveDocument(size_t index, const std::string& path);
+    /// The tab of this editor of pictures shows another one from now on, with the same editor. False when that picture has a tab
+    /// already, which comes to the front instead, or when it is gone.
+    bool ShowInstead(const Editor& editor, const std::string& picture);
     /// What its tab reads: the title of a conversation or of a panel, the name of the rest.
     std::string TitleOf(const Document& document) const;
     bool HasDocument() const { return activeDocument < documents.size(); }
@@ -249,6 +254,8 @@ public:
     Pulls pulls;
     /// Passphrases of SSH keys for git, typed once.
     SshVault ssh;
+    /// Where the person types the key of an AI service.
+    ServiceKeyBox serviceKey;
     Plugins plugins;
     /// Python that runs inside of the editor.
     Mods mods;
@@ -281,6 +288,8 @@ public:
     std::vector<Toast> toasts;
     /// Report of the crash that closed the editor before, until the person has seen it.
     std::optional<CrashSummary> crash;
+    /// The windows that did not close were looked for.
+    bool hasLookedBack = false;
     /// Folder of the logs and the crash reports.
     std::filesystem::path reports;
     /// Folders opened before, the last one first.
@@ -294,6 +303,8 @@ public:
     /// What the person is choosing in the dialogs of Windows.
     Later<std::filesystem::path> pickedFolder;
     Later<std::filesystem::path> pickedFile;
+    /// The picture that the person copied, until it is in the clipboard.
+    CopyPicture copiedPicture;
 
     // Requests from commands that the screens answer on the next frame.
     /// The next keys are for the screen of settings, not for the commands.

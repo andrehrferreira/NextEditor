@@ -12,7 +12,7 @@ import subprocess
 import sys
 import unittest
 
-from editor import PROGRAM, FolderTest, nexteditor, remove, wait_until
+from editor import HIDDEN, PROGRAM, FolderTest, nexteditor, remove, wait_until
 
 SCRIPT = "import nexteditor\ned = nexteditor.connect()\n"
 
@@ -308,6 +308,22 @@ class WindowOperationTest(ControlTest):
         width, height = ed.window()["size"]
         self.refuses("Commands for the terminal", ed.window_input, steps=[f"click {width // 2} {height - 80}"])
 
+    def test_terminal_of_the_first_frames_has_the_keys(self):
+        """The editor takes calls before its first frame, which is long without a graphics card."""
+        process = subprocess.Popen([PROGRAM, self.folder, *HIDDEN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        ed = None
+        while not ed:  # without a pause, which would let some frames go by
+            self.assertIsNone(process.poll())
+            try:
+                ed = nexteditor.connect(process=process.pid, client="Test")
+            except nexteditor.EditorError:
+                pass
+        self.addCleanup(ed.disconnect)
+        ed.command("panel.terminal")
+        self.refuses("Commands for the terminal", ed.window_input, steps=["wait 60", "type dir"])
+
     def test_settings_and_plugins_are_refused(self):
         ed = self.start()
         width, height = ed.window()["size"]
@@ -492,6 +508,18 @@ class McpTest(ControlTest):
         self.assertIn("editor_open", content[0]["text"])
         self.assertNotEqual(self.open_hidden()["process"], process)
         self.assertEqual(json.loads(self.good("close")[0]["text"]), {"closing": True})
+
+    def test_server_says_what_the_report_of_the_editor_says(self):
+        process = self.open_hidden()["process"]
+        subprocess.run(["taskkill", "/f", "/pid", str(process)], capture_output=True, check=True)
+        own = PROGRAM.parent / f"reports-of-checks/crashes/2026-01-01_00-00-00_{process}"
+        own.mkdir(parents=True)
+        self.addCleanup(remove, own)
+        (own / "crash.txt").write_text("NextEditor, crash report\n\nWhat:    Something ended its process\n", encoding="utf-8")
+        text = self.use("status")[1][0]["text"]
+        for part in ("Something ended its process", "crash.txt", "editor_open"):
+            self.assertIn(part, text)
+        self.assertNotIn("It broke", text)
 
     def test_hidden_editor_ends_with_the_server(self):
         process = self.open_hidden()["process"]

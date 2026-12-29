@@ -48,4 +48,9 @@ private:
     int m_pressed = -1;
 };
 
+/// Said in each frame in which an agent uses the mouse and the keys of the window. The steps of a check stand for the person.
+void NoteAgentInput();
+/// An agent uses them now, or did a moment ago. What only the person may start does nothing then.
+bool IsAgentInput();
+
 } // namespace next

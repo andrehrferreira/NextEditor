@@ -78,11 +78,14 @@ private:
 };
 
 /// Starts a program without a window, which waits until ResumeThread. It inherits only these ends of its pipes, not the ones
-/// of its siblings.
+/// of its siblings. With a job it is in there from its first moment: an editor that ends between the start of a program and its
+/// place in a job would leave it there for ever, waiting for a ResumeThread that never comes.
 bool CreateHidden(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables, HANDLE input, HANDLE output, HANDLE errors,
-                  PROCESS_INFORMATION& information) {
+                  PROCESS_INFORMATION& information, HANDLE job = nullptr) {
+    constexpr DWORD_PTR kJobList = 0x0002000D; // PROC_THREAD_ATTRIBUTE_JOB_LIST, which not every set of headers has
+    const DWORD attributes = job ? 2 : 1;
     SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    InitializeProcThreadAttributeList(nullptr, attributes, 0, &size);
     std::vector<unsigned char> storage(size);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
@@ -91,10 +94,11 @@ bool CreateHidden(const std::filesystem::path& program, const std::vector<std::s
     startup.StartupInfo.hStdOutput = output;
     startup.StartupInfo.hStdError = errors;
     startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size);
+    InitializeProcThreadAttributeList(startup.lpAttributeList, attributes, 0, &size);
     HANDLE inherited[] = {input, output, errors};
     const size_t count = errors == output ? 2 : 3; // Windows refuses the same one twice
     UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, count * sizeof(HANDLE), nullptr, nullptr);
+    if (job) UpdateProcThreadAttribute(startup.lpAttributeList, 0, kJobList, &job, sizeof job, nullptr, nullptr);
     std::wstring command = CommandLineOf(program, arguments);
     const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
                                         VariablesFor(variables), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &information);
@@ -295,16 +299,15 @@ unsigned long ChildProcess::Id() const { return m_state ? m_state->id : 0; }
 
 void ChildProcess::Kill() { m_state.reset(); }
 
-ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input, const std::wstring& variables) {
+ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input, const std::wstring& variables, size_t mostOutput) {
     constexpr DWORD kLookEvery = 5; // milliseconds
     ProgramResult result;
     HANDLE childInput = nullptr, toChild = nullptr, output = nullptr, childOutput = nullptr, errors = nullptr, childErrors = nullptr;
     PROCESS_INFORMATION information{};
     result.started = CreatePipeFor(childInput, toChild, true) && CreatePipeFor(output, childOutput, false) && CreatePipeFor(errors, childErrors, false) &&
-                     CreateHidden(program, arguments, folder, variables, childInput, childOutput, childErrors, information);
+                     CreateHidden(program, arguments, folder, variables, childInput, childOutput, childErrors, information, ChildrenJob());
     Close(childInput), Close(childOutput), Close(childErrors);
     if (result.started) {
-        EndWithEditor(information.hProcess);
         ResumeThread(information.hThread);
         // Apart, because a long text waits until the program reads it, and the program may wait until somebody reads its own.
         std::thread writer([&] {
@@ -319,6 +322,7 @@ ProgramResult RunProgram(const std::filesystem::path& program, const std::vector
         for (bool isRunning = true; isRunning;) {
             const bool hasOutput = Drain(output, result.output), hasErrors = Drain(errors, result.errors);
             isRunning = WaitForSingleObject(information.hProcess, hasOutput || hasErrors ? 0 : kLookEvery) == WAIT_TIMEOUT;
+            if (isRunning && mostOutput && !result.isTooLong && result.output.size() > mostOutput) result.isTooLong = TerminateProcess(information.hProcess, 1) != FALSE;
         }
         Drain(output, result.output), Drain(errors, result.errors);
         writer.join();

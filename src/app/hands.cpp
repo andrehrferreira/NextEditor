@@ -10,6 +10,10 @@ namespace next {
 namespace {
 
 constexpr int kDragFrames = 8;
+/// ImGui takes what the mouse did in the frames after it, one button for each.
+constexpr int kAgentStays = 10;
+/// The last frame in which an agent used the window.
+int lastOfAgent = -kAgentStays - 1;
 constexpr std::string_view kWithPlace[] = {"click", "double", "right", "drag", "drag-right", "drag-middle", "press-right", "release-right", "move"};
 constexpr std::string_view kOthers[] = {"wheel", "hold", "release", "key", "type"};
 
@@ -98,5 +102,8 @@ void Hands::LetGo() {
     m_pressed = -1;
     m_held.clear();
 }
+
+void NoteAgentInput() { lastOfAgent = ImGui::GetFrameCount(); }
+bool IsAgentInput() { return ImGui::GetFrameCount() - lastOfAgent <= kAgentStays; }
 
 } // namespace next

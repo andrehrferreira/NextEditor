@@ -15,6 +15,12 @@ namespace {
 
 namespace fs = std::filesystem;
 
+/// PowerShell has a folder of its own, which its process does not know. So each prompt of these sessions says it too, before the
+/// one of the person, whose files and settings stay as they are. A drive that is not of files, such as HKCU:, gives the last one
+/// that is. @ref Microsoft "Tutorial: Open a new tab or pane in the same directory"
+constexpr const char* kSayFolder = "$NextEditorPrompt = $function:prompt; function prompt { $text = & $NextEditorPrompt; "
+                                   "try { $Host.UI.Write([char]27 + ']9;9;' + $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath + [char]7) } catch {}; $text }";
+
 /// Looks for a program in the folders that Windows knows.
 fs::path FindProgram(const wchar_t* name) {
     wchar_t found[MAX_PATH] = {};
@@ -129,11 +135,11 @@ std::vector<ShellKind> FindShells() {
     std::vector<ShellKind> kinds;
     fs::path powershell = FindPowerShell();
     if (powershell.empty()) powershell = FindProgram(L"powershell.exe");
-    if (!powershell.empty()) kinds.push_back({"PowerShell", powershell, {"-NoLogo"}});
-    if (const fs::path prompt = FindProgram(L"cmd.exe"); !prompt.empty()) kinds.push_back({"Command Prompt", prompt, {}});
-    if (const fs::path bash = FindGitBash(); !bash.empty()) kinds.push_back({"Git Bash", bash, {"--login", "-i"}});
+    if (!powershell.empty()) kinds.push_back({"PowerShell", powershell, {"-NoLogo", "-NoExit", "-Command", kSayFolder}, FolderFrom::Text});
+    if (const fs::path prompt = FindProgram(L"cmd.exe"); !prompt.empty()) kinds.push_back({"Command Prompt", prompt, {}, FolderFrom::Process});
+    if (const fs::path bash = FindGitBash(); !bash.empty()) kinds.push_back({"Git Bash", bash, {"--login", "-i"}, FolderFrom::Child});
     if (const fs::path linux = FindProgram(L"wsl.exe"); !linux.empty())
-        for (const std::string& name : Distributions()) kinds.push_back({name + " (WSL)", linux, {"-d", name}});
+        for (const std::string& name : Distributions()) kinds.push_back({name + " (WSL)", linux, {"-d", name}, FolderFrom::Nobody});
     return kinds;
 }
 
@@ -141,7 +147,7 @@ ShellKind UsualShell() {
     const std::vector<ShellKind> kinds = FindShells();
     const std::string& wanted = GetSettings().Text("terminal.shell");
     const auto found = std::ranges::find_if(kinds, [&](const ShellKind& kind) { return kind.name == wanted || (wanted == "WSL" && kind.name.ends_with("(WSL)")); });
-    return found != kinds.end() ? *found : kinds.empty() ? ShellKind{"Terminal", {}, {}} : kinds.front();
+    return found != kinds.end() ? *found : kinds.empty() ? ShellKind{"Terminal", {}, {}, FolderFrom::Nobody} : kinds.front();
 }
 
 } // namespace next

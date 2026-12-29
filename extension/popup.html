@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>NextEditor</title>
+<link rel="stylesheet" href="look.css">
+<body class="small">
+<h1>NextEditor</h1>
+<p id="state"></p>
+<p class="dim" id="problem"></p>
+<div class="row"><button id="stop" class="stop">Stop everything</button><button id="goOn" class="main">Let it work again</button></div>
+<div id="changed"><p>The files of this extension changed on your computer. The editor does that when it is updated. If you did not update it, a program changed them: do not load them, and install the extension again.</p><div class="row"><button id="useFiles">Load the new files</button></div></div>
+<p class="dim" id="site"></p>
+<div class="row"><button id="give">Give this tab to NextEditor</button><button id="takeBack">Take this tab back</button></div>
+<div class="row"><button id="scripts"></button></div>
+<div class="row"><button id="settings">Settings and log</button></div>
+<script src="popup.js" type="module"></script>
+</body>
+</html>

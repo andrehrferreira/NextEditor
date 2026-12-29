@@ -43,6 +43,7 @@ class HostLine:
 
     def __init__(self, store, role=None, process=None):
         self.store, self.role, self.process = store, role, process
+        self.folder = None  # the project that it says it is in, as the MCP server does
         wait_until(lambda: is_open(store), 30, "the host never opened")
         self.pipe = wait_until(self._open, 10, "the host does not take connections")
 
@@ -60,6 +61,8 @@ class HostLine:
     def call(self, method, /, **parameters):
         """What the host answers. Raises nexteditor.EditorError with the reason of a no."""
         message = {"method": method, "client": "Test", "parameters": parameters}
+        if self.folder:
+            message["from"] = {"folder": self.folder.as_posix()}
         if self.role:
             message["as"] = {"role": self.role, **({"process": self.process} if self.process else {})}
         line = json.dumps(message, ensure_ascii=False).encode() + b"\n"

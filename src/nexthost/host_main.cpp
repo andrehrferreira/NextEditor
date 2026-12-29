@@ -1,11 +1,14 @@
+#include "nexthost/models/address.h"
 #include "nexthost/places.h"
 #include "nexthost/server.h"
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/process.h"
+#include "platform/web_send.h"
 #include "settings/settings.h"
 #include <cstdlib>
 #include <cwchar>
+#include <thread>
 #include <windows.h>
 
 #include <shellapi.h>
@@ -15,22 +18,28 @@
 ///   --store <folder>       folder of what the editor remembers; without it, the one of the person
 ///   --editor <program>     the editor whose windows it serves; without it, the one beside this program
 ///   --set <name>=<value>   a setting for this time
+///   --models <port>        is only the address of nexthost/models/address.h, on this port if it is free, 0 for any
 ///
 /// For checks:
 ///   --owner <process>      ends with this process, and takes the windows that nobody sees
 ///   --hidden               nothing that it starts shows itself
 ///   --idle <seconds>       how long it stays when nothing needs it
+///   --break <file>         breaks for real when this file is there, for the report of it
+///   --openrouter <address> stands for OpenRouter, on this computer
 namespace {
 
 namespace fs = std::filesystem;
 
 constexpr int kWrongUse = 2, kIsNotFirst = 3;
+constexpr DWORD kLooksForBreak = 50; // milliseconds
 
 struct Arguments {
     next::HostServer::Options host;
     std::vector<std::string> forced;
     std::string crashReport;
-    fs::path log;
+    fs::path log, breaksAt;
+    std::string openRouter = next::models::kOpenRouter;
+    int modelsPort = -1;
     bool isUnderstood = true;
 };
 
@@ -59,6 +68,9 @@ Arguments Parse() {
         else if (name == L"--set") arguments.forced.push_back(text);
         else if (name == L"--crash-report") arguments.crashReport = text;
         else if (name == L"--log") arguments.log = value;
+        else if (name == L"--break") arguments.breaksAt = fs::absolute(value);
+        else if (name == L"--models") arguments.modelsPort = static_cast<int>(std::wcstoul(values[i], nullptr, 10) & 0xFFFF);
+        else if (name == L"--openrouter") arguments.openRouter = text;
         else arguments.isUnderstood = false;
     }
     LocalFree(values);
@@ -86,12 +98,20 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (host.store.empty() && !isCheck) host.store = ofPerson;
     // A check never has to do with what the person has, not even by mistake.
     if (!arguments.isUnderstood || host.store.empty() || (isCheck && next::HostIdOf(host.store) == next::HostIdOf(ofPerson))) return kWrongUse;
+    // The key goes to another address only in a check, and there it is not the one of the person.
+    if (arguments.openRouter != next::models::kOpenRouter && (!isCheck || !next::IsOwnComputer(arguments.openRouter))) return kWrongUse;
+    if (arguments.modelsPort >= 0) return next::models::RunAddress({host.store / "host/services/keys.dat", arguments.openRouter, static_cast<unsigned short>(arguments.modelsPort)});
     if (host.editor.empty()) host.editor = next::OwnProgram().parent_path() / "nexteditor.exe";
 
     // They are of the window that started it, and what the host starts is not of that window.
     for (const wchar_t* name : {L"NEXTEDITOR", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
     next::StartCrashReports(host.store / "reports", true);
     if (!PrepareSettings(arguments)) return kWrongUse;
+    if (isCheck && !arguments.breaksAt.empty())
+        std::thread([file = arguments.breaksAt] {
+            for (std::error_code problem; !fs::exists(file, problem);) Sleep(kLooksForBreak);
+            next::CrashOnPurpose("memory");
+        }).detach();
     // Never destroyed: threads that wait for a program may still use it while the process ends.
     auto* server = new next::HostServer(host, next::nexthost::BuildOf(next::OwnProgram()));
     return server->Run() ? EXIT_SUCCESS : kIsNotFirst;

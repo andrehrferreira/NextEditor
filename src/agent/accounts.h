@@ -26,6 +26,11 @@ struct Account {
     /// Folder for CLAUDE_CONFIG_DIR. Empty is the one that Claude Code uses by itself.
     std::filesystem::path folder;
     std::string name;
+    /// Empty for a login of Claude, or kOpenRouterAccount. Such an account has no login and no limits, and nothing changes to it or away
+    /// from it by itself.
+    std::string service;
+    /// The model of a service that a new conversation begins with.
+    std::string model;
     /// Offered when a limit ends.
     bool isOn = true;
     /// The person made it here and never logged in with it.
@@ -90,6 +95,8 @@ public:
     void Add(const std::filesystem::path& folder, std::string name);
     /// Makes the folder of another account. Returns what went wrong.
     std::string AddNew(const std::string& name);
+    /// The account of a service, which is made the first time. Null when there is no place for its folder.
+    Account* OfService(const std::string& service, const std::string& name);
     /// Takes it out of the list. Its folder stays as it is.
     void Forget(const Account& account);
     void Move(size_t from, size_t to);
