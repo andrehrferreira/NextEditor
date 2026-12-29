@@ -85,6 +85,9 @@ struct Fonts {
     ImFont* mono = nullptr;
 };
 const Fonts& GetFonts();
+struct FontFile;
+/// Gives a face the arrows and other signs of `file.signs`, for those that it does not have itself.
+void MergeSigns(ImFont* face, const FontFile& file);
 
 /// Loads the faces, each with the icons merged in. `iconFont` is the Lucide font of the studies.
 void LoadFonts(const char* iconFont);

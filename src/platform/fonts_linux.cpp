@@ -97,7 +97,9 @@ FontFile FindFont(Face face) {
     case Face::Mono: path = FirstOf(kMono); break;
     case Face::Narrow: break; // none comes with Ubuntu, so the settings do not offer it
     }
-    return path.empty() ? FontFile() : FontFile{path, LineOf(path)};
+    if (path.empty()) return {};
+    // Noto Sans has no arrows. The terminal looks for its signs by itself (terminal/sign_fonts.cpp), so its face stays as it is.
+    return {path, LineOf(path), face == Face::Mono ? fs::path() : PathOf("DejaVuSans.ttf")};
 }
 
 std::vector<fs::path> FindSignFonts(Signs signs) {

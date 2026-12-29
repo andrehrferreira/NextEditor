@@ -1504,6 +1504,14 @@ class EmojiTest(AgentTest):
         step, rows = pixels(shot, 600)
         return sum(green > max(red, blue) + 40 for row in rows for red, green, blue in zip(row[::step], row[1::step], row[2::step], strict=True))
 
+    def test_arrow_is_no_letter_that_is_missing(self):
+        """The counts of tokens have arrows, and the usual face of Ubuntu has none."""
+        def lit(answer):
+            shot = self.folder / "shot.png"
+            self.talk(f"say {answer * 60}", ENDS, "wait 5", f"shot {shot}", "wait 5", extra=("--size", "1000x600"))
+            return sum(value > 150 for row in pixels(shot, 600)[1] for value in row)
+        self.assertGreater(abs(lit("\u2191") - lit("\ufffd")), 3000)
+
     def test_emoji_are_drawn_in_their_colours(self):
         self.assertGreater(self.greens("Ready ✅"), self.greens("Ready x") + 50)
 

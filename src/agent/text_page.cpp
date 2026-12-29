@@ -135,7 +135,7 @@ const SlantedFaces& GetSlantedFaces() {
             ImFontConfig config;
             config.ExtraSizeScale = file.line * metric::kText / metric::kLine; // as theme.cpp does
             ImFont* face = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &config);
-            if (face) MergeEmoji(face);
+            if (face) MergeSigns(face, file), MergeEmoji(face);
             return face ? face : fallback;
         };
         return SlantedFaces{load(Face::Italic, GetFonts().body), load(Face::BoldItalic, GetFonts().bold)};

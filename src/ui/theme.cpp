@@ -38,6 +38,7 @@ ImFont* LoadFace(Face face, const char* iconFont) {
     static constexpr ImWchar kJoiner[] = {0x200D, 0x200D, 0}; // the faces draw a bar for it, and between two emoji nothing must show
     letters.GlyphExcludeRanges = kJoiner;
     ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &letters);
+    if (font) MergeSigns(font, file);
     if (font) MergeIcons(iconFont);
     if (font) MergeEmoji(font);
     return font;
@@ -98,6 +99,18 @@ void SetColors(ImVec4* colors) {
 } // namespace
 
 const Fonts& GetFonts() { return g_fonts; }
+
+void MergeSigns(ImFont* face, const FontFile& file) {
+    if (file.signs.empty()) return;
+    static constexpr float kOfLetter = 0.85f; // for letters as high as those of the face
+    static constexpr ImWchar kOthers[] = {0x1, 0x218F, 0x2600, 0x10FFFF, 0}; // the letters are of the face, and what comes after can be an emoji
+    ImFontConfig signs;
+    signs.MergeMode = true;
+    signs.DstFont = face;
+    signs.ExtraSizeScale = file.line / kLineOfLetter * kOfLetter;
+    signs.GlyphExcludeRanges = kOthers;
+    face->OwnerAtlas->AddFontFromFileTTF(reinterpret_cast<const char*>(file.signs.u8string().c_str()), metric::kLine, &signs);
+}
 
 void LoadFonts(const char* iconFont) {
     ImFont* fallback = LoadFace(Face::Text, iconFont);

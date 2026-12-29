@@ -13,6 +13,8 @@ struct FontFile {
     std::filesystem::path path;
     /// What the face takes above and below the line of the letters, for a letter of 1.
     float line = 1;
+    /// A file with the arrows and other signs that the face does not have. Empty when it has them, as on Windows.
+    std::filesystem::path signs = {};
 };
 
 /// The file of the system that each face is read from.
