@@ -368,7 +368,7 @@ class HttpsTest(PushTest):
         self.addCleanup(self.github.listener.close)
         for name, value in {"http.proxy": f"http://127.0.0.1:{self.github.port}", "http.sslVerify": "false"}.items():
             self.git(self.place, "config", "--global", name, value)
-        self.address = "https://github.com/owner/core.git".replace("//", "//someone:secret@")
+        self.address = "https://github.com/owner/core.git".replace("//", "//someone:it's-secret@")
         self.git(self.folder / "core", "remote", "set-url", "origin", self.address)
         self.commit("core")
         self.commit("folder")
@@ -422,7 +422,7 @@ class HttpsTest(PushTest):
         with (self.folder / ".git/modules/core/config").open("ab") as file:
             file.write(b'[remote "origin"]\n\tpushurl = https://x:\xff@github.com/owner/core.git\n')
         _, lines = self.again()
-        self.assertIn("git has no login that may write to https://github.com/owner/core.git", lines["core"])
+        self.assertIn("git has no login that may write to https://github.com/owner/core.git. Push it once in the terminal to log in", lines["core"])
         self.git(self.folder / "core", "config", "--unset-all", "remote.origin.pushurl")
         for address in ("https://github.com/owner/core", "https://github.com/owner/core-mirror"):  # what changes the first would change the second
             self.git(self.folder / "core", "config", "--add", "remote.origin.pushurl", address)
