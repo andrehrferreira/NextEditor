@@ -29,7 +29,7 @@ public:
     /// Copies rows of RGBA that follow each other without gaps.
     bool Update(const Host& host, const unsigned char* pixels, uint32_t width, uint32_t height);
     /// For ImGui. Null before the first picture.
-    void* View() const { return IsLost() ? nullptr : m_view; }
+    void* View() const;
     /// The card was reset, and it needs its picture again.
     bool IsLost() const;
     uint32_t Width() const { return m_width; }

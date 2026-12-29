@@ -16,6 +16,7 @@ constexpr float kFieldWidth = 230;
 } // namespace
 
 void DrawOtherModels(App& app, Assistant& assistant, std::string& typed) {
+    if (!kHasOtherModels) return;
     const Conversation& tab = assistant.Active();
     ModelService& others = assistant.shared.others;
     others.Want(); // to know if there is a key

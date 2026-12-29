@@ -92,6 +92,9 @@ void AgentCeiling::Hold(void* process) {
     if (ForTheAgents(allowed) && sched_setaffinity(child, sizeof allowed, &allowed) != 0) WriteLog("warning", "Agent", "A program of an agent may run on every processor");
 }
 
+/// Only the guard asks for it, and there is none on Linux yet.
+void AgentCeiling::Slow(bool, bool) {}
+
 void AgentCeiling::Measure() {
     auto& held = *static_cast<Held*>(m_own);
     const long long at = Now();

@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -19,6 +20,7 @@ namespace fs = std::filesystem;
 /// As much as Linux gives to a pipe of a person without asking the system.
 constexpr int kPipeSize = 1 << 20;
 constexpr std::size_t kMaxReadPerFrame = 1 << 18;
+constexpr int kBehind = 5;
 
 /// UTF-8 as the wide text of the headers. A byte that is not UTF-8 is kept as one of U+DC80 to U+DCFF, which Utf8 puts back.
 std::wstring Wide(std::string_view text) {
@@ -270,7 +272,7 @@ unsigned long ChildProcess::Id() const { return m_state ? static_cast<unsigned l
 
 void ChildProcess::Kill() { m_state.reset(); }
 
-ProgramResult RunProgram(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder, const std::string& input, const std::wstring& variables) {
+ProgramResult RunProgram(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder, const std::string& input, const std::wstring& variables, size_t mostOutput) {
     constexpr int kLookEvery = 5; // milliseconds
     constexpr size_t kAtOnce = 1 << 20;
     ProgramResult result;
@@ -295,6 +297,7 @@ ProgramResult RunProgram(const fs::path& program, const std::vector<std::string>
             }
             Drain(output, result.output, kAtOnce), Drain(errors, result.errors, kAtOnce);
             isRunning = !Reap(process, result.code);
+            if (isRunning && mostOutput && !result.isTooLong && result.output.size() > mostOutput) result.isTooLong = kill(process, SIGKILL) == 0;
         }
         DrainRest(output, result.output), DrainRest(errors, result.errors);
     }
@@ -319,6 +322,9 @@ void* OpenApart(const fs::path& program, const std::vector<std::string>& argumen
 
 /// Linux gives a higher priority only to the administrator, so there is nothing to ask for.
 void ComeFirst(bool) {}
+
+/// On Linux each thread has a priority of its own.
+void WorkBehindTheWindow() { setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), kBehind); }
 
 unsigned long OwnId() { return static_cast<unsigned long>(getpid()); }
 

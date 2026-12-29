@@ -44,7 +44,7 @@ std::vector<ShellKind> FindShells() {
         // One shell has many names, such as /bin/bash and /usr/bin/bash, or sh for dash.
         const bool isThere = std::ranges::any_of(kinds, [&](const ShellKind& kind) { return kind.name == name || fs::equivalent(kind.program, program, problem); });
         // Without arguments a shell is what a terminal of the desktop opens: it reads the files of the person for that.
-        if (!isThere) kinds.push_back({name, program, {}});
+        if (!isThere) kinds.push_back({name, program, {}, FolderFrom::Process});
     }
     return kinds;
 }
@@ -53,7 +53,7 @@ ShellKind UsualShell() {
     const std::vector<ShellKind> kinds = FindShells();
     const std::string& wanted = GetSettings().Text("terminal.shell");
     const auto found = std::ranges::find(kinds, wanted, &ShellKind::name);
-    return found != kinds.end() ? *found : kinds.empty() ? ShellKind{"Terminal", {}, {}} : kinds.front();
+    return found != kinds.end() ? *found : kinds.empty() ? ShellKind{"Terminal", {}, {}, FolderFrom::Nobody} : kinds.front();
 }
 
 } // namespace next

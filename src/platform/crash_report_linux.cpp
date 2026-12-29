@@ -1,5 +1,6 @@
 #include "platform/crash_report.h"
 #include "platform/procfs_linux.h"
+#include "platform/secrets.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <thread>
 #include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
@@ -263,9 +265,13 @@ void WriteLog(std::string_view level, std::string_view source, std::string_view 
     std::tm local{};
     localtime_r(&seconds, &local);
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
-    const std::string line = std::format("{:02}:{:02}:{:02}.{:03}  {:<7}  {:<9}  {}\n", local.tm_hour, local.tm_min, local.tm_sec, milliseconds, level, source, text);
+    const std::string line = std::format("{:02}:{:02}:{:02}.{:03}  {:<7}  {:<9}  {}\n", local.tm_hour, local.tm_min, local.tm_sec, milliseconds, level, source, HideSecrets(text));
     [[maybe_unused]] const ssize_t written = write(g_log, line.data(), line.size()); // a log that cannot be written has nobody to tell
 }
+
+/// Nothing writes that report on Linux yet.
+bool StartHangReport(unsigned long, int) { return false; }
+void HangOnPurpose(int seconds) { std::this_thread::sleep_for(std::chrono::seconds(seconds)); }
 
 void CrashOnPurpose(std::string_view kind) {
     if (kind == "exception") throw std::runtime_error("exception on purpose");

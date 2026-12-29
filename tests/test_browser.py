@@ -17,7 +17,7 @@ from unittest import mock
 
 import chrome
 from chrome import CHROME, Chrome, Pages
-from editor import FOLDERS, PROGRAM, ROOT, nexteditor, remove, wait_until
+from editor import FOLDERS, PROGRAM, ROOT, nexteditor, on_windows, remove, wait_until
 import nextbrowser
 import nexteditor_mcp
 
@@ -107,6 +107,7 @@ Pages.pages = {
 WRITTEN = dict(Pages.pages)  # with PORT in them, for each class anew
 
 
+@on_windows
 class BrowserTest(unittest.TestCase):
     """One Chrome for the whole class. Each test has a tab of its own, and the class ends it."""
 

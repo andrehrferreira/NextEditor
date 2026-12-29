@@ -24,7 +24,6 @@ queue or merged is a line of done.jsonl, and the server remembers it. Whatever e
 """
 import io
 import json
-import msvcrt
 import os
 from pathlib import Path
 import re
@@ -45,21 +44,30 @@ def fail(text, code=1):
     sys.exit(code)
 
 
+def lock_alone(file, is_held=True):
+    """Holds a byte of the file, or lets it go. Raises an OSError while another program has it."""
+    if os.name == "nt":
+        import msvcrt
+        file.seek(1 << 30)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK if is_held else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB if is_held else fcntl.LOCK_UN, 1, 1 << 30)
+
+
 def append(file, value):
     """Writes a line. The editor asks for several things at once, and two programs that add to a file of Windows at the same moment
     write over each other, so one waits for the other. The lock is on a byte far behind the text, which stays free to read."""
     with file.open("a", encoding="utf-8") as out, file.open("rb+") as lock:
-        lock.seek(1 << 30)
         while True:
             try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                lock_alone(lock)
                 break
-            except PermissionError:
+            except (BlockingIOError, PermissionError):
                 time.sleep(0.005)
         out.write(json.dumps(value) + "\n")
         out.flush()
-        lock.seek(1 << 30)
-        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        lock_alone(lock, False)
 
 
 def lines(file):

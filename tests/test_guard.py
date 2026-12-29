@@ -17,7 +17,7 @@ import sys
 import time
 import unittest
 
-from editor import FOLDERS, ROOT, wait_until
+from editor import FOLDERS, ROOT, on_windows, wait_until
 from test_agent import say
 from test_ceiling import BELOW_NORMAL, Job, WindowsTest, is_running, kernel, priority_of
 
@@ -41,6 +41,7 @@ def computer(build=1.0, browser=1.0, more=(), kind="memory"):
             program(BUILD, SHELL, "zig.exe", agents=True, **{kind: build}), program(BROWSER, name="browser.exe", **{kind: browser}), *more]
 
 
+@on_windows
 class ProbeTest(unittest.TestCase):
     """A small program with the guard and without the editor."""
 

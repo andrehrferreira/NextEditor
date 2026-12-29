@@ -1,4 +1,4 @@
-#include "platform/ico.h"
+#include "platform/ico_linux.h"
 #include "platform/files.h"
 #include <algorithm>
 #include <cctype>
@@ -90,8 +90,9 @@ bool IsIco(const std::filesystem::path& file) {
     return ending == ".ico";
 }
 
-Pixels ReadIco(const std::filesystem::path& file) {
-    const std::string content = ReadFile(file);
+Pixels ReadIco(const std::filesystem::path& file) { return ReadIcoBytes(ReadFile(file)); }
+
+Pixels ReadIcoBytes(std::string_view content) {
     const auto* const data = reinterpret_cast<const unsigned char*>(content.data());
     const size_t size = content.size();
     if (size < kHeader || Number(data, 2) != 0 || Number(data + 2, 2) != 1) return {};

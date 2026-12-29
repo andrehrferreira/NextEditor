@@ -18,7 +18,7 @@ import time
 import unittest
 import uuid
 
-from editor import FOLDERS, ROOT, FolderTest, nexteditor, wait_until
+from editor import FOLDERS, ROOT, FolderTest, nexteditor, on_windows, wait_until
 from host import HOST, pipe_of
 from test_ceiling import Extended, Job, is_running, kernel, opened, priority_of
 from test_update import InstalledTest
@@ -120,6 +120,7 @@ class Line:
         self.pipe.close()
 
 
+@on_windows
 class KeptTest(FolderTest):
     names = itertools.count(1)
 

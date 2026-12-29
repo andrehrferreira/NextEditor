@@ -9,7 +9,6 @@ import base64
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
-import msvcrt
 import os
 from pathlib import Path
 import shutil
@@ -51,6 +50,7 @@ class Chrome:
         self.answers, self.sessions = {}, {}
         to_chrome, self.to = os.pipe()
         self.back, from_chrome = os.pipe()
+        import msvcrt  # only Windows has it
         handles = [msvcrt.get_osfhandle(each) for each in (to_chrome, from_chrome)]
         for handle in handles:
             os.set_handle_inheritable(handle, True)

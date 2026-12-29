@@ -8,7 +8,6 @@ import ctypes
 from ctypes import wintypes
 import json
 import mimetypes
-import msvcrt
 import os
 from pathlib import Path
 import re
@@ -61,7 +60,7 @@ NOT_THERE = "Chrome is not connected. Is it open, with the extension NextEditor 
 
 def is_known():
     """If Chrome was connected on this computer. Then the tools are in the list, also while it is closed, so that the list stays the same."""
-    return STORE.is_file() or bool(pipes())
+    return os.name == "nt" and (STORE.is_file() or bool(pipes()))  # there is no bridge on Linux yet
 
 
 def pipes():
@@ -108,6 +107,7 @@ def connected(name):
 
 def is_bridge(pipe, name):
     """If the program that serves this pipe is the one in its name, and runs from where the bridge was installed."""
+    import msvcrt  # only Windows has it
     kernel, handle, process = ctypes.WinDLL("kernel32"), wintypes.HANDLE(msvcrt.get_osfhandle(pipe.fileno())), wintypes.ULONG()
     if not kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(process)) or not name.endswith(f"-{process.value}"):
         return False

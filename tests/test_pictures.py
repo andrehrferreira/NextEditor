@@ -8,6 +8,7 @@ from ctypes import wintypes
 import functools
 import json
 import os
+from pathlib import Path
 import shutil
 import struct
 import subprocess
@@ -16,7 +17,7 @@ import time
 import unittest
 import zlib
 
-from editor import ROOT, FolderTest, wait_until
+from editor import ROOT, FolderTest, on_windows, wait_until
 from test_agent import ENDS, SEND, AgentTest
 from test_rulebook import zig
 
@@ -95,6 +96,8 @@ def blink(*times, size=(30, 20), after=1):
 @functools.cache
 def reads_webp():
     """Windows reads WebP with an extension of the Microsoft Store, which a Windows Server, such as the one of the CI, does not have."""
+    if os.name != "nt":
+        return False
     done = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "@(Get-AppxPackage Microsoft.WebpImageExtension).Count"], capture_output=True, encoding="utf-8", timeout=120, check=False)
     return done.stdout.strip() not in ("", "0")
 
@@ -128,6 +131,10 @@ class KindTest(PictureTest):
         for name, content, size in (("a.png", png(30, 20), [30, 20]), ("a.JPG", jpeg(40, 24), [40, 24]), ("a.jpeg", jpeg(24, 40), [24, 40]), ("a.gif", GIF, [1, 1]), ("a.bmp", bmp(30, 20), [30, 20]),
                                     ("a.webp", WEBP, [1, 1]), ("a.ico", ico(16, 48, 32), [48, 48]), ("a.tif", tiff(30, 20), [30, 20]), ("a.tiff", tiff(20, 30), [20, 30]), ("a.svg", SVG, [40, 20])):
             with self.subTest(name):
+                if os.name != "nt" and name in ("a.webp", "a.tif", "a.tiff", "a.svg"):
+                    kind = {"a.webp": "WebP", "a.svg": "SVG"}.get(name, "TIFF")
+                    self.assertEqual(self.refusal(name, content, kind)[0], f"{kind} is not shown on Linux yet")
+                    continue
                 if name == "a.webp" and not reads_webp():
                     self.assertEqual(self.refusal(name, content, "Windows"), ("Windows cannot read WebP here", "It needs the WebP Image Extensions of the Microsoft Store"))
                     continue
@@ -137,6 +144,7 @@ class KindTest(PictureTest):
     def test_photo_is_as_the_camera_was_held(self):
         self.assertEqual(self.show(jpeg(40, 24, turn=6), name="a.jpg")["pictureSize"], [24, 40])
 
+    @on_windows
     def test_drawing_shows_its_text_and_goes_back(self):
         self.put("a.svg", SVG)
         shown, text, back = self.play("open a.svg", READY, "state", "key ctrl+shift+v", "wait 10", "state", "key ctrl+shift+v", READY, "state")
@@ -144,6 +152,7 @@ class KindTest(PictureTest):
         self.assertEqual((text["document"], text["lineText"]), ("a.svg", SVG))
         self.assertEqual(back["document"], "preview:a.svg")
 
+    @on_windows
     def test_drawing_with_the_head_that_programs_write(self):
         head = '<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
         state = self.show(head + '<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="12px"><circle r="5"/><text>Hi</text></svg>', name="a.svg")
@@ -391,13 +400,18 @@ class PixelTest(unittest.TestCase):
     def setUpClass(cls):
         PROBE.mkdir(parents=True, exist_ok=True)
         cls.addClassCleanup(shutil.rmtree, PROBE)
-        subprocess.run([zig(), "c++", "-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-Isrc", "-isystem", "thirdparty/nlohmann",
-                        "tests/picture_probe.cpp", "src/platform/read_picture.cpp", "src/platform/clipboard.cpp", "-ld2d1", "-lole32", "-luser32", "-lshell32", "-o", PROBE / "probe.exe"], cwd=ROOT, check=True)
+        sources = ["tests/picture_probe.cpp", "tests/picture_copy_probe.cpp", "src/platform/read_picture.cpp", "src/platform/clipboard.cpp"]
+        options = ["-target", "x86_64-windows-gnu", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-ld2d1", "-lole32", "-luser32", "-lshell32"]
+        if os.name != "nt":
+            sources = [source.replace(".cpp", "_linux.cpp") if "probe.cpp" not in source or "copy" in source else source for source in sources]
+            sources += [f"src/platform/{name}.cpp" for name in ("gif_linux", "ico_linux", "files_linux", "stb")]
+            options = ["-isystem", "thirdparty/stb", *subprocess.run(["pkg-config", "--cflags", "--libs", "glfw3", "x11", "xcb"], capture_output=True, encoding="utf-8", check=True).stdout.split()]
+        subprocess.run([zig(), "c++", "-std=c++23", "-O1", "-Isrc", "-Itests", "-isystem", "thirdparty/nlohmann", *sources, *options, "-o", PROBE / "probe.exe"], cwd=ROOT, check=True)
 
-    def ask(self, what, content, *arguments):
+    def ask(self, what, content, *arguments, screen=()):
         file = PROBE / "picture"
         file.write_bytes(content)
-        done = subprocess.run([PROBE / "probe.exe", what, file, *map(str, arguments)], capture_output=True, encoding="utf-8", check=True, timeout=60)
+        done = subprocess.run([*screen, PROBE / "probe.exe", what, file, *map(str, arguments)], capture_output=True, encoding="utf-8", check=True, timeout=60)
         return json.loads(done.stdout)
 
     def rows(self, rows):
@@ -435,6 +449,16 @@ class PixelTest(unittest.TestCase):
     def test_screen_of_a_gif_that_no_computer_has_room_for(self):
         self.assertEqual(self.ask("read", gif(65535, 65535, (0, 0, 1, 1, 1, 10, 1, None), (0, 0, 1, 1, 2, 10, 1, None)), 0)["problem"], "This picture is too large to show")
 
+    @unittest.skipUnless(shutil.which("xvfb-run"), "the clipboard of the person is left alone, and there is no xvfb-run for another one")
+    def test_clipboard_of_linux(self):
+        size = 512 * 682 * 3  # of noise, which no PNG makes smaller, so that it goes in parts
+        large = b"BM" + struct.pack("<IHHI", 54 + size, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 512, 682, 1, 24, 0, 0, 0, 0, 0, 0) + os.urandom(size)
+        files = ["/tmp/with space/100% ação.txt", "/tmp/b"]
+        for content in (png(3, 2, (10, 20, 30, 128)), large):
+            said = self.ask("copy", content, screen=("xvfb-run", "-a"))
+            self.assertEqual(said, {"given": True, "back": True, "twice": True, "copies": True, "copied": [{"files": files, "cut": False}] * 2, "cuts": True,
+                                    "cut": [{"files": files, "cut": True}, {"files": [], "cut": False}], "noPicture": True})
+
     def test_webp_is_whole_at_each_step(self):
         if not reads_webp():
             self.skipTest("Windows cannot read WebP here")
@@ -446,6 +470,7 @@ class PixelTest(unittest.TestCase):
         content = gif(3, 1, *((i, 0, 1, 1, i + 1, 10, 1, None) for i in range(3)))
         self.assertEqual([self.rows(self.ask("read", content, i)["rows"]) for i in (0, 1, 2, 9)], [["R.."], ["RG."], ["RGB"], ["RGB"]])
 
+    @on_windows
     def test_copy_comes_back_the_same(self):
         content = gif(3, 2, (0, 0, 3, 2, lambda x, y: (x + y) % 4, 10, 1, None))
         rows = self.ask("read", content, 0)["rows"]
@@ -455,11 +480,13 @@ class PixelTest(unittest.TestCase):
                 self.assertEqual({name: copied[way][name] for name in ("given", "bitmap", "dib", "problem", "rows")}, {"given": True, "bitmap": True, "dib": True, "problem": "", "rows": rows})
         self.assertEqual((copied["held"], copied["again"]), (True, True))
 
+    @on_windows
     def test_copy_arrives_after_a_program_that_hung(self):
         """Windows waits until the one that copied before heard that its copy is gone, so the editor copies outside of its window."""
         copied = self.ask("hung", png(3, 2), 500)
         self.assertEqual((copied["owned"], copied["given"], copied["copied"]["rows"]), (True, True, ["c83c3cff" * 3] * 2), copied)
 
+    @on_windows
     def test_copy_keeps_what_is_seen_through(self):
         copied = self.ask("copy", png(2, 1, (10, 20, 30, 128)))
         self.assertEqual(copied["png"]["rows"], ["0a141e80" * 2])
@@ -524,6 +551,9 @@ class DiskTest(PictureTest):
 
     def memory(self):
         """Memory that only this editor has, in bytes."""
+        if os.name != "nt":
+            told = Path(f"/proc/{self.editor.process}/status").read_text(encoding="ascii")
+            return sum(int(line.split()[1]) << 10 for line in told.splitlines() if line.startswith(("RssAnon", "VmSwap")))
         class Counters(ctypes.Structure):
             _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD), *((name, ctypes.c_size_t) for name in ("peak", "working", "a", "b", "c", "d", "paged", "peakPaged"))]
         kernel = ctypes.WinDLL("kernel32")
@@ -539,7 +569,7 @@ class BrokenTest(PictureTest):
     def test_what_is_no_picture_says_so(self):
         for name, content, problem in (("empty.png", b"", "This file is empty"), ("words.png", b"Some words", "This file is not a picture"), ("words.svg", b"Some words", "This file is not a picture"),
                                        ("half.png", png(300, 200)[:60], "This picture is not complete"), ("half.jpg", jpeg(400, 200)[:200], "This picture is not complete"),
-                                       ("odd.png", png(300, 200).replace(b"IHDR", b"IHDX"), "This picture is damaged"), ("open.svg", SVG[:70].encode() + b">", "This drawing is damaged")):
+                                       ("odd.png", png(300, 200).replace(b"IHDR", b"IHDX"), "This picture is damaged"), *([("open.svg", SVG[:70].encode() + b">", "This drawing is damaged")] if os.name == "nt" else [])):
             with self.subTest(name):
                 self.assertEqual(self.refusal(name, content)[0], problem)
 
@@ -555,6 +585,7 @@ class BrokenTest(PictureTest):
         state = self.show(png(400, 20000))
         self.assertEqual((state["pictureSize"], state["textureSize"]), ([400, 20000], [327, 16384]))
 
+    @on_windows
     def test_drawing_with_too_many_parts_inside_of_each_other(self):
         self.assertEqual(self.refusal("deep.svg", '<svg xmlns="http://www.w3.org/2000/svg">' + "<g>" * 100000 + "</g>" * 100000 + "</svg>")[0], "This drawing cannot be shown")
 

@@ -1,6 +1,7 @@
 #define GL_GLEXT_PROTOTYPES
 #define GLFW_INCLUDE_GLEXT
 #include "platform/host.h"
+#include "platform/clipboard.h"
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/ico.h"
@@ -181,8 +182,8 @@ bool Host::State::IsTitle(double x, double y) const {
 }
 
 void Host::State::StartMoveResize(long direction) const {
-    const Window own = glfwGetX11Window(window), root = DefaultRootWindow(display);
-    Window under = 0, child = 0;
+    const ::Window own = glfwGetX11Window(window), root = DefaultRootWindow(display);
+    ::Window under = 0, child = 0;
     int rootX = 0, rootY = 0, x = 0, y = 0;
     unsigned int buttons = 0;
     XQueryPointer(display, root, &under, &child, &rootX, &rootY, &x, &y, &buttons);
@@ -335,6 +336,7 @@ void Host::State::InitBackends() {
         static std::string copied;
         ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) { copied = text; };
         ImGui::GetPlatformIO().Platform_GetClipboardTextFn = [](ImGuiContext*) { return copied.c_str(); };
+        KeepClipboardApart();
     }
     // The one of ImGui takes a program of the current folder when PATH says so, and the window waits for it.
     ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* address) {
@@ -559,9 +561,11 @@ void Host::Run(const std::function<void()>& drawFrame) {
     state.drawFrame = nullptr;
 }
 
-void Host::RequestClose() {
-    if (!mayClose || mayClose()) return CloseNow();
+void Host::RequestClose(bool asks) {
+    const bool isAsked = asks && asksFirst && asksFirst();
+    if (!isAsked && (!mayClose || mayClose())) return CloseNow();
     if (glfwGetWindowAttrib(m_state->window, GLFW_ICONIFIED)) glfwRestoreWindow(m_state->window); // the question is inside the window
+    if (!m_state->hidden) glfwFocusWindow(m_state->window);
 }
 
 void Host::CloseNow() { m_state->closing = true; }
@@ -590,6 +594,8 @@ void Host::PressWithCtrl(unsigned long place) const {
 /// Direct3D only. A texture of OpenGL needs no device.
 void* Host::Device() const { return nullptr; }
 void* Host::Context() const { return nullptr; }
+/// The clipboard has a window of its own here, and nobody else asks for this one.
+void* Host::Window() const { return nullptr; }
 
 const Picture* Host::Load(const fs::path& file) {
     State& state = *m_state;

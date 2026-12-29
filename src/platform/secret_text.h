@@ -46,6 +46,9 @@ std::string Seal(Wiped& text);
 /// Returns false when the text was not encrypted for this user, or was changed after.
 bool Unseal(std::string sealed, Wiped& text);
 
+/// This many bytes that nobody can guess, as letters. Empty when the system has none.
+std::string RandomHex(size_t bytes);
+
 /// The bytes of a sealed text as letters, for a message in JSON, and back. Nothing when it is not that.
 std::string HexOf(std::string_view bytes);
 std::optional<std::string> FromHex(std::string_view hex);

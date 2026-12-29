@@ -3,6 +3,7 @@
 #include "platform/procfs_linux.h"
 #include <charconv>
 #include <cstdint>
+#include <ctime>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -123,7 +124,7 @@ std::vector<Program> ReadPrograms() {
                 if (const std::string whole = fs::path(arguments.front()).filename().string(); whole.starts_with(name)) name = whole;
         const std::string status = ReadFile(folder / "status");
         // The memory that is its own, in the computer or moved to the disk: the closest to what Windows promised to it.
-        programs.push_back({static_cast<unsigned long>(process), static_cast<unsigned long>(stat.parent), name, stat.worked, BytesOf(status, "RssAnon:") + BytesOf(status, "VmSwap:"), stat.threads, StateOf(folder, stat)});
+        programs.push_back({static_cast<unsigned long>(process), static_cast<unsigned long>(stat.parent), name, stat.worked, BytesOf(status, "RssAnon:") + BytesOf(status, "VmSwap:"), stat.threads, StateOf(folder, stat), 0});
     }
     return programs;
 }
@@ -136,6 +137,12 @@ std::string CommandOf(void* process) {
         line += isQuoted ? '"' + argument + '"' : argument;
     }
     return line;
+}
+
+float WorkOfThread() {
+    timespec used{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
+    return static_cast<float>(used.tv_sec) * 1e3f + static_cast<float>(used.tv_nsec) / 1e6f;
 }
 
 unsigned long ParentOf(void* process) {

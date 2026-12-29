@@ -33,6 +33,10 @@ std::filesystem::path SettingsFolder();
 /// Makes the folder for what the editor remembers, when it is missing, so that no other person can read it. The one of Windows is
 /// so already.
 void MakeOwnFolder(const std::filesystem::path& folder);
+/// A folder, or a file, that is really there and not a link to another place.
+bool IsPlain(const std::filesystem::path& path, bool isFolder);
+/// Two names of files as the system compares them, which on Windows is without the difference between large and small letters.
+bool IsSameName(const std::filesystem::path& one, const std::filesystem::path& other);
 /// Looks for a program by its name without an ending, in the folders of the variable PATH. Never in the current folder, which can be one
 /// that the person only opened to read. Empty when there is none.
 std::filesystem::path FindInPath(const std::string& name);

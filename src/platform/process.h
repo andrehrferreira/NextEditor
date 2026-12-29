@@ -96,6 +96,8 @@ unsigned long OwnId();
 /// takes every processor does not stop the typing. Said again each second, because other programs that watch over the
 /// computer change it. To call in every frame.
 void ComeFirst(bool isInUse);
+/// This thread comes after the usual ones from now on, so that the window goes first.
+void WorkBehindTheWindow();
 /// Python of the computer, empty when there is none.
 std::filesystem::path FindPython();
 /// Git of the computer, empty when there is none.

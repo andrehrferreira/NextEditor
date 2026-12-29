@@ -121,6 +121,13 @@ bool PseudoConsole::IsRunning() const { return m_state && m_state->IsRunning(); 
 
 unsigned long PseudoConsole::ExitCode() const { return m_state && !m_state->IsRunning() ? m_state->code : 0; }
 
+std::filesystem::path PseudoConsole::Folder(bool) {
+    if (!IsRunning()) return {};
+    std::error_code problem;
+    const std::filesystem::path folder = std::filesystem::read_symlink(std::filesystem::path("/proc") / std::to_string(m_state->process) / "cwd", problem);
+    return !problem && std::filesystem::is_directory(folder, problem) ? folder : std::filesystem::path(); // one that was deleted is not there
+}
+
 unsigned long PseudoConsole::Id() const { return m_state ? static_cast<unsigned long>(m_state->process) : 0; }
 
 } // namespace next

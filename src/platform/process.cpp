@@ -409,6 +409,8 @@ void* OpenApart(const std::filesystem::path& program, const std::vector<std::str
     return information.hProcess;
 }
 
+void WorkBehindTheWindow() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+
 void ComeFirst(bool isInUse) {
     static Precedence own;
     own.Keep(GetCurrentProcess(), isInUse);

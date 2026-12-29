@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import unittest
 
-from editor import ROOT, command, nexteditor, wait_until
+from editor import ROOT, command, nexteditor, on_windows, wait_until
 from fake_services import FakeService, error, picture, png
 from host import ON, HostTest
 from test_rulebook import zig
@@ -27,6 +27,7 @@ def new_key():
     return "sk-" + secrets.token_hex(12) + "/" + secrets.token_hex(4)
 
 
+@on_windows
 class ProbeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

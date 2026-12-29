@@ -1,13 +1,13 @@
 #include "pulls/review.h"
 #include "app/app.h"
 #include "platform/host.h"
+#include "platform/places.h"
 #include "platform/zip.h"
 #include "pulls/changes.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
-#include <cwchar>
 #include <format>
 #include <map>
 #include <optional>
@@ -300,12 +300,11 @@ void ReviewWork::Begin(Material material) {
 
 bool ReviewWork::StaysInside(const std::string& tool, const Json& input) const {
     const auto isInside = [&](const std::string& name) {
-        // Only the text is looked at: to ask Windows about a path of a stranger can already tell another computer who asks.
+        // Only the text is looked at: to ask the system about a path of a stranger can already tell another computer who asks.
         const fs::path path = (m_place->Folder() / PathFrom(name)).lexically_normal();
         std::error_code problem;
         return std::ranges::any_of(std::array{m_place->Folder().lexically_normal(), fs::weakly_canonical(m_place->Folder(), problem)}, [&](const fs::path& folder) {
-            const auto isSame = [](const fs::path& one, const fs::path& other) { return _wcsicmp(one.c_str(), other.c_str()) == 0; };
-            return !folder.empty() && std::mismatch(folder.begin(), folder.end(), path.begin(), path.end(), isSame).first == folder.end();
+            return !folder.empty() && std::mismatch(folder.begin(), folder.end(), path.begin(), path.end(), IsSameName).first == folder.end();
         });
     };
     for (const char* field : {"file_path", "path"})

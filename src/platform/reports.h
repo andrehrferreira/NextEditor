@@ -1,5 +1,6 @@
 #pragma once
 #include "platform/crash_report.h"
+#include "platform/places.h"
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -16,8 +17,6 @@ inline constexpr unsigned long long kMostBytes = 200ULL << 20;
 std::filesystem::path ReportFolder(const std::filesystem::path& reports, unsigned long process, const std::string& time);
 /// "2026-12-27_19-32-28_4321" gives the process at its end. 0 for a name of any other form.
 unsigned long ProcessOf(std::string_view name);
-/// A folder, or a file, that is really there and not a link to another place.
-bool IsPlain(const std::filesystem::path& path, bool isFolder);
 /// What is directly in a folder. Nothing when the folder is a link.
 std::vector<std::filesystem::path> In(const std::filesystem::path& folder);
 

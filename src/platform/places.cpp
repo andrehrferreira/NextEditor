@@ -31,6 +31,13 @@ std::filesystem::path SettingsFolder() { return PathFrom(Variable("APPDATA")); }
 
 void MakeOwnFolder(const std::filesystem::path&) {}
 
+bool IsPlain(const std::filesystem::path& path, bool isFolder) {
+    const DWORD kind = GetFileAttributesW(path.c_str());
+    return kind != INVALID_FILE_ATTRIBUTES && !(kind & FILE_ATTRIBUTE_REPARSE_POINT) && ((kind & FILE_ATTRIBUTE_DIRECTORY) != 0) == isFolder;
+}
+
+bool IsSameName(const std::filesystem::path& one, const std::filesystem::path& other) { return _wcsicmp(one.c_str(), other.c_str()) == 0; }
+
 std::filesystem::path FindInPath(const std::string& name) {
     // Windows also takes an empty folder in PATH, or one without a drive, for a place in the current folder.
     const std::wstring folders = PathFrom(Variable("PATH")).wstring();

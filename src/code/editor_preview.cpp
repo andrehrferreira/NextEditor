@@ -18,7 +18,6 @@
 #include <format>
 #include <imgui_internal.h>
 #include <set>
-#include <windows.h>
 
 namespace next {
 namespace {

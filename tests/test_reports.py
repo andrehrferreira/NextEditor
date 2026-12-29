@@ -4,14 +4,14 @@ next start, and the cleaning of old reports.
 Build first (zig build), then: python scripts/test.py reports
 Nothing here makes the computer slow. The only thing that hangs is a hidden window of the test, and a text stands for the log of Windows.
 """
-import _winapi
 from datetime import datetime, timedelta
+import os
 import re
 import subprocess
 import sys
 import time
 
-from editor import PROGRAM, FolderTest, command, connect, nexteditor, play, wait_until
+from editor import PROGRAM, FolderTest, command, connect, nexteditor, on_windows, play, wait_until
 from test_agent import AgentTest, say
 
 SIZE = 2 << 20
@@ -25,6 +25,18 @@ SECRETS = {
     "passphrase": ("--passphrase green-e42 key", "green-e42"),
     "password": ("PASSWORD='two words f42' run", "two words f42"),
 }
+
+
+def link_to(folder, place):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(folder), str(place))
+    else:
+        place.symlink_to(folder)
+
+
+def unlink(place):
+    place.rmdir() if os.name == "nt" else place.unlink()
 
 
 def text_of(time_):
@@ -101,6 +113,7 @@ class CheckTest(ReportTest):
         self.assertEqual(list((PROGRAM.parent / "reports-of-checks").glob(f"recorder/*_{ended.pid}.txt")), [])
 
 
+@on_windows
 class RecorderTest(ReportTest):
     """The file that a window writes for the case that all stops."""
 
@@ -117,6 +130,7 @@ class RecorderTest(ReportTest):
         self.assertEqual(self.made(), [])
 
 
+@on_windows
 class CommandTest(ReportTest, AgentTest):
     """What the agents run, in the recorder."""
 
@@ -154,6 +168,7 @@ class CommandTest(ReportTest, AgentTest):
         self.assertRegex(tried[1], r"probe   Git Bash (answers in \d+\.\d\d s|is not here)")
 
 
+@on_windows
 class HangTest(ReportTest):
     """A window that does not answer, which is only held for some seconds."""
 
@@ -256,6 +271,7 @@ class SecretTest(ReportTest):
             self.assertIn(each, log)
 
 
+@on_windows
 class LookBackTest(ReportTest):
     """What the next start says about windows that did not close."""
     LAST = datetime(2026, 1, 15, 14, 30, 0)
@@ -400,11 +416,11 @@ class CleaningTest(ReportTest):
         for day in range(2, 24):
             self.report(day)
         link = self.crashes / "2026-01-01_10-00-00_7"
-        _winapi.CreateJunction(str(outside), str(link))
+        link_to(outside, link)
         inside = self.report(1, 8)
         (inside / "crash.txt").unlink()
-        _winapi.CreateJunction(str(outside), str(inside / "crash.txt"))
-        self.addCleanup(lambda: [each.rmdir() for each in (link, inside / "crash.txt")])  # the links, before the folder of the test goes away
+        link_to(outside, inside / "crash.txt")
+        self.addCleanup(lambda: [unlink(each) for each in (link, inside / "crash.txt")])  # the links, before the folder of the test goes away
         self.look_back()
         self.assertEqual((outside / "crash.txt").read_text(encoding="utf-8"), "mine")
         self.assertTrue(link.exists() and (inside / "crash.txt").exists())
@@ -413,8 +429,8 @@ class CleaningTest(ReportTest):
         outside = self.place / "outside"
         self.reports.mkdir(parents=True)
         outside.mkdir()
-        _winapi.CreateJunction(str(outside), str(self.crashes))
-        self.addCleanup(self.crashes.rmdir)
+        link_to(outside, self.crashes)
+        self.addCleanup(unlink, self.crashes)
         folders = [self.report(day) for day in range(1, 24)]
         self.look_back()
         self.assertTrue(all((folder / "crash.txt").exists() for folder in folders))

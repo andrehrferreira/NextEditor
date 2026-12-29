@@ -5,7 +5,7 @@ Build first (zig build), then in this folder: python -m unittest test_closing
 import subprocess
 import unittest
 
-from editor import command, connect, nexteditor, wait_until
+from editor import command, connect, nexteditor, on_windows, wait_until
 from test_agent import CLAUDE, ENDS, OPEN, AgentTest, agent, background, say
 from test_update import CLOSE, QUERY_END, send
 
@@ -80,6 +80,7 @@ class ClosingTest(AgentTest):
         wait_until(lambda: editor.status()["document"] == "b", 30, "Claude did not begin")
         return process, editor
 
+    @on_windows
     def test_windows_asks_when_a_person_closes_it_and_not_when_the_session_ends(self):
         process, editor = self.begin()
         self.assertEqual(send(process.pid, QUERY_END), 1)
@@ -90,6 +91,7 @@ class ClosingTest(AgentTest):
             editor.window_input(steps=["key escape"])
         self.assertIsNone(process.poll())
 
+    @on_windows
     def test_updater_closes_a_window_at_work_without_a_question(self):
         process, _ = self.begin()
         send(process.pid, CLOSE, TO_REOPEN)

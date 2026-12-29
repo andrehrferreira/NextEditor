@@ -113,6 +113,7 @@ void ServicesPage::Draw(App& app) {
 }
 
 void ServicesPage::DrawOpenRouter(App& app) {
+    if (!kHasOtherModels) return;
     ModelService& others = app.chat.shared.others;
     others.Want();
     if (others.IsStarting()) app.host.Wake();

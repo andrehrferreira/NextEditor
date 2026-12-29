@@ -138,12 +138,6 @@ std::vector<Json> LastBranch(std::vector<Json> records) {
 
 } // namespace
 
-fs::path LongPath(const fs::path& path) {
-    std::error_code problem;
-    const std::wstring whole = fs::absolute(path, problem).lexically_normal().make_preferred().wstring();
-    return whole.empty() || whole.starts_with(L"\\\\") ? path : fs::path(L"\\\\?\\" + whole);
-}
-
 std::string ProjectName(const fs::path& folder) {
     std::string name = PathText(fs::path(folder).lexically_normal());
     while (name.size() > 3 && name.ends_with('/')) name.pop_back();

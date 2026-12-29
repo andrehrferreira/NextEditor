@@ -1,5 +1,6 @@
 #include "browser/browser.h"
 #include "app/app.h"
+#include "browser/bridge_files.h"
 #include "platform/host.h"
 #include "platform/process.h"
 #include "update/update.h"

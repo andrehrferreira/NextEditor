@@ -1,4 +1,5 @@
 #include "terminal/sign_fonts.h"
+#include "platform/fonts.h"
 #include "ui/theme.h"
 #include <algorithm>
 #include <filesystem>
@@ -6,7 +7,7 @@
 #include <span>
 #include <unordered_map>
 #include <utility>
-#include <windows.h>
+#include <vector>
 
 namespace next {
 namespace {
@@ -17,27 +18,24 @@ constexpr float kOfLetter = 0.85f;
 constexpr float kOfWide = 0.95f;
 
 struct SignFont {
-    const wchar_t* file;
+    std::filesystem::path file;
     ImFont* font = nullptr;
     bool wasOpened = false;
 };
 
 /// Opens the file as memory, so that only the parts with the letters in use are read. The atlas needs it until the end.
-ImFont* Open(const wchar_t* file) {
-    wchar_t windows[MAX_PATH] = {};
-    GetWindowsDirectoryW(windows, MAX_PATH);
-    const HANDLE opened = CreateFileW((std::filesystem::path(windows) / "Fonts" / file).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (opened == INVALID_HANDLE_VALUE) return nullptr;
-    const DWORD size = GetFileSize(opened, nullptr);
-    const HANDLE mapping = CreateFileMappingW(opened, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(opened);
-    if (!mapping) return nullptr;
-    void* bytes = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(mapping);
-    if (!bytes) return nullptr;
+ImFont* Open(const std::filesystem::path& file) {
+    const std::span<const unsigned char> bytes = MapForever(file);
+    if (bytes.empty()) return nullptr;
     ImFontConfig config;
     config.FontDataOwnedByAtlas = false;
-    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(bytes, static_cast<int>(size), metric::kLine, &config);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes.data()), static_cast<int>(bytes.size()), metric::kLine, &config);
+}
+
+std::vector<SignFont> FontsWith(Signs signs) {
+    std::vector<SignFont> fonts;
+    for (std::filesystem::path& file : FindSignFonts(signs)) fonts.push_back({std::move(file)});
+    return fonts;
 }
 
 bool IsOfAsia(char32_t letter) { return (letter >= 0x1100 && letter < 0x1200) || (letter >= 0x2E80 && letter < 0xD7B0) || (letter >= 0xF900 && letter < 0xFB00) || (letter >= 0xFE10 && letter < 0xFFF0) || letter >= 0x20000; }
@@ -49,14 +47,12 @@ size_t missing = 0;
 
 /// The first font that has the letter, or nullptr.
 ImFont* FontOf(char32_t letter) {
-    static SignFont signs[] = {{L"seguisym.ttf"}, {L"seguiemj.ttf"}, {L"segoeui.ttf"}};
-    static SignFont asia[] = {{L"YuGothM.ttc"}, {L"msgothic.ttc"}, {L"msyh.ttc"}, {L"malgun.ttf"}};
-    static SignFont korea[] = {{L"malgun.ttf"}};
+    static std::vector<SignFont> signs = FontsWith(Signs::Usual), asia = FontsWith(Signs::Asia), korea = FontsWith(Signs::Korea);
     static std::unordered_map<char32_t, ImFont*> known;
     const auto [found, isNew] = known.try_emplace(letter, nullptr);
     if (!isNew || IsPrivate(letter)) return found->second;
     if (GetFonts().mono->IsGlyphInFont(static_cast<ImWchar>(letter))) return found->second = GetFonts().mono;
-    for (SignFont& each : IsOfKorea(letter) ? std::span<SignFont>(korea) : IsOfAsia(letter) ? std::span<SignFont>(asia) : std::span<SignFont>(signs)) {
+    for (SignFont& each : IsOfKorea(letter) ? korea : IsOfAsia(letter) ? asia : signs) {
         if (!std::exchange(each.wasOpened, true)) each.font = Open(each.file);
         if (each.font && each.font->IsGlyphInFont(static_cast<ImWchar>(letter))) return found->second = each.font;
     }

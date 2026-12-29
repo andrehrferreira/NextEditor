@@ -1,5 +1,6 @@
 #pragma once
 #include "platform/json_text.h"
+#include "platform/places.h"
 #include "platform/process.h"
 #include <filesystem>
 #include <functional>
@@ -8,6 +9,9 @@
 #include <vector>
 
 namespace next {
+
+/// The program that speaks to the other models, nexthost, is only of Windows for now.
+inline constexpr bool kHasOtherModels = *kProgramEnding != 0;
 
 /// The kind of an account whose conversations are answered by OpenRouter and not by Anthropic. Empty is an account of Claude.
 inline constexpr const char* kOpenRouterAccount = "openrouter";

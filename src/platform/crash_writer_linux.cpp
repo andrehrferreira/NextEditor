@@ -3,6 +3,8 @@
 #include "platform/files.h"
 #include "platform/places.h"
 #include "platform/process.h"
+#include "platform/reports.h"
+#include "platform/secrets.h"
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -188,7 +190,7 @@ void WriteText(const fs::path& path, const std::string& when, const std::string&
     file << "NextEditor, crash report\n\n" << kWhat << what << '\n' << kWhere << where << '\n' << "When:    " << when << "\n\nCalls, from the last one to the first\n";
     for (std::size_t i = 0; i < stack.size(); ++i) file << std::format("  {:>2}  {}\n", i, stack[i]);
     file << "\nEnd of the log (all of it is in editor.log)\n";
-    for (const std::string& line : EndOf(log)) file << "  " << line << '\n';
+    for (const std::string& line : EndOf(log)) file << "  " << HideSecrets(line) << '\n';
 }
 
 /// Returns false when the person does not want it, or when there is nothing to ask with: it stays closed then.
@@ -220,9 +222,12 @@ int WriteCrashReport(const std::string& request, const fs::path& log, const fs::
     const std::vector<std::string> stack = ReadStack(broken);
     const std::string where = WhereItBroke(stack);
     WriteText(folder / "crash.txt", std::format("{} {:02}:{:02}:{:02}", day, local.tm_hour, local.tm_min, local.tm_sec), WhatHappened(broken), where, stack, log);
-    fs::copy_file(log, folder / "editor.log", problem);
+    CopyLog(folder, log);
     kill(broken.processId, SIGKILL); // its frozen window goes away before the question
+    KeepNewestReports(log.parent_path().parent_path() / "crashes");
     return broken.quiet || OfferToOpenAgain(folder, where, opened, carried) ? EXIT_SUCCESS : kStaysClosed;
 }
+
+int WriteHangReport(const std::string&, const fs::path&) { return EXIT_FAILURE; }
 
 } // namespace next

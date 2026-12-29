@@ -45,6 +45,14 @@ void MakeOwnFolder(const fs::path& folder) {
     mkdir(folder.c_str(), 0700);
 }
 
+bool IsPlain(const fs::path& path, bool isFolder) {
+    std::error_code problem;
+    const fs::file_status status = fs::symlink_status(path, problem); // which does not follow a link
+    return isFolder ? fs::is_directory(status) : fs::is_regular_file(status);
+}
+
+bool IsSameName(const fs::path& one, const fs::path& other) { return one.native() == other.native(); }
+
 fs::path FindInPath(const std::string& name) {
     const std::string folders = Variable("PATH");
     for (std::string_view rest = folders; !rest.empty();) {

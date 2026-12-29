@@ -10,7 +10,6 @@
 #include <fstream>
 #include <functional>
 #include <optional>
-#include <windows.h>
 
 namespace next {
 namespace {
@@ -52,11 +51,6 @@ unsigned long ProcessOf(std::string_view name) {
     return std::strtoul(std::string(name.substr(kShape.size())).c_str(), nullptr, 10);
 }
 
-bool IsPlain(const std::filesystem::path& path, bool isFolder) {
-    const DWORD kind = GetFileAttributesW(path.c_str());
-    return kind != INVALID_FILE_ATTRIBUTES && !(kind & FILE_ATTRIBUTE_REPARSE_POINT) && ((kind & FILE_ATTRIBUTE_DIRECTORY) != 0) == isFolder;
-}
-
 std::vector<std::filesystem::path> In(const std::filesystem::path& folder) {
     std::vector<std::filesystem::path> all;
     std::error_code ignored;
@@ -87,8 +81,8 @@ void KeepNewestReports(const std::filesystem::path& reports, std::size_t count, 
         for (const std::filesystem::path& file : files)
             if (const auto size = std::filesystem::file_size(file, ignored); !ignored) used += size;
         if (i < count && (!i || used <= bytes)) continue;
-        for (const std::filesystem::path& file : files) DeleteFileW(file.c_str());
-        RemoveDirectoryW(folders[i].c_str()); // only an empty one
+        for (const std::filesystem::path& file : files) std::filesystem::remove(file, ignored);
+        std::filesystem::remove(folders[i], ignored); // only an empty one
     }
 }
 

@@ -3,7 +3,6 @@ program that stands for UzEditor.
 
 Build first (zig build), then: python scripts/test.py messages
 """
-import _winapi
 import json
 import os
 from pathlib import Path
@@ -107,11 +106,14 @@ class MessageTest(AgentTest):
         return "\n".join(ed.log(limit=500)["messages"])
 
 
+@on_windows
 class PipeTest(unittest.TestCase):
     """A window is found by its pipe. The editor lists the pipes in the same way (PipeNames of channel.cpp), where a test cannot have so many."""
 
     def test_nothing_is_left_out_while_other_pipes_go_away(self):
         """Windows gives a long list in parts, and continues after as many names as it gave."""
+        import _winapi
+
         def make(name):
             return _winapi.CreateNamedPipe(rf"{nexteditor.PIPES}\NextTest-{name}", _winapi.PIPE_ACCESS_DUPLEX, 0, 1, 512, 512, 0, 0)
 

@@ -1,8 +1,12 @@
 #include "platform/fonts.h"
 #include "platform/files.h"
 #include <map>
+#include <fcntl.h>
 #include <span>
 #include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace next {
 namespace {
@@ -94,6 +98,26 @@ FontFile FindFont(Face face) {
     case Face::Narrow: break; // none comes with Ubuntu, so the settings do not offer it
     }
     return path.empty() ? FontFile() : FontFile{path, LineOf(path)};
+}
+
+std::vector<fs::path> FindSignFonts(Signs signs) {
+    // The fonts of ImGui have no colors, so the one with the pictures of Ubuntu is of no use here.
+    static constexpr const char* kUsual[] = {"DejaVuSans.ttf", "NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf", "FreeSans.ttf", "FreeSerif.ttf"};
+    static constexpr const char* kAsia[] = {"NotoSansCJK-Regular.ttc", "NotoSansCJKjp-Regular.otf", "wqy-microhei.ttc", "wqy-zenhei.ttc", "DroidSansFallbackFull.ttf"};
+    std::vector<fs::path> files;
+    for (const char* name : signs == Signs::Usual ? kUsual : kAsia)
+        if (const fs::path path = PathOf(name); !path.empty()) files.push_back(path);
+    return files;
+}
+
+std::span<const unsigned char> MapForever(const fs::path& file) {
+    const int opened = open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat about{};
+    if (opened < 0) return {};
+    void* const bytes = fstat(opened, &about) == 0 && about.st_size > 0 ? mmap(nullptr, static_cast<size_t>(about.st_size), PROT_READ, MAP_PRIVATE, opened, 0) : MAP_FAILED;
+    close(opened);
+    if (bytes == MAP_FAILED) return {};
+    return {static_cast<const unsigned char*>(bytes), static_cast<size_t>(about.st_size)};
 }
 
 } // namespace next

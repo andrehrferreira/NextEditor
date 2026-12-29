@@ -1,4 +1,4 @@
-#include "browser/browser.h"
+#include "browser/bridge_files.h"
 #include "platform/files.h"
 #include "platform/process.h"
 #include "remote/channel.h"

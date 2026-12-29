@@ -50,9 +50,6 @@ struct ReadConversation {
     bool isCut = false;
     std::string problem;
 };
-/// The folder of a conversation has the whole path of its project in its name, so the file can pass the 260 letters of
-/// Windows. What starts like this has no such end.
-std::filesystem::path LongPath(const std::filesystem::path& path);
 /// The name that Claude Code gives to the folder of the conversations of a folder.
 std::string ProjectName(const std::filesystem::path& folder);
 /// Reads the end of a file up to this many bytes, 0 for all of it. For another thread too.

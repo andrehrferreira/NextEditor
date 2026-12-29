@@ -1,7 +1,9 @@
 #pragma once
 #include "remote/channel.h"
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,7 +39,7 @@ private:
     std::vector<std::shared_ptr<RemoteRequest>> m_leaving;
     /// The one that asked to close the editor. Empty when the person did.
     std::shared_ptr<RemoteRequest> m_closer;
-    unsigned long long m_closeBy = 0;
+    std::optional<std::chrono::steady_clock::time_point> m_closeBy;
     bool m_isClosing = false;
 };
 

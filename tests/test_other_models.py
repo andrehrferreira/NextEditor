@@ -11,7 +11,7 @@ import socket
 import subprocess
 import threading
 
-from editor import wait_until
+from editor import on_windows, wait_until
 from host import HOST, HostTest
 from test_agent import ACCOUNT_ROW, ENDS, NEW, AgentTest, say
 from test_services import command_lines, new_key
@@ -258,6 +258,7 @@ class AddressTest(HostTest):
                 self.assertEqual(subprocess.run([str(HOST), "--store", str(self.store), "--models", "0", *options], stdin=subprocess.DEVNULL, timeout=20, check=False).returncode, 2)
 
 
+@on_windows
 class ConversationTest(AgentTest):
     """A conversation in a window that nobody sees."""
     FOLDER = ".claude-openrouter"

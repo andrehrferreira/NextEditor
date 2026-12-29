@@ -2,14 +2,11 @@
 #include "agent/claude_link.h"
 #include "nexthost/places.h"
 #include "platform/files.h"
+#include "platform/secret_text.h"
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <format>
 #include <utility>
-#include <windows.h>
-
-#include <bcrypt.h>
 
 namespace next {
 namespace {
@@ -25,11 +22,8 @@ constexpr const char* kMillion = "[1m]";
 double Clock() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 std::string NewToken() {
-    std::array<unsigned char, 32> random{};
-    if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
-    std::string token = "nexteditor-";
-    for (const unsigned char each : random) token += std::format("{:02x}", each);
-    return token;
+    const std::string random = RandomHex(32);
+    return random.empty() ? "" : "nexteditor-" + random;
 }
 
 std::string Plain(std::string model) {

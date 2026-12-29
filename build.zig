@@ -137,8 +137,8 @@ fn buildForLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         "backends/imgui_impl_glfw.cpp", "backends/imgui_impl_opengl3.cpp", "misc/cpp/imgui_stdlib.cpp",
     }, .flags = &.{ "-std=c++23", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" } });
     module.addIncludePath(b.path("src"));
-    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp" }, .linux), .flags = &flags });
-    for ([_][]const u8{ "glfw3", "gl", "x11", "libcurl" }) |library| module.linkSystemLibrary(library, .{ .use_pkg_config = .force });
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp", "platform/kept_process.cpp", "platform/web_send.cpp", "remote/host_copy.cpp", "remote/kept_pipe.cpp" }, .linux), .flags = &flags });
+    for ([_][]const u8{ "glfw3", "gl", "x11", "xcb", "libcurl" }) |library| module.linkSystemLibrary(library, .{ .use_pkg_config = .force });
 
     const exe = b.addExecutable(.{ .name = "nexteditor", .root_module = module });
     b.installArtifact(exe);

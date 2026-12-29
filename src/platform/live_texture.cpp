@@ -60,6 +60,8 @@ std::unique_ptr<LiveTexture> LiveTexture::Still(const Card& card, const unsigned
 
 LiveTexture::~LiveTexture() { Clear(); }
 
+void* LiveTexture::View() const { return IsLost() ? nullptr : m_view; }
+
 bool LiveTexture::IsLost() const { return m_view && m_card != Host::Card(); }
 
 void LiveTexture::Clear() {

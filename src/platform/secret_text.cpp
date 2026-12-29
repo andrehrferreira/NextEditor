@@ -2,6 +2,7 @@
 #include <cstring>
 #include <windows.h>
 
+#include <bcrypt.h>
 #include <dpapi.h>
 
 namespace next {
@@ -39,6 +40,12 @@ bool Unseal(std::string sealed, Wiped& text) {
     SecureZeroMemory(open.pbData, open.cbData);
     LocalFree(open.pbData);
     return true;
+}
+
+std::string RandomHex(size_t bytes) {
+    std::string random(bytes, '\0');
+    if (BCryptGenRandom(nullptr, reinterpret_cast<unsigned char*>(random.data()), static_cast<ULONG>(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return "";
+    return HexOf(random);
 }
 
 std::string HexOf(std::string_view bytes) {

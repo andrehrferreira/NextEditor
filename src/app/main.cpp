@@ -299,9 +299,9 @@ next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& st
 
 /// The accounts are those of the person, by default or by name.
 bool IsHomeOfPerson(const fs::path& accounts) {
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    const fs::path home = next::HomeFolder();
     std::error_code failed;
-    return accounts.empty() || (home && fs::equivalent(accounts, home, failed));
+    return accounts.empty() || (!home.empty() && fs::equivalent(accounts, home, failed));
 }
 
 next::AgentLimits LimitsOfAgents() {

@@ -1,5 +1,7 @@
 #pragma once
 #include <filesystem>
+#include <span>
+#include <vector>
 
 namespace next {
 
@@ -15,5 +17,12 @@ struct FontFile {
 
 /// The file of the system that each face is read from.
 FontFile FindFont(Face face);
+
+/// Letters that the font of the terminal does not have.
+enum class Signs { Usual, Asia, Korea };
+/// Files of the system that can have them, in the order of choice. Some may not be there.
+std::vector<std::filesystem::path> FindSignFonts(Signs signs);
+/// The bytes of a file, of which only what is used is read. They stay until the program ends. Empty when it cannot be opened.
+std::span<const unsigned char> MapForever(const std::filesystem::path& file);
 
 } // namespace next

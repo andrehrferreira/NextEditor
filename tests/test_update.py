@@ -2,7 +2,6 @@
 
 Build first (zig build), then: python -m unittest test_update.py
 """
-import _winapi
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
@@ -455,6 +454,7 @@ class ReturnTest(InstalledTest):
     def is_gone(self, process):
         """Waits for the end of the process itself. Its pipe can be gone before that, and Windows holds its files and its folder until then."""
         try:
+            import _winapi
             handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, process)
         except OSError:
             return

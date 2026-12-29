@@ -7,6 +7,7 @@
 #include "remote/operations.h"
 #include "settings/settings.h"
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <imgui.h>
 
@@ -15,7 +16,7 @@ namespace {
 
 /// The program is told by the editor before the channel gives up on the editor.
 constexpr double kBeforeChannel = 5;
-constexpr ULONGLONG kLongestGoodbye = 1000; // milliseconds
+constexpr std::chrono::milliseconds kLongestGoodbye{1000};
 
 std::string Line(const Json& json) { return json.dump(-1, ' ', false, Json::error_handler_t::replace); }
 std::string Failure(const std::string& problem) { return Line({{"error", problem}}); }
@@ -107,8 +108,8 @@ void Remote::EndFrame(App& app) {
     std::erase_if(m_leaving, [](const auto& request) { return request->IsSent(); });
     if (!m_isClosing) return;
     // The time begins when the one that asked has its answer, and not with the frame, which was long when it started the updater.
-    if (!m_closeBy && !std::ranges::contains(m_pending, m_closer, &Pending::request)) m_closeBy = GetTickCount64() + kLongestGoodbye;
-    if ((m_leaving.empty() && m_pending.empty()) || (m_closeBy && GetTickCount64() > m_closeBy)) app.host.CloseNow();
+    if (!m_closeBy && !std::ranges::contains(m_pending, m_closer, &Pending::request)) m_closeBy = std::chrono::steady_clock::now() + kLongestGoodbye;
+    if ((m_leaving.empty() && m_pending.empty()) || (m_closeBy && std::chrono::steady_clock::now() > *m_closeBy)) app.host.CloseNow();
     app.host.Wake();
 }
 
