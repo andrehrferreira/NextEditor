@@ -234,9 +234,9 @@ NextEditor starts the official command-line program of each provider and talks t
 | Provider | Program | Protocol | Status |
 |---|---|---|---|
 | **Claude** | `claude` | stream-json | Works |
-| **Antigravity** | `agy acp --stdio` | [Agent Client Protocol](https://agentclientprotocol.com/) | In the code, switched off until its permissions are checked |
+| **Antigravity** | `agy acp --stdio` | [Agent Client Protocol](https://agentclientprotocol.com/) | In the code, switched off until it is tried with the real program |
 | **Gemini** | `gemini --acp` | Agent Client Protocol | Planned |
-| **OpenAI Codex** | `codex app-server` | JSON-RPC | Planned |
+| **OpenAI Codex** | `codex app-server` | JSON-RPC | In the code, switched off until it is tried with the real program |
 | **Kimi** | `kimi acp` | Agent Client Protocol | Planned |
 | **opencode** | `opencode acp` | Agent Client Protocol | Planned |
 

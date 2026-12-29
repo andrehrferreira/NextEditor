@@ -9,12 +9,22 @@ import tempfile
 import time
 import unittest
 
-import editor  # noqa: F401  it drops the variables of git, which the hook of a push has
+import editor  # it also drops the variables of git, which the hook of a push has
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import test as runner
 
 import tools
+
+
+class PlayTest(unittest.TestCase):
+    def test_steps_that_take_too_long_tell_what_was_said_until_then(self):
+        with self.assertRaisesRegex(AssertionError, r"did not end in 5 seconds\. Errors: unknown step: nothing\n.*'documents'"):
+            editor.play("nothing", "state", "until never", seconds=5)
+
+    def test_until_takes_what_was_there_and_is_over_when_it_was_watched(self):
+        before, after = editor.play("run side.search", "state", 'watch "side":"search"', "run side.changes", "wait 5", 'until "side":"search"', "state")
+        self.assertEqual((before["side"], after["side"]), ("search", "changes"))
 
 
 class ForgetTest(unittest.TestCase):

@@ -13,7 +13,7 @@ namespace {
 struct Item {
     std::string panel;
     std::string name;
-    ImVec2 middle;
+    next::ItemPlace place;
 };
 std::vector<Item> g_items;
 /// Names of the blocks of the workbench whose windows have another one.
@@ -60,7 +60,7 @@ void Note(std::string_view label) {
     seen.ClipWith(window->ClipRect);
     if (seen.GetWidth() <= 1 || seen.GetHeight() <= 1) return;
     const std::string panel = PanelOf(window);
-    const auto add = [&](std::string_view as) { g_items.push_back({panel, std::string(as), seen.GetCenter()}); };
+    const auto add = [&](std::string_view as) { g_items.push_back({panel, std::string(as), {seen.Min, seen.Max, context.LastItemData.ID}}); };
     add(name);
     if (name.starts_with("##") && !g_row.empty() && window == g_rowWindow) add(g_row);
 }
@@ -85,21 +85,27 @@ void NameItem(std::string_view name) {
     if (ImGui::GetCurrentContext()->TestEngineHookItems) Note(name);
 }
 
-std::optional<ImVec2> FindItem(std::string_view name) {
+std::optional<ItemPlace> FindPlace(std::string_view name) {
     int which = 1;
     if (const size_t mark = name.rfind(':'); mark != std::string_view::npos && std::from_chars(name.data() + mark + 1, name.data() + name.size(), which).ec == std::errc()) name = name.substr(0, mark);
-    std::vector<ImVec2> found;
+    std::vector<ItemPlace> found;
     for (const Item& item : g_items) {
         if (item.name != name && item.panel + "/" + item.name != name) continue;
-        if (found.empty() || found.back().x != item.middle.x || found.back().y != item.middle.y) found.push_back(item.middle); // one item can have two names
+        const ImVec2 middle = item.place.Middle();
+        if (found.empty() || found.back().Middle().x != middle.x || found.back().Middle().y != middle.y) found.push_back(item.place); // one item can have two names
     }
     if (which < 1 || static_cast<size_t>(which) > found.size()) return std::nullopt;
     return found[static_cast<size_t>(which) - 1];
 }
 
+std::optional<ImVec2> FindItem(std::string_view name) {
+    const std::optional<ItemPlace> found = FindPlace(name);
+    return found ? std::optional(found->Middle()) : std::nullopt;
+}
+
 std::string ItemNames() {
     std::string text;
-    for (const Item& item : g_items) text += std::format("{}[{},{},{:.0f},{:.0f}]", text.empty() ? "" : ",", Quoted(item.panel), Quoted(item.name), item.middle.x, item.middle.y);
+    for (const Item& item : g_items) text += std::format("{}[{},{},{:.0f},{:.0f}]", text.empty() ? "" : ",", Quoted(item.panel), Quoted(item.name), item.place.Middle().x, item.place.Middle().y);
     return "[" + text + "]";
 }
 

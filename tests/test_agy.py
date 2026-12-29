@@ -1,5 +1,5 @@
-"""Checks the Antigravity link parsers and mode conversions without opening a window.
-Builds a small probe executable from src/agent/agy_link.cpp using zig c++.
+"""Checks the parsers of Antigravity, and AcpLink with a fake of it, without opening a window.
+Builds a small probe executable from src/agent/agy_link.cpp and src/agent/acp_link.cpp using zig c++.
 
 Run from this folder: python -m unittest test_agy.py
 """
@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 from test_links import build
 from test_rulebook import ROOT
@@ -17,7 +18,7 @@ PROBE = PLACE / "probe.exe"
 
 
 def setUpModule():
-    build(PROBE, "tests/agy_probe.cpp", "agy_link", "claude_link")
+    build(PROBE, "tests/agy_probe.cpp", "acp_link", "agent_link", "agy_link", "claude_link", "codex_link")
 
 
 def tearDownModule():
@@ -28,16 +29,6 @@ def tearDownModule():
 def ask(*arguments, text=""):
     done = subprocess.run([PROBE, *arguments], input=text.encode("utf-8"), capture_output=True, check=True, timeout=60)
     return json.loads(done.stdout.decode("utf-8"))
-
-
-class AgyModeTest(unittest.TestCase):
-    def test_round_trip(self):
-        self.assertEqual(ask("modes", "default"), {"toAgy": "default", "fromAgy": "default"})
-        self.assertEqual(ask("modes", "acceptEdits"), {"toAgy": "accept-edits", "fromAgy": "default"})
-        self.assertEqual(ask("modes", "accept-edits"), {"toAgy": "default", "fromAgy": "acceptEdits"})
-        self.assertEqual(ask("modes", "auto"), {"toAgy": "auto", "fromAgy": "auto"})
-        self.assertEqual(ask("modes", "plan"), {"toAgy": "plan", "fromAgy": "plan"})
-        self.assertEqual(ask("modes", "unknown-mode"), {"toAgy": "default", "fromAgy": "default"})
 
 
 class AgyParserTest(unittest.TestCase):
@@ -234,18 +225,15 @@ class AgySessionE2ETest(unittest.TestCase):
         self.assertIn("Second reply", "".join(texts))
 
     def test_account_and_bypass_cli_args_passed(self):
-        data = self.run_session(
-            prompt="meta_usage",
-            account="C:/fake-agy-account",
-            mode="bypassPermissions",
-            canBypass=True,
-            testControls=False,
-        )
+        seen = PLACE / "seen.txt"
+        with mock.patch.dict(os.environ, FAKE_AGY_SEEN=str(seen)):
+            data = self.run_session(prompt="meta_usage", account="C:/fake-agy-account", mode="bypassPermissions", canBypass=True, testControls=False)
         self.assertTrue(data["gotResult"])
-        # CliArgs are verified via fake_agy.py when it echoes them on turnUsage?
-        # Here we confirm AgyLink successfully starts and completes a turn with those flags.
-        res = next(e for e in data["events"] if e.get("type") == "result")
-        self.assertFalse(res["is_error"])
+        self.assertFalse(next(e for e in data["events"] if e.get("type") == "result")["is_error"])
+        self.assertEqual(
+            [json.loads(line) for line in seen.read_text(encoding="utf-8").splitlines()],
+            [["acp", "--stdio", "--gemini-dir", "C:/fake-agy-account", "--app-data-dir", "C:/fake-agy-account/antigravity-cli", "--dangerously-skip-permissions"]],
+        )
 
 
 if __name__ == "__main__":

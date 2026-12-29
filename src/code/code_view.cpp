@@ -40,12 +40,27 @@ bool IsWordLetter(char letter) { return std::isalnum(static_cast<unsigned char>(
 bool IsContinuation(char letter) { return (static_cast<unsigned char>(letter) & 0xC0) == 0x80; }
 bool IsSameLetter(char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); }
 
-/// Moves `at` over a number of letters, and not past the end. Returns how many there were.
-int Skip(std::string_view text, size_t& at, size_t end, int letters) {
+/// The columns of the letter that begins at `at`: two for an emoji, none for what only joins or changes others. Only while the
+/// face of the code is the one in use.
+int ColumnsOf(std::string_view text, size_t at) {
+    constexpr unsigned char kThreeBytes = 0xE0; // no letter with fewer is wide
+    if (static_cast<unsigned char>(text[at]) < kThreeBytes) return 1;
+    unsigned int letter = 0;
+    ImTextCharFromUtf8(&letter, text.data() + at, text.data() + text.size());
+    ImFontBaked* face = ImGui::GetFontBaked();
+    return static_cast<int>(std::lround(face->GetCharAdvance(static_cast<ImWchar>(letter)) / face->GetCharAdvance('0')));
+}
+
+/// Moves `at` over a number of columns, and not past the end nor into the parts of one letter. Returns how many there were.
+int Skip(std::string_view text, size_t& at, size_t end, int columns) {
     int skipped = 0;
-    for (; skipped < letters && at < end; ++skipped)
+    while (at < end) {
+        const int next = ColumnsOf(text, at);
+        if (skipped >= columns && next > 0) break;
+        skipped += next;
         do ++at;
         while (at < end && IsContinuation(text[at]));
+    }
     return skipped;
 }
 
@@ -391,7 +406,10 @@ void CodeView::DrawFind(ImVec2 corner, float room) {
 
 int CodeView::ColumnOf(Position place) const {
     const std::string& text = m_buffer.Lines()[Index(place.line)];
-    return static_cast<int>(std::count_if(text.begin(), text.begin() + place.column, [](char letter) { return !IsContinuation(letter); }));
+    int columns = 0;
+    for (size_t at = 0; at < Index(place.column); ++at)
+        if (!IsContinuation(text[at])) columns += ColumnsOf(text, at);
+    return columns;
 }
 
 void CodeView::DrawSelection(const Layout& layout, Position from, Position to, ImU32 tint) const {

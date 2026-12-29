@@ -1,5 +1,6 @@
 #include "terminal/sign_fonts.h"
 #include "platform/fonts.h"
+#include "ui/emoji_font.h"
 #include "ui/theme.h"
 #include <algorithm>
 #include <filesystem>
@@ -51,7 +52,7 @@ ImFont* FontOf(char32_t letter) {
     static std::unordered_map<char32_t, ImFont*> known;
     const auto [found, isNew] = known.try_emplace(letter, nullptr);
     if (!isNew || IsPrivate(letter)) return found->second;
-    if (GetFonts().mono->IsGlyphInFont(static_cast<ImWchar>(letter))) return found->second = GetFonts().mono;
+    if (HasLetter(GetFonts().mono, static_cast<ImWchar>(letter))) return found->second = GetFonts().mono;
     for (SignFont& each : IsOfKorea(letter) ? korea : IsOfAsia(letter) ? asia : signs) {
         if (!std::exchange(each.wasOpened, true)) each.font = Open(each.file);
         if (each.font && each.font->IsGlyphInFont(static_cast<ImWchar>(letter))) return found->second = each.font;

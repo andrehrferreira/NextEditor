@@ -14,6 +14,7 @@ The editor must work with the best AIs, with several accounts of each, and chang
   - Agent Client Protocol: `gemini --acp`, `kimi acp`, `opencode acp`, and any other agent that speaks it.
   - Codex: JSON-RPC of `codex app-server`.
 - Every link gives the same events to the same timeline. The screens do not know which AI is behind them.
+- **The MCP server of the editor only shows things to an agent of ACP** (`--looks`, 2026-12-28): the editor asks the person only about the tools of Claude, and another agent decides by itself which of its tools it asks about. Codex gets no server from the editor.
 - **Changing account** of the same provider resumes the same conversation from its file, as a new session of the other account. The files of its agents (`<session>/subagents`) get a second name beside the new file, because Claude Code looks for an agent only there. Not for a fork: two conversations would write to the same files. The memory of the project (`projects/<folder>/memory`) stays with each account for now.
 - **Changing provider** starts a conversation there with a handoff made from the timeline: the goal, the decisions, the files touched, the open task and the last messages.
 

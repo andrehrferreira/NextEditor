@@ -19,9 +19,9 @@ class AssistantView;
 struct Document;
 
 /// Agents of other makers show only when a test names their program, until their permissions are as safe as those of Claude Code. Until
-/// then the lists of settings leave their choice out.
+/// then the lists of settings leave out what is only for them.
 constexpr bool kOthersAreReady = false;
-constexpr std::string_view kProviderSetting = "agent.provider";
+constexpr bool IsHiddenSetting(std::string_view id) { return !kOthersAreReady && (id == "agent.provider" || id == "agent.acp-agents"); }
 
 /// Where the assistant finds what it needs. A check gives its own places and never sees those of the person.
 struct AssistantPlaces {
@@ -228,6 +228,8 @@ private:
     Note& NoteOf(const std::string& session);
     void UseAccountOf(const Json& project, const Json& store);
     void ReadStore();
+    /// Asks Antigravity for its models, once the store said which account is active.
+    void AskAgyModels();
     /// A conversation that is not shown in the list of the tabs yet. New() is this one shown.
     Conversation& Add();
     size_t IndexOf(const Conversation& conversation) const;
@@ -275,6 +277,7 @@ private:
     std::set<std::string> m_notNow;
     /// The list of the accounts as it was last read or written.
     Json m_accounts;
+    Json m_providers; ///< the accounts of the other makers, as they were read or written the last time
     /// What the person chose here and is not written yet, for a project that never had a choice.
     std::optional<std::string> m_chosen;
     std::map<std::string, Note> m_notes;

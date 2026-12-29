@@ -17,7 +17,7 @@ Json BuildMcpServers(const fs::path& server, const fs::path& python) {
     return Json::array({{
         {"name", "nexteditor"},
         {"command", PathText(python)},
-        {"args", Json::array({PathText(server), "--inside"})},
+        {"args", Json::array({PathText(server), "--inside", "--looks"})}, // only the agent knows which of its tools it asks about
         {"env", Json::array({{{"name", "NEXTEDITOR"}, {"value", std::to_string(OwnId())}}})},
     }});
 }
@@ -73,10 +73,19 @@ std::string RpcIdKey(const Json& id) {
     return OneLine(id);
 }
 
+/// The choices of an option, which can be in groups.
+std::vector<Json> ChoicesOf(const Json& option) {
+    std::vector<Json> choices;
+    for (const Json& each : PartOf(option, "options"))
+        if (const Json& inside = PartOf(each, "options"); inside.is_array()) choices.insert(choices.end(), inside.begin(), inside.end());
+        else choices.push_back(each);
+    return choices;
+}
+
 /// The id of a mode as the editor knows it. Only Antigravity has the modes of the editor under other names.
 std::string ToEditorMode(const std::string& mode, bool isAntigravity) { return isAntigravity && mode == "accept-edits" ? "acceptEdits" : mode; }
 
-std::vector<ProviderModeInfo> ModesOf(const Json& list, const char* idKey, bool isAntigravity) {
+std::vector<ProviderModeInfo> ModesOf(const std::vector<Json>& list, const char* idKey, bool isAntigravity) {
     std::vector<ProviderModeInfo> modes;
     for (const Json& each : list) {
         const std::string id = ToEditorMode(TextOf(each, idKey), isAntigravity), name = TextOf(each, "name");
@@ -122,7 +131,7 @@ bool AcpLink::TakeModes(const Json& options) {
         if (TextOf(option, "category") != "mode" && id != "mode") continue;
         m_modeConfigId = id;
         m_currentMode = ToEditorMode(TextOf(option, "currentValue"), m_isAntigravity);
-        m_availableModes = ModesOf(PartOf(option, "options"), "value", m_isAntigravity);
+        m_availableModes = ModesOf(ChoicesOf(option), "value", m_isAntigravity);
         return true;
     }
     return false;
@@ -284,7 +293,7 @@ void AcpLink::OpenSession(const LinkStart& start, SessionCallback onSession, Mod
                 }
                 if (const Json& modesObj = PartOf(result, "modes"); modesObj.is_object()) {
                     m_currentMode = ToEditorMode(TextOf(modesObj, "currentModeId"), m_isAntigravity);
-                    m_availableModes = ModesOf(PartOf(modesObj, "availableModes"), "id", m_isAntigravity);
+                    m_availableModes = ModesOf({PartOf(modesObj, "availableModes").begin(), PartOf(modesObj, "availableModes").end()}, "id", m_isAntigravity);
                 }
 
                 // Standard ACP v1 configOptions schema (used by OpenCode, etc.).
@@ -296,7 +305,7 @@ void AcpLink::OpenSession(const LinkStart& start, SessionCallback onSession, Mod
                             m_modelConfigId = cfgId;
                             if (currentModel.empty()) currentModel = TextOf(opt, "currentValue");
                             if (models.empty()) {
-                                for (const Json& choice : PartOf(opt, "options")) {
+                                for (const Json& choice : ChoicesOf(opt)) {
                                     const std::string id = TextOf(choice, "value");
                                     const std::string name = TextOf(choice, "name");
                                     if (!id.empty()) models.push_back({id, name.empty() ? id : name});
@@ -365,9 +374,21 @@ void AcpLink::SendPrompt(const Json& content, const std::string&) {
 }
 
 void AcpLink::Interrupt() {
+    if (!m_turnActive && !m_waitingPrompts.empty()) { // the agent has no turn yet, so what waits to begin one does not go
+        m_waitingPrompts.clear();
+        m_refusal.clear();
+        m_events.push_back({{"type", "result"}, {"is_error", false}, {"stop_reason", "cancelled"}});
+        return;
+    }
     if (!m_isReady || m_sessionId.empty()) return;
     m_wasCancelled = true;
     SendNotification("session/cancel", {{"sessionId", m_sessionId}});
+    // The protocol wants this answer to every question of a turn that is cancelled.
+    for (const auto& [id, pending] : std::exchange(m_permissions, {})) AnswerOutcome(pending, {{"outcome", "cancelled"}});
+}
+
+void AcpLink::AnswerOutcome(const PendingPermission& pending, Json outcome) {
+    m_process.SendLine(OneLine({{"jsonrpc", "2.0"}, {"id", pending.rpcId}, {"result", {{"outcome", std::move(outcome)}}}}));
 }
 
 void AcpLink::SetModel(const std::string& model) {
@@ -424,6 +445,7 @@ void AcpLink::SetEffort(const std::string& effort) {
 void AcpLink::AnswerPermission(const std::string& requestId, const Json& answer) {
     const auto found = m_permissions.find(requestId);
     if (found == m_permissions.end()) return;
+    if (FlagOf(answer, "interrupt")) return Interrupt(); // after its option for a no the turn goes on
     const PendingPermission pending = std::move(found->second);
     m_permissions.erase(found);
 
@@ -443,8 +465,7 @@ void AcpLink::AnswerPermission(const std::string& requestId, const Json& answer)
     } else {
         outcome = {{"outcome", "cancelled"}};
     }
-
-    m_process.SendLine(OneLine({{"jsonrpc", "2.0"}, {"id", pending.rpcId}, {"result", {{"outcome", std::move(outcome)}}}}));
+    AnswerOutcome(pending, std::move(outcome));
 }
 
 void AcpLink::CloseLiveBlock(std::vector<Json>& out) {
@@ -548,6 +569,7 @@ void AcpLink::HandlePermissionRequest(const Json& message, std::vector<Json>& ou
 
     PendingPermission pending;
     pending.rpcId = id;
+    if (m_wasCancelled) return AnswerOutcome(pending, {{"outcome", "cancelled"}}); // it asked before it heard of the end
     const Json& options = PartOf(params, "options");
     for (const Json& option : options) {
         const std::string optId = TextOf(option, "optionId");
@@ -636,6 +658,8 @@ void AcpLink::HandleRpcMessage(const Json& message, std::vector<Json>& out) {
         HandleSessionUpdate(PartOf(PartOf(message, "params"), "update"), out);
         return;
     }
+
+    if (!method.empty() && message.contains("id")) m_process.SendLine(AnswerToUnknown(message));
 }
 
 std::vector<Json> AcpLink::Read() {

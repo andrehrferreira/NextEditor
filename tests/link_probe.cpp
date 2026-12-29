@@ -2,7 +2,8 @@
 //   link_probe never <id> [name]   {never}
 //   link_probe find <command>      {custom, codex}: the programs that would run, seen from the current folder
 //   link_probe run <program>       talks to an agent, as the JSON of stdin says: provider, arguments, mode, model, canBypass, session, hasLines, answer, and
-//                                  steps, each {"say"} or {"mode"}. Gives {problem, runs, mode, modes, told, session, needs, events}
+//                                  steps, each {"say"}, {"mode"} or {"stop"}: words of an event to wait for before it stops the turn, or none to do it at once.
+//                                  Without an answer the questions stay open. Gives {problem, runs, mode, modes, models, told, session, needs, events}
 #include "agent/acp_link.h"
 #include "agent/codex_link.h"
 #include "platform/crash_report.h"
@@ -23,14 +24,16 @@ Json RunAgent(const char* program, const Json& wanted) {
     start.providerId = TextOf(wanted, "provider");
     start.program = program;
     start.folder = std::filesystem::current_path();
+    start.server = program; // any file that is there, for an agent only hears of it
     start.mode = TextOf(wanted, "mode"), start.model = TextOf(wanted, "model");
     start.canBypass = FlagOf(wanted, "canBypass");
     start.session = TextOf(wanted, "session"), start.goesOn = !start.session.empty(), start.hasLines = FlagOf(wanted, "hasLines");
     for (const Json& each : PartOf(wanted, "arguments")) start.args.push_back(each.get<std::string>());
 
-    Json seen = {{"modes", Json::array()}, {"events", Json::array()}, {"needs", Json::object()}, {"session", ""}, {"told", ""}};
-    seen["problem"] = link->Start(start, [&](const std::string& id) { seen["session"] = id; }, [&](const std::vector<ProviderModelInfo>&, const std::vector<ProviderModeInfo>& modes, const std::string&, const std::string& mode) {
+    Json seen = {{"modes", Json::array()}, {"models", Json::array()}, {"events", Json::array()}, {"needs", Json::object()}, {"session", ""}, {"told", ""}};
+    seen["problem"] = link->Start(start, [&](const std::string& id) { seen["session"] = id; }, [&](const std::vector<ProviderModelInfo>& models, const std::vector<ProviderModeInfo>& modes, const std::string&, const std::string& mode) {
         for (const ProviderModeInfo& each : modes) seen["modes"].push_back(each.id);
+        for (const ProviderModelInfo& each : models) seen["models"].push_back(each.id);
         seen["told"] = mode;
     });
     const Json& steps = PartOf(wanted, "steps");
@@ -38,14 +41,18 @@ Json RunAgent(const char* program, const Json& wanted) {
     bool isAnswering = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (link->IsRunning() && (isAnswering || next < steps.size()) && std::chrono::steady_clock::now() < deadline) {
-        while (!isAnswering && next < steps.size()) { // the first words go before the agent is ready, as in a conversation
-            const Json& step = steps[next++];
-            if (step.contains("mode")) link->SetMode(TextOf(step, "mode"));
+        while (next < steps.size()) { // the first words go before the agent is ready, as in a conversation
+            const Json& step = steps[next];
+            const bool isStop = step.contains("stop");
+            if (isStop ? !seen["events"].dump().contains(TextOf(step, "stop")) : isAnswering) break;
+            ++next;
+            if (isStop) link->Interrupt();
+            else if (step.contains("mode")) link->SetMode(TextOf(step, "mode"));
             else link->SendPrompt(TextOf(step, "say")), isAnswering = true;
         }
         for (const Json& event : link->Read()) {
             seen["events"].push_back(event);
-            if (TextOf(event, "type") == "control_request") link->AnswerPermission(TextOf(event, "request_id"), PartOf(wanted, "answer"));
+            if (TextOf(event, "type") == "control_request" && wanted.contains("answer")) link->AnswerPermission(TextOf(event, "request_id"), PartOf(wanted, "answer"));
             else if (TextOf(event, "type") == "result") isAnswering = false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

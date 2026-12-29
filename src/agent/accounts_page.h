@@ -38,7 +38,6 @@ private:
     std::string m_problem;
 
     ChildProcess m_agyUsage;
-    ChildProcess m_agyLogin;
     ChildProcess m_providerLogin;
     std::map<std::string, std::string, std::less<>> m_providerNew;
     std::map<std::string, std::string, std::less<>> m_providerProblem;

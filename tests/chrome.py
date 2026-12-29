@@ -168,7 +168,7 @@ class Chrome:
         self.develop()
         old = {each["targetId"] for each in self.targets()}
         popup = popup or self.attach_new(ORIGIN + "popup.html")
-        wait_until(lambda: self.run(popup, "document.getElementById('state').textContent === 'Waiting for you.' && !!document.getElementById('useFiles').getClientRects().length"), 10, "the window does not offer the new files")
+        wait_until(lambda: self.run(popup, "document.getElementById('state')?.textContent === 'Waiting for you.' && !!document.getElementById('useFiles').getClientRects().length"), 10, "the window does not offer the new files")
         self.run(popup, "document.getElementById('useFiles').click()")
         self._runs_again(old)
 

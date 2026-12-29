@@ -49,6 +49,10 @@ def say(*texts):
     return [{"say": text} for text in texts]
 
 
+def steps_of(*steps):
+    return [step for each in steps for step in (say(each) if isinstance(each, str) else [each])]
+
+
 def text_of(seen):
     parts = [event["event"]["delta"].get("text", "") for event in seen["events"] if event["type"] == "stream_event" and event["event"]["type"] == "content_block_delta"]
     return "".join(parts)
@@ -64,6 +68,10 @@ def told_modes(seen):
 
 def requests(seen):
     return [event["request"] for event in seen["events"] if event["type"] == "control_request"]
+
+
+def ends(seen):
+    return [event.get("stop_reason") for event in results(seen)]
 
 
 class ProgramTest(unittest.TestCase):
@@ -106,8 +114,8 @@ class NeverAsksTest(unittest.TestCase):
 
 
 class CodexTest(unittest.TestCase):
-    def run_codex(self, *texts, gives=None, fails="", **wanted):
-        return ask("run", CODEX, wanted={"provider": "codex", "steps": say(*texts), **wanted}, FAKE_CODEX_GIVES=json.dumps(gives or {}), FAKE_CODEX_FAILS=fails)
+    def run_codex(self, *steps, gives=None, fails="", **wanted):
+        return ask("run", CODEX, wanted={"provider": "codex", "steps": steps_of(*steps), **wanted}, FAKE_CODEX_GIVES=json.dumps(gives or {}), FAKE_CODEX_FAILS=fails)
 
     def test_each_mode_asks_for_its_rights(self):
         asks = "untrusted workspaceWrite user"
@@ -149,11 +157,27 @@ class CodexTest(unittest.TestCase):
             with self.subTest(method=method):
                 self.assertEqual([(each["is_error"], each["result"]) for each in results(self.run_codex("hello", fails=method))], [(True, f"{method} does not work today")])
 
+    def test_a_request_that_the_editor_does_not_know_gets_an_error(self):
+        seen = self.run_codex("ask_unknown")
+        self.assertEqual([text_of(seen), ends(seen)], ["CODE -32601.", ["completed"]])
+
+    def test_what_waits_for_the_start_does_not_go_after_a_stop(self):
+        seen = self.run_codex("hello", {"stop": ""}, "again")
+        self.assertEqual([text_of(seen), ends(seen)], ["Codex reply: again", ["interrupted", "completed"]])
+
+    def test_a_turn_stops_also_before_it_has_a_name(self):
+        seen = self.run_codex("hello", "go_slow", {"stop": ""}, "again")
+        self.assertEqual(ends(seen), ["completed", "interrupted", "completed"])
+        self.assertIn("Codex reply: again", text_of(seen))
+
+    def test_a_stop_ends_a_turn_that_waits_for_an_answer(self):
+        seen = self.run_codex("ask_perm", {"stop": "control_request"}, "again")
+        self.assertEqual([text_of(seen), ends(seen)], ["Codex reply: again", ["interrupted", "completed"]])
+
 
 class AcpTest(unittest.TestCase):
     def run_acp(self, *steps, modes=None, fails="", variables=None, provider="opencode", **wanted):
-        steps = [step for each in steps for step in (say(each) if isinstance(each, str) else [each])]
-        return ask("run", ACP, wanted={"provider": provider, "steps": steps, **wanted}, FAKE_ACP_MODES=json.dumps(modes or {}), FAKE_ACP_FAILS=fails, **(variables or {}))
+        return ask("run", ACP, wanted={"provider": provider, "steps": steps_of(*steps), **wanted}, FAKE_ACP_MODES=json.dumps(modes or {}), FAKE_ACP_FAILS=fails, **(variables or {}))
 
     def assert_refused(self, seen, *words):
         """The message did not go, and the person knows why."""
@@ -285,6 +309,45 @@ class AcpTest(unittest.TestCase):
                 self.assertFalse(seen["runs"])
         nameless = self.run_acp("hello", mode="plan", variables={"FAKE_ACP_SESSION": ""})
         self.assertEqual([each["result"] for each in results(nameless)], ["The agent opened no session"])
+
+    def test_the_server_of_the_editor_gives_only_tools_that_look(self):
+        for session in ("", "old-7"):
+            with self.subTest(session=session):
+                self.assertEqual(text_of(self.run_acp("show_servers", session=session)), 'SERVERS [["nexteditor", "--inside", "--looks"]]')
+
+    def test_a_request_that_the_editor_does_not_know_gets_an_error(self):
+        seen = self.run_acp("ask_unknown")
+        self.assertEqual([text_of(seen), ends(seen)], ["CODE -32601.", ["end_turn"]])
+
+    def test_what_waits_for_the_start_or_for_a_mode_does_not_go_after_a_stop(self):
+        seen = self.run_acp("hello", {"stop": ""}, "again")
+        self.assertEqual([text_of(seen), ends(seen)], ["ACP reply: again", ["cancelled", "end_turn"]])
+        changing = self.run_acp("hello", {"mode": "plan"}, "wrong", {"stop": ""}, "show_mode")
+        self.assertEqual([text_of(changing), ends(changing)], ["ACP reply: helloMODE plan", ["end_turn", "cancelled", "end_turn"]])
+
+    def test_no_and_stop_ends_the_turn(self):
+        for prompt in ("ask_perm", "ask_ways"):
+            with self.subTest(prompt=prompt):
+                seen = self.run_acp(prompt, answer={"behavior": "deny", "interrupt": True})
+                self.assertEqual([text_of(seen), ends(seen)], ["CHOICE cancelled. ", ["cancelled"]])
+        goes_on = self.run_acp("ask_perm", answer={"behavior": "deny", "interrupt": False})
+        self.assertIn("CHOICE reject_once.", text_of(goes_on))
+        self.assertEqual(ends(goes_on), ["end_turn"])
+
+    def test_a_stop_answers_every_question_that_waits(self):
+        seen = self.run_acp("ask_two", {"stop": '"request_id":"9003"'}, "again")
+        self.assertEqual([len(requests(seen)), text_of(seen), ends(seen)], [2, "CHOICE cancelled. CHOICE cancelled. ACP reply: again", ["cancelled", "end_turn"]])
+
+    def test_a_question_that_comes_after_the_stop_is_not_shown(self):
+        seen = self.run_acp("ask_late", {"stop": "works on it"}, "ask_perm", answer={"behavior": "allow"})
+        self.assertEqual([len(requests(seen)), ends(seen)], [1, ["cancelled", "end_turn"]])
+        self.assertEqual(text_of(seen), "ACP works on it. CHOICE cancelled. CHOICE allow_once. ACP Done.")
+
+    def test_choices_in_groups(self):
+        for grouped in (False, True):
+            with self.subTest(grouped=grouped):
+                seen = self.run_acp("show_mode", mode="plan", modes={"grouped": grouped})
+                self.assertEqual([seen["modes"], seen["models"], text_of(seen)], [["build", "plan"], ["acp/fast", "acp/pro"], "MODE plan"])
 
 
 if __name__ == "__main__":

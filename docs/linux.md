@@ -34,6 +34,7 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 | Restart Editor for every window | Only the window where you ask |
 | Import of the terminal from the settings of VS Code | The other settings come, the profile of the terminal does not |
 | Pictures of WebP, TIFF and SVG | The tab says that they are not shown. PNG, JPEG, GIF, BMP and ICO are |
+| Emoji in the colours of Windows | Those of the font Noto Color Emoji, which comes with Ubuntu. A font that keeps them as shapes and not as pictures, as some other distributions have, is not read, and they stay `?` |
 | Guard of the computer | Not there, and not shown in the settings |
 | Report of a window that hangs, and the recorder that tells what ran before | The desktop asks about such a window. An editor that breaks still writes its report |
 | Tools for the agents in Chrome, other models of OpenRouter, AI Services | Not there, as they need the programs nextbrowser and nexthost, which are not built |

@@ -16,10 +16,18 @@ namespace {
 
 constexpr float kPadding = 10;
 constexpr float kMostDetail = 240;
+/// From this width on the preview of an option is beside the options, and they take this part of it.
+constexpr float kBesideFrom = 560;
+constexpr float kOptionsPart = 0.4f;
+constexpr float kLeastPreview = 84;
+constexpr float kMostPreview = 360;
+/// What is under the preview: the button and the line about Esc.
+constexpr float kUnderPreview = 90;
 /// A key that was on its way to a message does not answer a question that appeared meanwhile.
 constexpr double kDeafFor = 0.4;
 constexpr ImU32 kEdge = brand::kViolet;
 constexpr ImU32 kBox = IM_COL32(37, 38, 39, 255);
+constexpr ImU32 kPreviewBox = IM_COL32(31, 32, 33, 255);
 
 bool IsShell(const std::string& tool) { return tool == "Bash" || tool == "PowerShell"; }
 
@@ -101,6 +109,7 @@ bool Row(int number, const std::string& text, const std::string& detail, bool is
 void QuestionBox::Prepare(const App& app, const Question& question) {
     if (m_shown == question.request) return;
     m_shown = question.request, m_since = ImGui::GetTime(), m_isOnField = false, m_detailHeight = 0;
+    m_previewShown = m_restsOn = -1, m_previewWidth = 0, m_hasMoved = m_isReading = false;
     m_title = m_link = m_folder = m_detail = m_warning = "";
     std::string language;
     m_diff.clear(), m_lines.clear(), m_tokens.clear(), m_choices.clear(), m_page.Clear();
@@ -205,7 +214,7 @@ bool QuestionBox::DrawTell(Question& question, int number, float width) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS); // the row shows that it has the keyboard
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, ImFloor((row - ImGui::GetFontSize()) / 2)));
-    if (isMarked && !m_isOnField) ImGui::SetKeyboardFocusHere();
+    if (isMarked && !m_isOnField && !m_isReading) ImGui::SetKeyboardFocusHere();
     const bool sends = ImGui::InputTextWithHint("##tell", question.tool == "AskUserQuestion" ? "Other..." : "Tell the agent what to do instead", &question.message, ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemActivated()) question.marked = number - 1;
     m_isOnField = ImGui::IsItemActive();
@@ -262,6 +271,7 @@ Json QuestionBox::AnswerOf(const Question& question, const Json& parts) {
     for (size_t i = 0; i < parts.size(); ++i) {
         std::string text;
         const Json& options = PartOf(parts[i], "options");
+        // Its preview does not go back with it: Claude wrote it in the question, and would pay for the same text again.
         for (size_t option = 0; option < options.size(); ++option)
             if (question.chosen[i][option]) text += (text.empty() ? "" : ", ") + TextOf(options[option], "label");
         if (!question.others[i].empty()) text += (text.empty() ? "" : ", ") + question.others[i];
@@ -292,11 +302,12 @@ bool QuestionBox::DrawOptions(Question& question, const Json& part, float width)
     std::string& other = question.others[question.part];
     const bool isMulti = FlagOf(part, "multiSelect");
     const int count = static_cast<int>(options.size()), rows = count + 1;
-    int pressed = -1;
+    const bool hasPreview = PreviewOf(question, part) >= 0;
+    int pressed = -1, restsOn = -1;
     bool isAnswered = false;
     if (m_hasKeys && ImGui::GetTime() - m_since > kDeafFor) {
-        if (TakeKey(ImGuiKey_UpArrow)) question.marked = (question.marked + rows - 1) % rows;
-        if (TakeKey(ImGuiKey_DownArrow)) question.marked = (question.marked + 1) % rows;
+        if (TakeKey(ImGuiKey_UpArrow)) question.marked = (question.marked + rows - 1) % rows, m_isReading = false;
+        if (TakeKey(ImGuiKey_DownArrow)) question.marked = (question.marked + 1) % rows, m_isReading = false;
         const bool isTelling = question.marked == count;
         if (!isTelling && m_isOnField) ImGui::ClearActiveID(), m_isOnField = false;
         if (!isTelling) {
@@ -311,7 +322,12 @@ bool QuestionBox::DrawOptions(Question& question, const Json& part, float width)
         const bool isChosen = chosen[static_cast<size_t>(i)];
         const char* sign = isMulti ? (isChosen ? icon::kCheck : icon::kSquare) : isChosen ? icon::kCircleDot : icon::kCircle;
         if (Row(i + 1, TextOf(option, "label"), TextOf(option, "description"), question.marked == i, sign, width)) pressed = question.marked = i;
+        if (hasPreview && m_hasMoved && ImGui::IsItemHovered(ImGuiHoveredFlags_Stationary)) restsOn = i;
     }
+    // The mouse moves the mark as the arrows do, so that Enter answers with what the preview shows. Not away from a text that is written.
+    if (restsOn >= 0 && restsOn != m_restsOn && question.marked != count) question.marked = restsOn;
+    m_restsOn = restsOn;
+    m_hasMoved |= ImGui::GetIO().MouseDelta.x != 0 || ImGui::GetIO().MouseDelta.y != 0;
     std::swap(question.message, other); // the field writes the answer of this part
     const bool sends = DrawTell(question, rows, width);
     std::swap(question.message, other);
@@ -325,6 +341,55 @@ bool QuestionBox::DrawOptions(Question& question, const Json& part, float width)
     chosen[index] = true;
     other.clear();
     return true;
+}
+
+int QuestionBox::PreviewOf(const Question& question, const Json& part) const {
+    const Json& options = PartOf(part, "options");
+    const int count = static_cast<int>(options.size());
+    const auto has = [&](int option) { return option >= 0 && option < count && !TextOf(options[static_cast<size_t>(option)], "preview").empty(); };
+    if (const int pointed = question.marked == count ? m_restsOn : question.marked; has(pointed)) return pointed;
+    for (int i = 0; i < count; ++i)
+        if (question.chosen[question.part][static_cast<size_t>(i)] && has(i)) return i;
+    for (int i = 0; i < count; ++i)
+        if (has(i)) return i;
+    return -1;
+}
+
+void QuestionBox::DrawPreview(const Question& question, const Json& part, float width, float least, float most) {
+    const Json& options = PartOf(part, "options");
+    const int shown = PreviewOf(question, part);
+    const Json& option = options[static_cast<size_t>(shown)];
+    const std::string label = TextOf(option, "label"), caption = "Text of \"" + label + "\"";
+    std::string text = TextOf(option, "preview");
+    std::erase(text, '\r');
+    const float top = ImGui::GetCursorPosY(), pad = Px(kPadding), row = ReadingLine();
+    const float room = width - 2 * pad - ImGui::GetStyle().ScrollbarSize; // the bar has its place also when it is not needed, so that no line moves
+    const bool isOther = shown != m_previewShown || question.part != m_previewPart;
+    if (isOther) m_page.Clear(), ImGui::SetNextWindowScroll({0, 0});
+    if (question.part != m_previewPart || width != m_previewWidth) {
+        // All have the height of the longest: the options would move under the mouse if it changed with each one.
+        m_previewHeight = 0;
+        const float size = TextPx(metric::kText);
+        for (const Json& each : options) m_previewHeight = std::max(m_previewHeight, std::round(GetFonts().mono->CalcTextSizeA(size, FLT_MAX, room, TextOf(each, "preview").c_str()).y / size) * row + 2 * pad);
+    }
+    m_previewShown = shown, m_previewPart = question.part, m_previewWidth = width;
+    PushText(nullptr, metric::kSmallText);
+    ClippedText(caption.c_str(), width, color::kMuted);
+    ImGui::PopFont();
+    const float height = std::max(std::min(m_previewHeight, most), least - (ImGui::GetCursorPosY() - top));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kPreviewBox);
+    ImGui::PushStyleColor(ImGuiCol_Border, color::kLine);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(metric::kSmallCorner));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad));
+    ImGui::BeginChild("##preview", {width, height}, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    m_page.Draw({{.text = text, .face = GetFonts().mono}}, room);
+    m_previewHeight = std::max(m_previewHeight, ImGui::GetItemRectSize().y + 2 * pad);
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_isReading = ImGui::IsWindowHovered();
+    const ImVec2 at = ImGui::GetWindowPos();
+    m_previewState = std::format("{{\"of\":{},\"text\":{},\"box\":[{:.0f},{:.0f},{:.0f},{:.0f}],\"scroll\":[{:.0f},{:.0f}],\"copied\":{}}}", Quoted(label), Quoted(text), at.x, at.y, width, height, ImGui::GetScrollY(), ImGui::GetScrollMaxY(), Quoted(m_page.Copied()));
+    ImGui::EndChild();
 }
 
 void QuestionBox::DrawAsked(Conversation& tab, float width) {
@@ -346,7 +411,19 @@ void QuestionBox::DrawAsked(Conversation& tab, float width) {
     if (FlagOf(part, "multiSelect")) m_page.Draw({{.text = "Choose as many as you want", .tint = color::kFaint, .size = metric::kSmallText}}, width);
     ImGui::Dummy({0, Px(metric::kGap)});
     ImGui::PushID(static_cast<int>(question.part));
-    const bool isDone = DrawOptions(question, part, width);
+    const bool hasPreview = PreviewOf(question, part) >= 0, isBeside = hasPreview && width >= Px(kBesideFrom);
+    const float column = isBeside ? ImFloor(width * kOptionsPart) : width, panel = ImGui::GetCurrentWindow()->ParentWindow->Size.y, above = ImGui::GetCursorPosY();
+    const ImVec2 corner = ImGui::GetCursorScreenPos();
+    const bool isDone = DrawOptions(question, part, column);
+    if (hasPreview) {
+        const float tall = ImGui::GetCursorPosY() - above, free = isBeside ? panel : panel - ImGui::GetCursorPosY() - Px(kUnderPreview);
+        const float most = std::max(Px(kLeastPreview), std::min({Px(kMostPreview), panel * 0.45f, free}));
+        if (isBeside) ImGui::SetCursorScreenPos({corner.x + column + Px(metric::kMargin), corner.y});
+        else ImGui::Dummy({0, Px(metric::kGap)}), ImGui::SetCursorPosX(left);
+        ImGui::BeginGroup();
+        DrawPreview(question, part, isBeside ? width - column - Px(metric::kMargin) : width, isBeside ? tall : 0, most);
+        ImGui::EndGroup();
+    }
     ImGui::PopID();
     const auto open = [&] {
         for (size_t i = 0; i < parts.size(); ++i)
@@ -354,7 +431,7 @@ void QuestionBox::DrawAsked(Conversation& tab, float width) {
         return parts.size();
     }();
     bool sends = isDone && open == parts.size() && (isOne || question.part + 1 == parts.size());
-    if (isDone && !sends) question.part = open < parts.size() ? open : parts.size() - 1, question.marked = 0, m_since = ImGui::GetTime() - kDeafFor, m_isOnField = false;
+    if (isDone && !sends) question.part = open < parts.size() ? open : parts.size() - 1, question.marked = 0, m_since = ImGui::GetTime() - kDeafFor, m_isOnField = m_hasMoved = false;
     if (!isOne || FlagOf(part, "multiSelect")) {
         ImGui::Dummy({0, Px(metric::kGap)});
         ImGui::BeginDisabled(open < parts.size());
@@ -366,6 +443,7 @@ void QuestionBox::DrawAsked(Conversation& tab, float width) {
 
 void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys) {
     m_hasKeys = hasKeys && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    m_previewState.clear();
     if (tab.Questions().empty()) return void(m_shown.clear());
     const bool isAsked = tab.Questions().front().tool == "AskUserQuestion";
     Prepare(app, tab.Questions().front());
@@ -399,7 +477,7 @@ std::string QuestionBox::State() const {
     std::string text;
     if (!m_shown.empty())
         for (const Choice& choice : m_choices) text += (text.empty() ? "" : ",") + Quoted(choice.kind == Choice::Kind::Tell ? "..." : choice.text);
-    return "\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title);
+    return "\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title) + ",\"agentPreview\":" + (m_previewState.empty() ? "null" : m_previewState);
 }
 
 } // namespace next

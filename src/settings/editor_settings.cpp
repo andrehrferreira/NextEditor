@@ -77,7 +77,7 @@ void SettingsEditor::Draw(App& app) {
 bool SettingsEditor::IsShown(const Setting& setting) const {
     if (setting.isHidden) return false;
     if (setting.userOnly && m_layer == SettingLayer::Project) return false;
-    if (!kOthersAreReady && setting.id == kProviderSetting) return false;
+    if (IsHiddenSetting(setting.id)) return false;
     if (m_onlyChanged && !IsChanged(setting)) return false;
     return Matches(setting.title, m_filter) || Matches(setting.detail, m_filter) || Matches(setting.id, m_filter);
 }

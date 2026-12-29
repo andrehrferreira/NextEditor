@@ -2,7 +2,8 @@
 
     python python/nexteditor_mcp.py [folder]
 
-The editor starts it with --inside for its own agent: then it works only with that editor.
+The editor starts it with --inside for its own agent: then it works only with that editor. With --looks, for the agents of other
+makers, it gives and runs only what looks: such an agent decides by itself which of its tools it asks about, also in its mode for plans.
 
 The tools are the operations of the editor ('nexteditor --operations'), and a few that work without one: open an editor,
 and run Python. While the host runs, the one process for all the windows, its tools are in the list too: they are those that
@@ -44,6 +45,12 @@ STARTS_IN = 60  # seconds
 HOST_ANSWERS_IN = 5  # seconds, only for the list of its tools
 METHOD_NOT_FOUND, NOT_JSON = -32601, -32700
 
+# They need the window, so the editor does not count them as reading, but it lets every agent do them without a question.
+ALSO_LOOK = {"open", "screenshot"}
+
+INSTRUCTIONS_TO_LOOK = """Shows NextEditor, the code editor that you run in: status, documents (what is open and not saved), files, code (the text as it is on the
+screen) and screenshot. It changes nothing: change files with your own tools."""
+
 INSTRUCTIONS = """Controls NextEditor, a code editor. Start with editor_open, unless the person has the editor open already.
 Look before changing: status, documents (what is open and not saved), files and code (the text as it is on the screen). Change a file that is
 open with change_code: each call is one step of undo that the person can take back, and it is not in the file until save. For loops and
@@ -66,6 +73,15 @@ OWN_TOOLS = [
 
 def shortened(text):
     return text if len(text) <= LONGEST_TEXT else f"{text[:LONGEST_TEXT]}\n... {len(text) - LONGEST_TEXT} more letters. Ask for less"
+
+
+def only_looks(operation):
+    return operation["readOnly"] or operation["name"] in ALSO_LOOK
+
+
+def described(operation):
+    """An operation as a tool of MCP."""
+    return {"name": operation["name"], "description": operation["description"], "inputSchema": operation["inputSchema"], "annotations": {"readOnlyHint": operation["readOnly"]}}
 
 
 def crash_of(process, since):
@@ -146,9 +162,10 @@ class Host:
 
 
 class Server:
-    def __init__(self, folder=None, inside=False):
+    def __init__(self, folder=None, inside=False, looks=False):
         self.folder = folder
         self.inside = inside
+        self.looks = looks
         self.editor = None
         self.hidden = None
         self.operations = []
@@ -282,17 +299,24 @@ class Server:
 
     def tools(self):
         self.operations = self.find_operations() or self.operations
+        if self.looks:
+            return [described(each) for each in self.operations if only_looks(each)]
         own = [{**tool, "annotations": {"readOnlyHint": False}} for tool in self.own_tools()]
         self.had_host, self.had_browser = self.host.is_open(), nextbrowser.is_known()
         others = self.operations + self.host.find_tools({each["name"] for each in own + self.operations})
-        return own + [{"name": each["name"], "description": each["description"], "inputSchema": each["inputSchema"], "annotations": {"readOnlyHint": each["readOnly"]}} for each in others] + (nextbrowser.TOOLS if self.had_browser else [])
+        return own + [described(each) for each in others] + (nextbrowser.TOOLS if self.had_browser else [])
 
     def own_tools(self):
         return [tool for tool in OWN_TOOLS if tool["name"] != "editor_open"] if self.inside else OWN_TOOLS
 
     def use(self, name, parameters):
         """The content of the answer of a tool."""
-        if name in {tool["name"] for tool in self.own_tools()}:
+        if self.looks:
+            self.operations = self.operations or self.find_operations()
+            if name not in {each["name"] for each in self.operations if only_looks(each)}:
+                raise nexteditor.EditorError(f"{name} can do more than look, and this agent only looks with the tools of the editor. Use your own tools, which ask the person")
+            result = self.call_editor(name, parameters)
+        elif name in {tool["name"] for tool in self.own_tools()}:
             result = getattr(self, name)(**parameters)
         elif name in nextbrowser.NAMES:
             result = nextbrowser.use(name, parameters, Path(self.folder or os.getcwd()).name)
@@ -314,7 +338,7 @@ class Server:
         if method == "initialize":
             asked = parameters.get("protocolVersion")
             return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[0], "capabilities": {"tools": {"listChanged": True}},
-                    "serverInfo": {"name": "nexteditor", "title": "NextEditor", "version": "1.0.0"}, "instructions": INSTRUCTIONS}
+                    "serverInfo": {"name": "nexteditor", "title": "NextEditor", "version": "1.0.0"}, "instructions": INSTRUCTIONS_TO_LOOK if self.looks else INSTRUCTIONS}
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -335,8 +359,8 @@ def send(message):
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    names = [each for each in sys.argv[1:] if each != "--inside"]
-    server = Server(names[0] if names else None, inside="--inside" in sys.argv)
+    names = [each for each in sys.argv[1:] if each not in ("--inside", "--looks")]
+    server = Server(names[0] if names else None, inside="--inside" in sys.argv, looks="--looks" in sys.argv)
     for line in sys.stdin:
         if not line.strip():
             continue

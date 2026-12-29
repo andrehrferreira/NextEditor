@@ -1,6 +1,7 @@
 #include "ui/theme.h"
 #include "platform/fonts.h"
 #include "settings/settings.h"
+#include "ui/emoji_font.h"
 #include <filesystem>
 #include <string>
 
@@ -34,8 +35,11 @@ ImFont* LoadFace(Face face, const char* iconFont) {
     if (!std::filesystem::exists(file.path)) return nullptr;
     ImFontConfig letters;
     letters.ExtraSizeScale = file.line / kLineOfLetter;
+    static constexpr ImWchar kJoiner[] = {0x200D, 0x200D, 0}; // the faces draw a bar for it, and between two emoji nothing must show
+    letters.GlyphExcludeRanges = kJoiner;
     ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &letters);
     if (font) MergeIcons(iconFont);
+    if (font) MergeEmoji(font);
     return font;
 }
 

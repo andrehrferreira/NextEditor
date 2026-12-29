@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
+from pathlib import Path
 import struct
 import subprocess
 import time
@@ -16,6 +17,7 @@ from unittest import mock
 import zlib
 
 from editor import PROGRAM, ROOT, FolderTest, nexteditor, play, remove, wait_until
+from test_workbench import pixels
 
 CLAUDE = ROOT / "tests/fake_claude.py"
 NOTES, SPIN = "notes.txt", "src/spin.py"
@@ -424,6 +426,23 @@ class RunningAgentsTest(AgentTest):
     def test_stop_of_its_command_ends_the_wait(self):
         stopped = self.talk(self.with_job(seconds=60, unheard=True), self.WAITS, ENDS, 'click "Stop this command"', 'until "agentBackground":["Long check: Stopped"]', 'until "agentRunning":[]')[-1]
         self.assertEqual((stopped["agentRunning"], stopped["agentAnswering"]), ([], False))
+
+    STOPPED = 'click "Stop this agent"', 'until "agentBackground":["Long check: Stopped"]', 'until "agentRunning":[]'
+
+    def test_stop_of_one_that_waits_stops_its_command(self):
+        """Claude Code knows nothing of an agent that waits: its turn ended, and only its command works."""
+        stopped = self.talk(self.with_job(seconds=60, unheard=True), self.WAITS, ENDS, *self.STOPPED)[-1]
+        self.assertFalse(stopped["agentAnswering"])
+        file, = (self.home / ".claude/tasks").glob("*.output")
+        self.assertEqual([each["task_id"] for each in self.asked("stop_task")], [file.stem])
+
+    def test_stop_of_one_that_waits_for_its_own_agent_stops_that_one(self):
+        nested = agent("castle", seconds=1, agent={"name": "farm", "seconds": 60}) + "|say begun"
+        waits, stopped = self.talk(nested, 'until "castle: Waits for its agent: farm"', ENDS, "state", 'click "castle"', "wait 10", 'click "Stop this agent"', 'until "agentRunning":[]')
+        self.assertEqual(len(waits["agentRunning"]), 2)
+        self.assertEqual(stopped["agentRunning"], [])
+        castle, farm = sorted(file.stem.removeprefix("agent-") for file in (self.home / ".claude").glob("projects/*/*/subagents/agent-*.jsonl"))  # by the time at which they began
+        self.assertEqual([each["task_id"] for each in self.asked("stop_task")], [farm], f"not {castle}, whose turn ended")
 
     def test_one_that_waits_does_not_hold_back_another_account(self):
         """A server that it left running would hold it back for ever."""
@@ -1146,6 +1165,16 @@ class ProjectAccountTest(SeveralAccounts):
         self.assertEqual((kept["accounts"], kept["account"], kept["projects"][key]["account"]), (store["accounts"], store["account"], self.path(".claude")))
         self.assertEqual([(each["session"], each["draft"]) for each in kept["projects"][key]["open"]], [(red["agentSession"], ""), ("", "not sent")])
 
+    def test_message_that_claude_did_not_take_is_in_the_box_again(self):
+        (self.home / ".claude").mkdir(parents=True, exist_ok=True)
+        holds = self.home / ".claude/holds"
+        holds.touch()
+        self.window(self.folder, *say("say Red."), "wait 80")
+        self.assertEqual(self.window(self.folder, "wait 80")["agentDraft"], "say Red.")
+        holds.unlink()
+        self.window(self.folder, "run agent.focus", SEND, ENDS, "wait 80")
+        self.assertEqual(self.window(self.folder, "wait 80")["agentDraft"], "")
+
     def test_window_waits_for_its_turn_and_keeps_what_another_wrote(self):
         self.window(self.folder, "wait 80")
         with ThreadPoolExecutor() as windows:
@@ -1153,13 +1182,14 @@ class ProjectAccountTest(SeveralAccounts):
                 if os.name != "nt":  # there an open file stops nobody
                     import fcntl
                     fcntl.flock(turn, fcntl.LOCK_EX)
-                window = windows.submit(self.window, self.folder, *self.STUDIO, "wait 600")
+                window = windows.submit(self.window, self.folder, *self.STUDIO, "see side/turn.txt", "wait 5")
                 time.sleep(6)
                 store = self.stored()
                 self.assertEqual(self.project(self.folder)["account"], self.path(".claude"), "it wrote out of its turn")
                 store["projects"]["X:/elsewhere"] = {"account": self.path(".claude-accounts/studio"), "active": 0, "open": []}
                 store["accounts"].append({"name": "House", "folder": self.path(".claude-accounts/house"), "on": True})
                 self.settle(store)
+            self.write("turn.txt", "")  # the window goes on when it sees this one, however fast its frames are
             window.result()
         kept = self.stored()
         self.assertEqual(self.project(self.folder)["account"], self.path(".claude-accounts/studio"))
@@ -1393,6 +1423,113 @@ class CompactionTest(AgentTest):
         file.write_text("".join(json.dumps(each) + "\n" for each in records[start:] if each["type"] in ("system", "user", "assistant")), encoding="utf-8")
         self.forget()
         self.assertEqual(self.panel(HISTORY, 'until "agentHistory":["')[-1]["agentHistory"], ["say More."])
+
+
+MESSAGE = "\n".join(["Olá, equipe! 👋", "", "A versão nova está pronta 🚀 — é só baixar:", "  https://example.com/a/very/long/address/that/has/no/space/in/it/and/goes/on/after/the/edge/of/the/box", *(f"{number}. Linha com acentos: ação, coração, três" for number in range(5, 25)), "Fim da mensagem"])
+MAY_SEND = "ask AskUserQuestion " + json.dumps({"questions": [{"question": "May I send this text?", "header": "Message", "multiSelect": False, "options": [
+    {"label": "Send", "description": "As it is, to the group of the team", "preview": MESSAGE},
+    {"label": "Send the short one", "description": "Only the first line", "preview": "Olá, equipe!"},
+    {"label": "Do not send", "description": "Nothing leaves this computer"}]}]})
+
+
+class QuestionPreviewTest(AgentTest):
+    """The text that comes with an option of a question: a message to send, a drawing of a screen, code."""
+    def ask(self, *steps, size="1600x1000", script=MAY_SEND):
+        return self.talk(script, ASKS, "wait 5", "state", *steps, extra=("--size", size))
+
+    def middle(self, state):
+        left, top, width, height = state["agentPreview"]["box"]
+        return f"{left + width / 2:.0f} {top + height / 2:.0f}"
+
+    def test_preview_follows_the_keys(self):
+        first, second, none, other, done = self.ask("key downarrow", "wait 5", "state", "key downarrow", "wait 5", "state", "key downarrow", "wait 5", "state", "key uparrow", "key uparrow", "wait 5", "key enter", ENDS)
+        self.assertEqual((first["agentPreview"]["of"], first["agentPreview"]["text"]), ("Send", MESSAGE))
+        self.assertEqual((second["agentPreview"]["of"], second["agentPreview"]["text"]), ("Send the short one", "Olá, equipe!"))
+        self.assertEqual([each["agentPreview"]["of"] for each in (none, other)], ["Send", "Send"])
+        self.assertEqual(first["agentPreview"]["box"], second["agentPreview"]["box"])  # nothing moves under the mouse
+        self.assertEqual(json.loads(done["agentLast"].removeprefix("It answered: ")), {"May I send this text?": "Send the short one"})
+        self.assertIsNone(done["agentPreview"])
+
+    def test_all_of_a_long_preview_can_be_read_and_copied(self):
+        for size in ("1600x1000", "760x900"):
+            with self.subTest(size=size):
+                state = self.ask(size=size)[0]
+                self.assertGreater(state["agentPreview"]["scroll"][1], 0)
+                left, top, width, height = state["agentPreview"]["box"]
+                read, copied = self.ask(f"move {self.middle(state)}", *["wheel -20", "wait 5"] * 4, "state", f"drag {left + width / 2:.0f} {top + height - 15:.0f} {left + 9:.0f} {top + height - 15:.0f}", "wait 3", "key ctrl+c", "wait 5", size=size)[1:]
+                self.assertEqual(*read["agentPreview"]["scroll"])
+                self.assertEqual(copied["agentPreview"]["copied"], "Fim da mensagem")
+                self.assertEqual(copied["agentWaiting"], 1)
+
+    def test_preview_is_beside_the_options_or_under_them(self):
+        for size, is_beside in (("1600x1000", True), ("760x900", False)):
+            with self.subTest(size=size):
+                state, names, _ = self.ask("names", size=size)
+                options = {name: (x, y) for _, name, x, y in names["names"]}
+                left, top, width, height = state["agentPreview"]["box"]
+                (x, first), (_, last) = options["Send"], options["Do not send"]
+                self.assertEqual((left > x, top > last), (is_beside, not is_beside))
+                edge = state["window"]
+                self.assertTrue(first < top + height < edge[3] - edge[1] and left + width < edge[2] - edge[0])
+
+    def test_mouse_that_rests_on_an_option_shows_its_preview(self):
+        comes = 'until "agentPreview":{"of":"Send the short one"'
+        shown, rests, passes, writes, reads, done = self.ask(
+            "move 5 5", "wait 3", 'move "Send the short one"', comes, "state", 'move "Send"', 'move "Do not send"', "move 5 5", "wait 20", "state",
+            "key downarrow", "key downarrow", "wait 3", "type No,", "wait 3", "state", 'move "Send the short one"', comes, "state", "type thanks", "wait 3", "key enter", ENDS)
+        self.assertEqual([each["agentPreview"]["of"] for each in (shown, rests, passes, writes, reads)], ["Send", "Send the short one", "Send the short one", "Send", "Send the short one"])
+        self.assertEqual(json.loads(done["agentLast"].removeprefix("It answered: ")), {"May I send this text?": "No,thanks"})  # the mouse did not take the keys away
+
+    def test_question_without_preview_has_none(self):
+        self.assertIsNone(self.ask(script=TWO_QUESTIONS)[0]["agentPreview"])
+
+
+EMOJI = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Fonts/seguiemj.ttf" if os.name == "nt" else Path("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")
+
+
+@unittest.skipUnless(EMOJI.is_file(), "this computer has no emoji")
+class EmojiTest(AgentTest):
+    """The emoji of the system in their colours, where a "?" was."""
+    SIGNS = "👋 ✅ ❤️ 👍🏽 👨‍👩‍👧 ✅"
+
+    def question(self, preview, *steps):
+        """The states of a question that shows this text."""
+        ask = {"question": "Send it?", "header": "Message", "multiSelect": False, "options": [{"label": "Send", "description": "", "preview": preview}, {"label": "No", "description": ""}]}
+        return self.talk("ask AskUserQuestion " + json.dumps({"questions": [ask]}), ASKS, "wait 5", "state", *steps)
+
+    def greens(self, answer):
+        """How many pixels of the window are as green as the box of a check mark, with this answer in the chat."""
+        shot = self.folder / "shot.png"
+        self.talk(f"say {answer}", ENDS, "wait 5", f"shot {shot}", "wait 5", extra=("--size", "1000x600"))
+        step, rows = pixels(shot, 600)
+        return sum(green > max(red, blue) + 40 for row in rows for red, green, blue in zip(row[::step], row[1::step], row[2::step], strict=True))
+
+    def test_emoji_are_drawn_in_their_colours(self):
+        self.assertGreater(self.greens("Ready ✅"), self.greens("Ready x") + 50)
+
+    def test_font_of_the_system_is_opened_with_the_first_emoji(self):
+        plain = self.talk("say Olá… it’s “ready” — 日本", ENDS, "wait 5", "state")[0]
+        self.assertEqual(plain["emoji"], {"open": False, "drawn": 0, "coloured": 0})
+        shown = self.talk("say Ready 🚀", ENDS, "wait 5", "state")[0]
+        self.assertTrue(shown["emoji"]["open"])
+        self.assertGreater(shown["emoji"]["coloured"], 0)
+
+    def test_copied_text_keeps_every_part_of_an_emoji(self):
+        left, top, width, height = self.question(self.SIGNS)[0]["agentPreview"]["box"]
+        y = top + height / 2
+        copied = self.question(self.SIGNS, f"drag {left + width / 2:.0f} {y:.0f} {left + 2:.0f} {y:.0f}", "wait 3", "key ctrl+c", "wait 5")[-1]
+        self.assertEqual(copied["agentPreview"]["copied"], self.SIGNS)
+
+    def test_click_in_code_finds_its_place_among_emoji(self):
+        """An emoji has the width of two letters there. A tone of skin and the form of a sign have none."""
+        signs = ["👋", "👍🏽", "❤️"] * 20
+        self.write("plain.txt", ("x" * 120 + "\n") * 40)
+        self.write("signs.txt", ("".join(signs) + "\n") * 40)
+        for x in (600, 655, 703):
+            with self.subTest(x=x):
+                plain, among = (self.play(f"open {name}.txt", "wait 10", f"click {x} 400", "wait 3", "type |", "wait 5", "state")[0]["lineText"] for name in ("plain", "signs"))
+                self.assertGreater(plain.index("|"), 4)
+                self.assertEqual(among.split("|")[0], "".join(signs[:(plain.index("|") + 1) // 2]))
 
 
 if __name__ == "__main__":

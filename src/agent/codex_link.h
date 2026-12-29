@@ -69,6 +69,7 @@ private:
     int m_liveIndex = 0;
     bool m_isReady = false;
     bool m_turnActive = false;
+    bool m_stopsTurn = false; ///< as soon as the turn has a name
 };
 
 } // namespace next

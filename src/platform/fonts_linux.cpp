@@ -110,6 +110,8 @@ std::vector<fs::path> FindSignFonts(Signs signs) {
     return files;
 }
 
+fs::path FindEmojiFont() { return PathOf("NotoColorEmoji.ttf"); }
+
 std::span<const unsigned char> MapForever(const fs::path& file) {
     const int opened = open(file.c_str(), O_RDONLY | O_CLOEXEC);
     struct stat about{};

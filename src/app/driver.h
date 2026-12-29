@@ -15,6 +15,7 @@ class App;
 ///   wait <frames>
 ///   later <seconds>        move the clock of the window, as when the person left it like this for so long
 ///   until <text>           wait until the state contains the text, or until a number is there with "name">=5, at most a minute
+///   watch <text>           look at the state in each frame from now on: an "until" for the same text also takes what was there and is over
 ///   see <name>             wait until something on the window has this name, as a place without its quotes, at most a minute
 ///   break <kind>           crash the editor: memory, exception, stack or abort
 ///   hang <seconds>         hold the thread of the window for so long
@@ -38,6 +39,8 @@ private:
     size_t m_next = 0;
     int m_wait = 5;
     std::string m_until;
+    std::string m_watched;
+    bool m_hasSeenIt = false;
     std::string m_see;
     double m_giveUp = 0;
 };

@@ -87,6 +87,14 @@ struct AgentShared {
             if (spec.name == name) return &spec;
         return nullptr;
     }
+    /// Antigravity for its subcommands (/btw, titles, quota, lists). Nothing says that they take another account than the default one,
+    /// so it is empty while another one is active: they would answer for the wrong account and send text to it.
+    std::filesystem::path AgyOfTheDefaultAccount() const { return providerAccounts.ActiveFolder("antigravity").empty() ? agyProgram : std::filesystem::path(); }
+    /// Why they do not run, for the person. Empty when they do, and without Antigravity.
+    std::string WhyNoAgyCommands() const {
+        if (agyProgram.empty() || !AgyOfTheDefaultAccount().empty()) return {};
+        return "only for the default account of Antigravity, and \"" + providerAccounts.Active("antigravity").name + "\" is in use";
+    }
     std::vector<const ProviderSpec*> InstalledProviders() const {
         std::vector<const ProviderSpec*> out;
         for (const ProviderSpec& spec : providers)
@@ -311,6 +319,7 @@ private:
     void BeginTurn();
     /// Claude Code began to read a message that was sent in the middle of an answer.
     void TakeReplay(const Json& message);
+    void SetTaken();
     void TakeLimit(const Json& info);
     void TakeRequest(App& app, const Json& message);
     /// What to tell this agent about its long context. Usually empty.
@@ -371,12 +380,17 @@ private:
     std::vector<Queued> m_queue;
     /// Agents that ended with their process in the middle of the work. The next message tells it to Claude.
     std::vector<LostAgent> m_lostAgents;
+    /// Those that the message of this turn tells about. They count as lost until Claude took it, which `m_isTaken` says.
+    std::vector<LostAgent> m_toldAgents;
+    bool m_isTaken = true;
     /// Where the process of now writes, with its agents beside it. Empty for a conversation that began with it.
     std::filesystem::path m_nextFile;
     /// Compact context from the previous provider to prepend on the next message after switching providers.
     std::string m_handoff;
     /// The editor ended in the middle of its work, so it goes on when its messages are read.
     bool m_goesOnAfterStart = false;
+    /// Claude was told to go on after that and did not take it yet, so the next start of the editor has to say it again.
+    bool m_isToldToGoOn = false;
     bool m_wasCutOff = false;
     /// From other windows, for when the messages of before are read: the project and the whole text.
     std::vector<std::pair<std::string, std::string>> m_relayed;
@@ -420,6 +434,8 @@ private:
     ChildProcess m_agyTitle;
     std::string m_agyTitleBuffer;
     bool m_isAskingAgyTitle = false;
+    /// The title that was asked for is there, and one that the agent tells later does not take its place.
+    bool m_hasAskedTitle = false;
     bool m_needsAgyLoad = false;
 };
 

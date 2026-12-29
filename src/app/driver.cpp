@@ -7,6 +7,7 @@
 #include "settings/settings.h"
 #include "ui/file_work.h"
 #include "terminal/terminal.h"
+#include "ui/emoji_font.h"
 #include "ui/item_names.h"
 #include "ui/widgets.h"
 #include <algorithm>
@@ -106,12 +107,15 @@ std::string StateOf(App& app) {
     text += std::format(",\"unsaved\":{},\"asks\":{},\"crashReport\":{},\"lookedBack\":{}", ListOf(app.Unsaved(), [](const std::string& name) { return name; }), app.leaving.has_value(), app.crash ? Quoted(app.crash->where) : "null", app.hasLookedBack);
     const size_t first = app.log.size() - std::min(app.log.size(), kLinesOfLog);
     text += std::format(",\"log\":{},\"lines\":{}", Quoted(app.log.empty() ? "" : app.log.back().text), ListOf(std::vector(app.log.begin() + static_cast<std::ptrdiff_t>(first), app.log.end()), [](const LogLine& line) { return line.text; }));
+    text += std::format(",\"emoji\":{{\"open\":{},\"drawn\":{},\"coloured\":{}}}", CountEmoji().isOpen, CountEmoji().drawn, CountEmoji().coloured);
     if (const auto place = app.host.Place()) text += std::format(",\"window\":[{},{},{},{}],\"maximized\":{}", place->left, place->top, place->right, place->bottom, place->isMaximized);
     if (const std::string agent = app.chat.State(); !agent.empty()) text += "," + agent;
     if (IsInFront(app, BottomTab::Terminal)) text += "," + ShellState();
     if (const std::string own = editor ? editor->State() : ""; !own.empty()) text += "," + own;
     return text + "}";
 }
+
+void PrintError(const std::string& problem) { std::printf("{\"error\":%s}\n", Quoted(problem).c_str()); }
 
 } // namespace
 
@@ -135,21 +139,24 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "wait") m_wait = std::atoi(rest.c_str());
     else if (verb == "later") ImGui::GetCurrentContext()->Time += std::atof(rest.c_str());
     else if (verb == "until") m_until = rest, m_giveUp = ImGui::GetTime() + kLongestWait;
+    else if (verb == "watch") m_watched = rest, m_hasSeenIt = false;
     else if (verb == "see") m_see = rest, m_giveUp = ImGui::GetTime() + kLongestWait;
     else if (verb == "state") std::printf("%s\n", StateOf(app).c_str());
     else if (verb == "names") std::printf("{\"names\":%s}\n", ItemNames().c_str());
     else problem = "unknown step: " + step;
-    if (!problem.empty()) std::printf("{\"error\":%s}\n", Quoted(problem).c_str());
+    if (!problem.empty()) PrintError(problem);
     std::fflush(stdout);
 }
 
 void Driver::Advance(App& app) {
+    if (!m_watched.empty() && !m_hasSeenIt) m_hasSeenIt = HasReached(StateOf(app), m_watched);
     if (m_hands.Advance()) return void(m_wait = kSettleFrames);
+    if (const std::string problem = m_hands.TakeProblem(); !problem.empty()) PrintError(problem);
     if (m_wait-- > 0) return;
     if (!m_until.empty() || !m_see.empty()) {
-        if ((!m_until.empty() && !HasReached(StateOf(app), m_until)) || (!m_see.empty() && !FindItem(m_see))) {
+        if ((!m_until.empty() && !(m_hasSeenIt && m_until == m_watched) && !HasReached(StateOf(app), m_until)) || (!m_see.empty() && !FindItem(m_see))) {
             if (ImGui::GetTime() < m_giveUp) return;
-            std::printf("{\"error\":%s}\n", Quoted("never saw " + m_until + m_see).c_str());
+            PrintError("never saw " + m_until + m_see);
         }
         m_until.clear(), m_see.clear();
     }

@@ -93,9 +93,9 @@ void AccountsPage::Open(Assistant& assistant) {
     m_problem.clear(), m_isRenaming = m_isLeaving = false;
     Accounts& accounts = assistant.shared.accounts;
     for (const auto& account : accounts.All()) accounts.AskStatus(*account), accounts.AskUsage(*account);
-    if (!assistant.shared.agyProgram.empty() && !m_agyAskingUsage) {
+    if (!m_agyAskingUsage) {
         m_agyUsageBuffer.clear();
-        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.agyProgram);
+        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.AgyOfTheDefaultAccount());
     }
 }
 
@@ -127,7 +127,10 @@ void AccountsPage::DrawAntigravity(App& app, Assistant& assistant) {
     const float width = ImGui::GetContentRegionAvail().x;
     const auto& limits = assistant.shared.agyLimits;
     const int64_t usageRead = assistant.shared.agyUsageRead;
-    if (m_agyAskingUsage) {
+    const std::string why = assistant.shared.WhyNoAgyCommands();
+    if (!why.empty()) {
+        Wrapped("The quota is told " + why + ".", color::kFaint, metric::kTinyText);
+    } else if (m_agyAskingUsage) {
         Wrapped("Reading quota usage...", color::kFaint, metric::kTinyText);
     } else if (limits.empty()) {
         Wrapped("No quota information yet.", color::kFaint, metric::kTinyText);
@@ -143,14 +146,16 @@ void AccountsPage::DrawAntigravity(App& app, Assistant& assistant) {
         if (usageRead) Wrapped(Now() - usageRead < 60 ? "Read now" : "Read " + AgoText(usageRead) + " ago", color::kFaint, metric::kTinyText);
     }
     ImGui::Dummy({0, Px(2)});
-    if (TextButton(icon::kRefreshCw, "Refresh")) {
+    if (why.empty() && TextButton(icon::kRefreshCw, "Refresh")) {
         m_agyUsageBuffer.clear();
-        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.agyProgram);
+        m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.AgyOfTheDefaultAccount());
     }
+    if (why.empty()) ImGui::SameLine();
+    const ProviderSpec& spec = *assistant.shared.FindProvider("antigravity");
+    const std::filesystem::path folder = assistant.shared.providerAccounts.ActiveFolder(spec.id);
+    if (TextButton(icon::kLogIn, "Log in")) OpenProviderLogin(m_providerLogin, spec, folder, true);
     ImGui::SameLine();
-    if (TextButton(icon::kLogIn, "Log in")) AgyLink::OpenLogin(m_agyLogin, assistant.shared.agyProgram, true);
-    ImGui::SameLine();
-    if (TextButton(icon::kLogOut, "Log out")) AgyLink::OpenLogin(m_agyLogin, assistant.shared.agyProgram, false);
+    if (TextButton(icon::kLogOut, "Log out")) OpenProviderLogin(m_providerLogin, spec, folder, false);
     ImGui::EndChild();
 }
 

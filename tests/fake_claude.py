@@ -5,7 +5,8 @@ or more every request ends with the limit, and with "small" the step `limit` fil
 With "refuses" every request ends with the limit too, but the account goes on saying that it has room. With "expired" it says
 that it is logged in, and every request asks for the login. With "untitled" Claude Code makes no title for a conversation.
 With "waits" a login never ends, as when the person closed the page, and it writes its process in logins.txt for as long as it is alive.
-What the program was asked is added to asked.jsonl there.
+What the program was asked is added to asked.jsonl there, and how far each process came to steps.txt.
+While there is a file "holds" there, it has a message and does not take it, for a minute at most.
 
 A review is a turn of its own: the account says in "review" what is done, a list of
     {"read": "src/menu.cpp"}, {"pause": 2}, {"tool": "Bash", "input": {...}}, {"ask": "Bash"}, {"say": "text"}, {"result": {...}}, {"fields": {...}}, {"init": {...}}, "limit", "compact", "break"
@@ -23,7 +24,8 @@ What the person writes is the script of the turn, with | between the steps:
                           that long, and when it ends Claude goes on by itself with "<name> ended". With "front" the answer waits for it,
                           and it ends at once. With "fails" it ends without having done its work. "context" is how many tokens it has read.
                           With "job", the same as after "background", it starts that command itself and ends its turn, and goes on when the
-                          command ends, or never with "unheard" in the job
+                          command ends, or never with "unheard" in the job. With "agent", the same as here, it starts that agent and ends its
+                          turn, and nothing wakes it
     resume <json>         sends a message to an agent that ended, which goes on: {"name": ..., "seconds": 2}. With "own" its steps belong to
                           the message, and not to the use of the tool that began the agent
     background <json>     starts a command that the answer does not wait for: {"description": ..., "seconds": 2, "code": 3}. It writes a line all
@@ -115,7 +117,15 @@ def change_account(**values):
     (CONFIG / "fake.json").write_text(json.dumps({**account(), **values}), encoding="utf-8")
 
 
+SERVER_STARTS_IN = 45  # seconds, and less than a check waits for the answer
 SENDING = threading.Lock()  # the agents write too
+
+
+def note(what):
+    """For a check that waits in vain: when each process did what."""
+    if CONFIG.is_dir():
+        with (CONFIG / "steps.txt").open("a", encoding="utf-8") as file:
+            file.write(f"{time.strftime('%H:%M:%S')} {os.getpid()} {(option('--session-id') or option('--resume') or 'none')[:8]} {what}\n")
 
 
 def send(message):
@@ -202,14 +212,24 @@ class Tools:
         server = json.loads(option("--mcp-config"))["mcpServers"]["nexteditor"]
         self.process = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **server.get("env", {})})
         self.number = 0
+        note("started the server of the editor")
+        late = threading.Timer(account().get("serverStartsIn", SERVER_STARTS_IN), self.process.kill)
+        late.start()
         self.ask("initialize", protocolVersion="2025-06-18")
+        late.cancel()
+        note("has the server of the editor")
 
     def ask(self, method, **parameters):
         self.number += 1
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.number, "method": method, "params": parameters}) + "\n")
         self.process.stdin.flush()
         while True:
-            answer = json.loads(self.process.stdout.readline())
+            line = self.process.stdout.readline()
+            if not line:
+                note(f"no answer to {method}")
+                print(f"The server of the editor ended, or was ended because it did not start in time, without an answer to {method}", file=sys.stderr, flush=True)
+                os._exit(1)  # another thread still reads what the editor says
+            answer = json.loads(line)
             if answer.get("id") == self.number:
                 return answer["result"]
 
@@ -224,6 +244,7 @@ class Agent(threading.Thread):
         super().__init__(daemon=True)
         self.claude, self.id, self.order, self.task = claude, id, order, task or f"a{time.time_ns():x}"
         self.caller = id
+        self.parent = {}
         self.is_stopped = threading.Event()
 
     def tell(self, subtype, **more):
@@ -255,6 +276,8 @@ class Agent(threading.Thread):
             self.message("user", [{"type": "tool_result", "tool_use_id": inner, "is_error": False, "content": "12 passed"}])
             self.message("assistant", [{"type": "text", "text": "All is well."}], id=f"msg_{self.task}_2", input_tokens=2, cache_creation_input_tokens=1000, cache_read_input_tokens=34954, output_tokens=70)
         job = self.start_job(order["job"]) if "job" in order and not is_stopped else None
+        if "agent" in order and not is_stopped:
+            self.start_agent(order["agent"])
         self.end("stopped" if is_stopped else "failed" if order.get("fails") else "completed")
         if not job:
             return
@@ -269,6 +292,16 @@ class Agent(threading.Thread):
         self.message("assistant", [{"type": "text", "text": "The job is done."}])
         self.end("stopped" if is_stopped else "completed")
 
+    def start_agent(self, order):
+        """An agent of its own, which goes on after its turn."""
+        its = Agent(self.claude, f"toolu_{time.time_ns()}", order)
+        its.parent = {"parent_task_id": self.task}
+        self.message("assistant", [{"type": "tool_use", "id": its.id, "name": "Agent", "input": {"name": order["name"], "description": "Checks the " + order["name"], "prompt": "Look at it."}}])
+        self.claude.agents[its.task] = its
+        its.tell("task_started", description=order["name"], task_type="local_agent", subagent_type="Explore", prompt="Look at it.", is_backgrounded=True, **its.parent)
+        self.claude.list_tasks()
+        its.start()
+
     def start_job(self, order):
         """A command of its own, which goes on after its turn."""
         job = Command(self.claude, order, self)
@@ -282,7 +315,7 @@ class Agent(threading.Thread):
 
     def end(self, status):
         self.tell("task_updated", patch={"status": "killed" if status == "stopped" else status})
-        if "job" in self.order:
+        if "job" in self.order or "agent" in self.order:
             self.claude.list_tasks(self.task)
         self.tell("task_notification", status=status, summary="All is well.")
         self.claude.lines.put({"type": "ended", "agent": self})
@@ -329,6 +362,7 @@ class Command(threading.Thread):
 
 class Claude:
     def __init__(self):
+        note("began")
         self.lines = queue.Queue()
         self.messages = []
         self.answers = {}
@@ -363,6 +397,7 @@ class Claude:
         if line["type"] == "user":
             line["command"] = str(uuid.uuid4())  # Claude Code gives each command an id of its own, not the one of the message
             self.messages.append(line)
+            note("was sent a message")
             send({"type": "command_lifecycle", "command_uuid": line["command"], "state": "queued"})
         elif line["type"] == "ended":
             self.agents.pop(line["agent"].task)
@@ -379,6 +414,8 @@ class Claude:
 
     def on_initialize(self, request):
         self.hooks = request.get("hooks") or {}
+        if self.hooks:
+            note("was asked to begin")
         who = account()
         return {"commands": COMMANDS, "models": MODELS, "account": {"email": who.get("email"), "subscriptionType": who.get("plan", "max")}}
 
@@ -776,6 +813,10 @@ class Claude:
             return
         if not self.has_begun:
             self.has_begun, self.tools = True, Tools()
+        give_up = time.monotonic() + 60
+        while (CONFIG / "holds").exists() and time.monotonic() < give_up:
+            time.sleep(0.05)
+        note("takes the message")
         send({"type": "system", "subtype": "init", "model": "claude-fake", "session_id": self.transcript.session, "tools": [], "mcp_servers": [{"name": "nexteditor", "status": "connected"}]})
         for message in messages:
             send({"type": "command_lifecycle", "command_uuid": message["command"], "state": "started"})

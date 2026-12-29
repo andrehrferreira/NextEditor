@@ -60,6 +60,7 @@ private:
     void CloseLiveBlock(std::vector<Json>& out);
     void OpenSession(const LinkStart& start, SessionCallback onSession, ModelsCallback onModels);
     void FlushWaiting();
+    void AnswerOutcome(const PendingPermission& pending, Json outcome);
 
     std::string TrueMode() const;
     bool IsForbidden(const std::string& mode) const;

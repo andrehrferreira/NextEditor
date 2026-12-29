@@ -3,6 +3,7 @@
 #include "ui/key_names.h"
 #include <algorithm>
 #include <cstdlib>
+#include <imgui_internal.h>
 #include <optional>
 #include <sstream>
 
@@ -10,6 +11,8 @@ namespace next {
 namespace {
 
 constexpr int kDragFrames = 8;
+/// Frames that a click follows an item that moves or is away, and gives up then.
+constexpr int kClickFrames = 60;
 /// ImGui takes what the mouse did in the frames after it, one button for each.
 constexpr int kAgentStays = 10;
 /// The last frame in which an agent used the window.
@@ -72,6 +75,7 @@ std::string Hands::Begin(const std::string& step) {
     if (const std::string problem = ReadPlace(words, from, m_item); !problem.empty()) return problem;
     if (const std::string problem = isDrag ? ReadPlace(words, to, goal) : ""; !problem.empty()) return problem;
     m_button = verb.ends_with("right") ? ImGuiMouseButton_Right : verb == "drag-middle" ? ImGuiMouseButton_Middle : ImGuiMouseButton_Left;
+    if (!m_item.empty() && (verb == "click" || verb == "right")) return m_click = Click::Going, m_at = kOutside, m_frames = 0, "";
     Queue(from, -1);
     if (verb == "press-right") Queue(from, 1);
     if (verb == "release-right") Queue(from, 0);
@@ -83,13 +87,57 @@ std::string Hands::Begin(const std::string& step) {
     return "";
 }
 
+void Hands::Press(bool isDown) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(m_at.x, m_at.y);
+    io.AddMouseButtonEvent(m_button, isDown);
+    m_pressed = isDown ? m_button : -1;
+}
+
+bool Hands::HasClicked() const {
+    const std::optional<ItemPlace> item = FindPlace(m_item);
+    if (item && item->Has(m_at)) return true;
+    // It is somewhere else, or away, and that can be what the click did. A second click would undo the first one, so only what
+    // surely did not work counts as that.
+    if (!m_grip) return !item || m_button == ImGuiMouseButton_Left; // it acted when it was pressed; menus of the right button open at the release
+    return ImGui::GetCurrentContext()->HoveredId == m_grip && !(item && m_isGripItem); // rows that moved up can have the id of each other
+}
+
+bool Hands::AdvanceClick() {
+    const std::optional<ItemPlace> item = FindPlace(m_item);
+    const bool isUnder = item && item->Has(m_at);
+    if (m_click == Click::Pressed && isUnder) {
+        const ImGuiContext& context = *ImGui::GetCurrentContext();
+        m_grip = context.ActiveIdIsJustActivated && !context.ActiveIdHasBeenPressedBefore ? context.ActiveId : 0;
+        m_isGripItem = m_grip == item->id;
+        return m_click = Click::Released, Press(false), true;
+    }
+    if (m_click == Click::Released && HasClicked()) return m_click = Click::None, false;
+    if (m_click == Click::Pressed) m_at = kOutside, Press(false); // on something else, where only a release would do harm
+    else if (m_click == Click::Going && isUnder) return m_at = item->Middle(), m_click = Click::Pressed, Press(true), true;
+    else if (item) m_at = item->Middle(), ImGui::GetIO().AddMousePosEvent(m_at.x, m_at.y);
+    m_click = Click::Going;
+    if (++m_frames <= kClickFrames) return true;
+    m_click = Click::None;
+    m_problem = "the click did not reach " + m_item + (item ? ", which moved each time" : ", which went away");
+    return false;
+}
+
+bool Hands::WillPress() const {
+    if (m_click == Click::None) return !m_moves.empty() && m_moves.front().down == 1;
+    const std::optional<ItemPlace> item = m_click == Click::Going ? FindPlace(m_item) : std::nullopt;
+    return item && item->Has(m_at);
+}
+
 ImVec2 Hands::Next() const {
+    if (m_click != Click::None) return FindItem(m_item).value_or(m_at);
     if (m_moves.empty()) return {};
     const std::optional<ImVec2> found = m_item.empty() ? std::nullopt : FindItem(m_item);
     return found ? *found : ImVec2(m_moves.front().x, m_moves.front().y);
 }
 
 bool Hands::Advance() {
+    if (m_click != Click::None) return AdvanceClick();
     if (m_moves.empty()) return false;
     const ImVec2 place = Next();
     const Move old = m_moves.front();
@@ -108,6 +156,7 @@ bool Hands::Advance() {
 
 void Hands::LetGo() {
     m_moves.clear();
+    m_click = Click::None;
     ImGuiIO& io = ImGui::GetIO();
     if (m_pressed >= 0) io.AddMouseButtonEvent(m_pressed, false);
     for (const ImGuiKey key : m_held) io.AddKeyEvent(key, false);

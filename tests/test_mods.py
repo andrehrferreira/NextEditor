@@ -268,6 +268,51 @@ class PanelTest(ModTest):
             """)
         self.play_remembering("see Board/Here", 'click "Board/Here"', "see Board/It was pressed")
 
+    def test_a_click_reaches_what_moves_under_it_once_and_nothing_else(self):
+        """Each button jumps away this many frames after the mouse came to it, and another one is at its place then: before the press,
+        in the frame of the press, in the one of the release and in the ones after it."""
+        self.mod("board.py", """
+            import editor
+            from editor import ui
+            buttons = [{"frames": 0, "pressed": 0, "wrong": 0, "isUnder": False} for _ in range(6)]
+
+            def draw():
+                for number, button in enumerate(buttons):
+                    x, y = ui.space(0, 1)
+                    mouse = ui.mouse()
+                    if button["frames"] or (x <= mouse[0] and y <= mouse[1] < y + 28):
+                        button["frames"] += 1
+                    if button["frames"] > number + 1:
+                        button["wrong"] += ui.button(f"Wrong {number}")
+                        ui.space(0, 30)
+                    button["pressed"] += ui.button(f"{'Close' if button['pressed'] % 2 else 'Open'} {number}")
+                    ui.space(0, 12)
+                ui.button("Pressed " + " ".join(str(each["pressed"]) for each in buttons))
+                ui.button("Wrong ones " + " ".join(str(each["wrong"]) for each in buttons))
+
+            editor.panel("Board", draw)
+            """)
+        clicks = [f'click "Board/Open {number}"' for number in range(6)]
+        names = self.play_remembering("see Board/Open 5", *clicks, "wait 10", "names")[-1]["names"]
+        self.assertEqual([item[1] for item in names if item[1].startswith(("Pressed", "Wrong ones"))], ["Pressed 1 1 1 1 1 1", "Wrong ones 0 0 0 0 0 0"])
+
+    def test_a_click_on_what_never_stands_still_says_so(self):
+        self.mod("board.py", """
+            import editor
+            from editor import ui
+            frame = 0
+
+            def draw():
+                global frame
+                frame += 1
+                ui.space(0, 60 if frame % 2 else 8)
+                ui.button("Here")
+
+            editor.panel("Board", draw)
+            """)
+        with self.assertRaisesRegex(AssertionError, "the click did not reach Board/Here, which moved each time"):
+            self.play_remembering("see Board/Here", 'click "Board/Here"')
+
     def test_narrow_window_gets_a_tab_behind(self):
         self.mod("board.py", self.BOARD)
         small = "--size", "1000x700", "--set", "appearance.scale=150"

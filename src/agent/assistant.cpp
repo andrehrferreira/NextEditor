@@ -49,6 +49,25 @@ std::string KeyOf(const fs::path& folder) {
 
 bool IsAgent(const Document* document) { return document && document->IsChat(); }
 
+/// The accounts of the other makers for the file that all windows write: only what changed here goes over what is there.
+Json MergedProviders(const Json& there, const Json& before, const Json& now) {
+    Json all = there.is_object() ? there : Json::object(), ids = before.is_object() ? before : Json::object();
+    ids.update(now);
+    for (const auto& each : ids.items()) {
+        const char* id = each.key().c_str();
+        const Json mine = PartOf(now, id), old = PartOf(before, id), theirs = PartOf(all, id);
+        if (mine == old) continue;
+        const auto has = [](const Json& list, const std::string& account) { return std::ranges::any_of(list, [&](const Json& one) { return TextOf(one, "id") == account; }); };
+        Json list = PartOf(mine, "list").is_array() ? PartOf(mine, "list") : Json::array();
+        for (const Json& account : PartOf(theirs, "list"))
+            if (!has(list, TextOf(account, "id")) && !has(PartOf(old, "list"), TextOf(account, "id"))) list.push_back(account);
+        std::string active = TextOf(TextOf(mine, "active") == TextOf(old, "active") ? theirs : mine, "active");
+        if (!has(list, active)) active.clear();
+        all[each.key()] = {{"active", active}, {"list", std::move(list)}};
+    }
+    return all;
+}
+
 } // namespace
 
 Assistant::Assistant() = default;
@@ -64,6 +83,7 @@ void Assistant::Open(const App& app, const AssistantPlaces& places) {
     FindProgram();
     ReadStore();
     m_isOpen = true;
+    AskAgyModels();
 }
 
 void Assistant::FindProgram() {
@@ -85,10 +105,13 @@ void Assistant::FindProgram() {
         for (ProviderSpec& custom : ParseCustomAcpAgents(GetSettings().Text("agent.acp-agents"))) shared.providers.push_back(std::move(custom));
 
     shared.accounts.Update(shared.program);
-    if (!shared.agyProgram.empty() && !m_isAskingAgyModels && shared.agyModels.empty()) {
-        m_agyModelsBuffer.clear();
-        m_isAskingAgyModels = AgyLink::AskModels(m_agyModels, shared.agyProgram);
-    }
+    if (m_isOpen) AskAgyModels();
+}
+
+void Assistant::AskAgyModels() {
+    if (m_isAskingAgyModels || !shared.agyModels.empty()) return;
+    m_agyModelsBuffer.clear();
+    m_isAskingAgyModels = AgyLink::AskModels(m_agyModels, shared.AgyOfTheDefaultAccount());
 }
 
 // ─── What the editor remembers ──────────────────────────────────────────────
@@ -115,6 +138,7 @@ void Assistant::ReadStore() {
     }
     shared.accounts.Open(m_places.home, m_places.isOwnHome, store);
     shared.providerAccounts.Open(m_places.home, store);
+    m_providers = shared.providerAccounts.Saved();
     m_accounts = shared.accounts.Saved();
     for (const Json& folder : PartOf(store, "trusted"))
         if (folder.is_string()) m_trusted.insert(folder.get<std::string>());
@@ -167,7 +191,8 @@ void Assistant::Save(bool isLast) {
         store["accounts"] = std::move(list);
     }
     if (accounts["automatic"] != PartOf(m_accounts, "automatic") || !store.contains("automatic")) store["automatic"] = accounts["automatic"];
-    if (const Json provAcc = shared.providerAccounts.Saved(); !provAcc.empty() || store.contains("providers")) store["providers"] = provAcc;
+    Json providers = shared.providerAccounts.Saved();
+    if (providers != m_providers) store["providers"] = MergedProviders(PartOf(store, "providers"), m_providers, providers);
     if (m_chosen) store["account"] = *m_chosen;
     for (const Json& folder : PartOf(store, "trusted"))
         if (folder.is_string()) m_trusted.insert(folder.get<std::string>());
@@ -178,7 +203,7 @@ void Assistant::Save(bool isLast) {
     }
     store["projects"][KeyOf(m_folder)] = kept;
     if (const std::string text = JsonText(store); text != there && !WriteWhole(file, text).empty()) return; // it tries again later
-    m_kept = std::move(kept), m_accounts = std::move(accounts);
+    m_kept = std::move(kept), m_accounts = std::move(accounts), m_providers = std::move(providers);
     m_noted.clear(), m_chosen.reset();
     shared.hasChanged = false;
 }
@@ -267,6 +292,8 @@ void Assistant::Update(App& app) {
         for (Past& agy : agyEntries) m_history.push_back(std::move(agy));
         std::ranges::sort(m_history, [](const Past& a, const Past& b) { return a.conversation.time > b.conversation.time; });
     }
+    // Antigravity lists only those of its default account, and opens each with the account in use.
+    if (shared.AgyOfTheDefaultAccount().empty()) std::erase_if(m_history, [](const Past& past) { return past.conversation.account == "antigravity"; });
     const double now = ImGui::GetTime();
     if (now < m_nextSave) return;
     m_nextSave = now + kSaveEvery;
@@ -564,9 +591,9 @@ AccountFolders Assistant::AllFolders() const {
 
 void Assistant::LookAtHistory() {
     if (m_looking.IsWorking()) return;
-    if (!shared.agyProgram.empty() && !m_isAskingAgyHistory) {
+    if (!m_isAskingAgyHistory) {
         m_agyHistoryBuffer.clear();
-        m_isAskingAgyHistory = AgyLink::AskConversations(m_agyHistory, shared.agyProgram);
+        m_isAskingAgyHistory = AgyLink::AskConversations(m_agyHistory, shared.AgyOfTheDefaultAccount());
     }
     m_looking.Start([accounts = AllFolders(), folder = m_folder] {
         std::vector<Past> all;

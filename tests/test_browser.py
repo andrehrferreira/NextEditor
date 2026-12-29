@@ -1055,7 +1055,7 @@ class RestartTest(BrowserTest):
         def loader():
             wait_until(lambda: pages() == 1, 10, "the page did not open")
             page = self.chrome.page("popup.html")
-            wait_until(lambda: self.chrome.run(page, "document.getElementById('state').textContent === 'Waiting for you.'"), 10, "the page is empty")
+            wait_until(lambda: self.chrome.run(page, "document.getElementById('state')?.textContent === 'Waiting for you.'"), 10, "the page is empty")
             self.assertIn("Press “Load the new files”", self.chrome.run(page, "document.body.innerText"))
             return page
         self.chrome.load_again()  # so that Chrome loads it by itself after its end, as it does for a person

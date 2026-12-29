@@ -545,6 +545,23 @@ class McpTest(ControlTest):
         self.assertEqual(json.loads(self.good("status")[0]["text"])["process"], ed.process)
         self.assertTrue(self.use("editor_open", folder=str(self.folder))[0])
 
+    def test_agent_of_another_maker_only_looks(self):
+        """Nothing in the editor asks the person about its calls, so what changes something is not there for it, also when it calls it by name."""
+        self.write("a.txt", "as it was\n")
+        ed = self.start()
+        self.server = self.serve("--inside", "--looks", NEXTEDITOR=str(ed.process))
+        for tool, arguments in (("python", {"code": "print(1)"}), ("change_code", {"path": "a.txt", "text": "changed", "save": True}), ("set_settings", {"values": {"agent.bypass": True}}),
+                                ("command", {"id": "file.save"}), ("window_input", {}), ("browser_tabs", {})):
+            with self.subTest(tool=tool):
+                is_error, content = self.use(tool, **arguments)
+                self.assertTrue(is_error)
+                self.assertIn("only looks", content[0]["text"])
+        self.assertEqual(self.text_of("a.txt"), "as it was\n")
+        self.assertEqual(json.loads(self.good("status")[0]["text"])["process"], ed.process)
+        tools = {tool["name"]: tool["annotations"]["readOnlyHint"] for tool in self.ask("tools/list")["result"]["tools"]}
+        self.assertLessEqual({"status", "code", "files", "open", "screenshot"}, set(tools))
+        self.assertEqual({name for name, only_reads in tools.items() if not only_reads}, {"open", "screenshot"})
+
 
 class OperationListTest(unittest.TestCase):
     def test_operations_are_complete(self):

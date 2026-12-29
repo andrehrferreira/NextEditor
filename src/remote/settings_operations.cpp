@@ -32,7 +32,7 @@ std::optional<Json> ListSettings(App&, RemoteCall& call) {
     Json sections = Json::object();
     for (const SettingSection& section : GetSettings().Sections())
         for (const Setting& setting : section.settings) {
-            if (!kOthersAreReady && setting.id == kProviderSetting) continue;
+            if (IsHiddenSetting(setting.id)) continue;
             if (!Plain(section.title + setting.id + setting.title + setting.detail).contains(search)) continue;
             sections[section.title].push_back(Describe(setting));
         }

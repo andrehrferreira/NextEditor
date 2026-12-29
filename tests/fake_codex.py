@@ -1,8 +1,8 @@
 """Fake Codex CLI (`codex app-server`) JSON-RPC 2.0 server for NextEditor tests.
 
 What it may do is what thread/start asked for. FAKE_CODEX_GIVES, a JSON object, puts other values in that answer, as the settings of a person can.
-FAKE_CODEX_FAILS names a method that answers with an error. The prompts show_rights, ask_perm and ask_edit have answers of their own, and go_slow
-ends only when it is interrupted.
+FAKE_CODEX_FAILS names a method that answers with an error. The prompts show_rights, ask_perm, ask_edit and ask_unknown (a request that
+no client knows) have answers of their own, and go_slow ends only when it is interrupted. As with the true one, only a turn that is named is interrupted.
 """
 import json
 import os
@@ -37,6 +37,13 @@ def main():
         method = msg.get("method", "")
         msg_id = msg.get("id")
         params = msg.get("params") or {}
+
+        # Response to our request that no client knows
+        if not method and msg_id == 8003 and waiting_approval_turn is not None:
+            notify("item/agentMessage/delta", {"delta": f"CODE {(msg.get('error') or {}).get('code')}."})
+            notify("turn/completed", {"turn": {"id": waiting_approval_turn, "status": "completed"}})
+            waiting_approval_turn = None
+            continue
 
         # Response to our item/commandExecution/requestApproval
         if not method and msg_id is not None and waiting_approval_turn is not None:
@@ -79,6 +86,8 @@ def main():
                     ]
                 },
             })
+        elif method == "turn/interrupt" and not params.get("turnId"):
+            send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32600, "message": "missing field `turnId`"}})
         elif method == "turn/interrupt":
             send({"jsonrpc": "2.0", "id": msg_id, "result": {}})
             if waiting_approval_turn:
@@ -112,6 +121,11 @@ def main():
                     "method": "item/fileChange/requestApproval",
                     "params": {"threadId": thread_id, "turnId": turn_id, "itemId": "edit-1", "reason": "Change a file"},
                 })
+                continue
+
+            if "ask_unknown" in text:
+                waiting_approval_turn = turn_id
+                send({"jsonrpc": "2.0", "id": 8003, "method": "item/tool/call", "params": {"threadId": thread_id, "turnId": turn_id, "tool": "x"}})
                 continue
 
             if "go_slow" in text:

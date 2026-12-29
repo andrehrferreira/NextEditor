@@ -1,12 +1,12 @@
-// Runs the windowless parts of src/agent/agy_link.cpp for test_agy.py.
+// Runs the parsers of src/agent/agy_link.cpp, and AcpLink as Antigravity uses it, for test_agy.py.
 // Answers with one JSON line on stdout.
-//   agy_probe modes <id>      {toAgy, fromAgy}
 //   agy_probe models          parsed `agy models` rows from stdin
 //   agy_probe usage           parsed `agy usage` rows from stdin
 //   agy_probe servers         parsed `agy mcp list` rows from stdin
 //   agy_probe conversations   parsed `agy conversations list` rows from stdin
+//   agy_probe session <agy>   one or two turns with that program, as the JSON of stdin says
+#include "agent/acp_link.h"
 #include "agent/agy_link.h"
-#include "agent/claude_link.h"
 #include "platform/crash_report.h"
 #include "platform/json_text.h"
 #include <chrono>
@@ -25,10 +25,7 @@ int main(int count, char** given) {
     const std::string text{std::istreambuf_iterator<char>(std::cin), {}};
 
     Json answer;
-    if (what == "modes") {
-        const std::string agy = AgyLink::ToAgyMode(arg);
-        answer = {{"toAgy", agy}, {"fromAgy", AgyLink::FromAgyMode(arg)}};
-    } else if (what == "models") {
+    if (what == "models") {
         answer = Json::array();
         for (const AgyModelInfo& each : AgyLink::ParseModels(text)) answer.push_back({{"id", each.id}, {"name", each.name}});
     } else if (what == "usage") {
@@ -53,8 +50,9 @@ int main(int count, char** given) {
         const bool alwaysPerm = opts.value("always", false);
         const bool doCancel = opts.value("cancel", false);
 
-        AgyLink link;
-        AgyStart start;
+        AcpLink link;
+        LinkStart start;
+        start.providerId = "antigravity";
         start.program = arg;
         start.folder = std::filesystem::current_path();
         start.model = opts.value("model", std::string("fake-model-a"));
@@ -70,7 +68,7 @@ int main(int count, char** given) {
         const std::string err = link.Start(
             start,
             [&](const std::string& id) { sessionId = id; },
-            [&](const std::vector<AgyModelInfo>& m, const std::vector<AgyModeInfo>& mo, const std::string&, const std::string&) {
+            [&](const std::vector<ProviderModelInfo>& m, const std::vector<ProviderModeInfo>& mo, const std::string&, const std::string&) {
                 for (const auto& each : m) models.push_back({{"id", each.id}, {"name", each.name}});
                 for (const auto& each : mo) modes.push_back({{"id", each.id}, {"name", each.name}, {"description", each.description}});
             });
@@ -92,7 +90,7 @@ int main(int count, char** given) {
                 events.push_back(evt);
                 const std::string type = TextOf(evt, "type");
                 if (type == "control_request") {
-                    link.AnswerPermission(TextOf(evt, "request_id"), allowPerm, alwaysPerm);
+                    link.AnswerPermission(TextOf(evt, "request_id"), {{"behavior", allowPerm ? "allow" : "deny"}, {"updatedPermissions", alwaysPerm ? Json::array({"always"}) : Json::array()}});
                 } else if (doCancel && !sentCancel && type == "stream_event") {
                     sentCancel = true;
                     link.Interrupt();

@@ -113,6 +113,7 @@ bool Advance(App& app, Work& work) {
     if (work.hands.WillPress())
         if (const std::string problem = WhyNot(app, WindowAt(work.hands.Next())); !problem.empty()) Fail(work, problem);
     if (work.hands.Advance()) return work.wait = kSettled, false;
+    if (const std::string problem = work.hands.TakeProblem(); !problem.empty()) Fail(work, problem);
     if (work.wait-- > 0) return false;
     if (!work.until.empty() && !FindItem(work.until)) {
         if (ImGui::GetTime() > work.giveUp) Fail(work, "it never came");

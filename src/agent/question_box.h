@@ -40,6 +40,11 @@ private:
     void DrawParts(Question& question, const Json& parts);
     /// Returns if the part is answered now.
     bool DrawOptions(Question& question, const Json& part, float width);
+    /// The number of the option whose preview is shown: the one of the keyboard and the mouse, else the chosen one, else the
+    /// first that has one. -1 when no option has one.
+    int PreviewOf(const Question& question, const Json& part) const;
+    /// The text that comes with an option, such as the message that would be sent. `least` and `most` are of its height.
+    void DrawPreview(const Question& question, const Json& part, float width, float least, float most);
     static bool IsAnswered(const Question& question, size_t part);
     static Json AnswerOf(const Question& question, const Json& parts);
 
@@ -60,6 +65,20 @@ private:
     TextPage m_page;
     /// Height of what it is about, which is known after the first frame.
     float m_detailHeight = 0;
+
+    /// The option where the mouse came to rest, or -1. One that it only passes on its way to the preview does not count.
+    int m_restsOn = -1;
+    /// A mouse that lay there before the question came points at nothing.
+    bool m_hasMoved = false;
+    /// The person marks text in the preview, so the field does not take the keyboard back.
+    bool m_isReading = false;
+    /// The part and the option that are shown, and the room that the longest preview of the part takes in this width.
+    size_t m_previewPart = 0;
+    int m_previewShown = -1;
+    float m_previewWidth = 0;
+    float m_previewHeight = 0;
+    /// For the checks.
+    std::string m_previewState;
 };
 
 } // namespace next

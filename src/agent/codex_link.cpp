@@ -220,6 +220,7 @@ void CodexLink::SendPrompt(const Json& content, const std::string&) {
         return;
     }
     m_turnActive = true;
+    m_stopsTurn = false;
     Json params = {{"threadId", m_threadId}, {"input", ToCodexInput(content)}};
     if (!m_model.empty()) params["model"] = m_model;
     if (!m_effort.empty()) params["effort"] = m_effort;
@@ -232,14 +233,19 @@ void CodexLink::SendPrompt(const Json& content, const std::string&) {
         const Json& res = PartOf(msg, "result");
         m_activeTurnId = TextOf(PartOf(res, "turn"), "id");
         if (m_activeTurnId.empty()) m_activeTurnId = TextOf(res, "turnId");
+        if (std::exchange(m_stopsTurn, false)) Interrupt();
     });
 }
 
 void CodexLink::Interrupt() {
-    if (!m_isReady || m_threadId.empty()) return;
-    Json params = {{"threadId", m_threadId}};
-    if (!m_activeTurnId.empty()) params["turnId"] = m_activeTurnId;
-    SendRpc("turn/interrupt", std::move(params));
+    if (!m_turnActive && !m_waitingPrompts.empty()) { // Codex has no turn yet, so what waits to begin one does not go
+        m_waitingPrompts.clear();
+        m_events.push_back({{"type", "result"}, {"is_error", false}, {"stop_reason", "interrupted"}});
+        return;
+    }
+    if (!m_turnActive) return;
+    if (m_activeTurnId.empty()) return void(m_stopsTurn = true); // the turn has no name yet, and without one nothing stops it
+    SendRpc("turn/interrupt", {{"threadId", m_threadId}, {"turnId", m_activeTurnId}});
 }
 
 void CodexLink::AnswerPermission(const std::string& requestId, const Json& answer) {
@@ -378,6 +384,7 @@ void CodexLink::HandleRpcMessage(const Json& message, std::vector<Json>& out) {
         return;
     }
 
+    if (!method.empty() && message.contains("id")) return void(m_process.SendLine(AnswerToUnknown(message)));
     if (!method.empty()) HandleNotification(method, PartOf(message, "params"), out);
 }
 

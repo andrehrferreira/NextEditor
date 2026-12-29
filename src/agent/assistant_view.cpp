@@ -106,8 +106,8 @@ AccountLook LookOf(const Assistant& assistant) {
     const Conversation& tab = assistant.Active();
     if (tab.ProviderId() != "claude") {
         const ProviderAccount& account = assistant.shared.providerAccounts.Active(tab.ProviderId());
-        double used = -1; // only Antigravity tells its limits
-        if (tab.ProviderId() == "antigravity")
+        double used = -1; // only Antigravity tells its limits, and only those of its default account
+        if (tab.ProviderId() == "antigravity" && account.folder.empty())
             for (const AgyUsageLimit& limit : assistant.shared.agyLimits)
                 if (!limit.disabled) used = std::max(used, limit.used);
         const bool isOut = tab.ProviderId() == "antigravity" && assistant.shared.agyNeedsLogin;
@@ -582,7 +582,7 @@ void AssistantView::DrawLoginCard(Assistant& assistant) {
         Wrapped("Log in with your Antigravity account in the terminal window that opens, or switch to Claude Code.", color::kMuted, metric::kSmallText);
         if (TextButton(icon::kLogIn, "Log in", true)) {
             static ChildProcess loginProcess;
-            if (AgyLink::OpenLogin(loginProcess, assistant.shared.agyProgram, true)) assistant.shared.agyNeedsLogin = false;
+            if (OpenProviderLogin(loginProcess, *assistant.shared.FindProvider("antigravity"), assistant.shared.providerAccounts.ActiveFolder("antigravity"), true)) assistant.shared.agyNeedsLogin = false;
         }
         if (!assistant.shared.program.empty()) {
             ImGui::SameLine();
@@ -608,7 +608,7 @@ void AssistantView::DrawLoginCard(Assistant& assistant) {
 void AssistantView::DrawTrustCard(Assistant& assistant) {
     const std::filesystem::path& folder = assistant.Active().Folder();
     const Card card("##trust", ImGui::GetContentRegionAvail().x, color::kGold);
-    Wrapped("Do you trust the files of " + PathText(folder.filename()) + "?", color::kText);
+    Wrapped("Do you trust the files of \"" + PathText(folder.filename()) + "\"?", color::kText);
     const Conversation& tab = assistant.Active();
     const std::string why = tab.ProviderId() == "claude" ? "It has settings of Claude Code, in .claude or .mcp.json, and those can start programs of this computer. Claude starts here only after your yes."
                                                          : std::format("{0} reads the files of this folder, and those can start programs of this computer. {0} starts here only after your yes.", tab.ProviderName());
@@ -779,7 +779,7 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
         if (assistant.HasProgram() && assistant.MustAskTrust(tab)) DrawTrustCard(assistant);
         else if (tab.IsBlocked() && tab.CanContinue()) DrawLimitCard(app, assistant);
         else if (isClaude && !assistant.shared.program.empty() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
-        else if (!isClaude && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
+        else if (tab.ProviderId() == "antigravity" && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
         else if (tab.CanContinue()) DrawAgainCard(app, tab);
         Do(app, assistant, m_composer.Draw(app, assistant, m_pictures, width));
     }
@@ -1025,6 +1025,7 @@ void AssistantView::DrawServers(App& app, Assistant& assistant) {
     ImGui::BeginChild("##servers", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     Wrapped("Programs that give the agent more tools. The one of the editor is always there, with nothing to set up.", color::kMuted, metric::kSmallText);
+    if (const std::string why = tab.ProviderId() == "antigravity" ? assistant.shared.WhyNoAgyCommands() : ""; !why.empty()) Wrapped("The other ones are listed " + why + ".", color::kMuted, metric::kSmallText);
     if (TextButton(icon::kRefreshCw, "Look again")) tab.AskServers(app);
     ImGui::Spacing();
     if (tab.Servers().empty()) Muted("Loading MCP servers...");

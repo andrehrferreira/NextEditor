@@ -72,7 +72,7 @@ class DiffTest(FolderTest):
         """Git did not look yet when the tab opens again, and a clean repository gives no second reason to look."""
         self.write("src/kept.txt", self.LINES + "more\n")
         self.commit("Second")
-        opened = self.play_remembering("run side.changes", "see side/Second", 'click "side/Second"', "see side/kept.txt", 'click "side/kept.txt"', LOADED, "state", "wait 5")[-1]
+        opened = self.play_remembering("run side.changes", "see side/Push", "see side/Second", 'click "side/Second"', "see side/kept.txt", 'click "side/kept.txt"', LOADED, "state", "wait 5")[-1]
         back = self.play_remembering(LOADED, "state")[-1]
         self.assertEqual((opened["diffAdded"], back["document"], self.counts(back)), (1, opened["document"], (1, 0, "")))
 
@@ -111,7 +111,7 @@ class DiffTest(FolderTest):
         staged = self.play(*self.staged("moved.txt"), "state")[-1]
         self.assertEqual((self.counts(staged), staged["diffLeft"]), ((1, 0, ""), "HEAD  src/kept.txt"))
         self.git("commit", "--quiet", "-m", "Moved")
-        committed = self.play("run side.changes", "see side/Moved", 'click "side/Moved"', "see side/moved.txt", 'click "side/moved.txt"', LOADED, "state")[-1]
+        committed = self.play("run side.changes", "see side/Push", "see side/Moved", 'click "side/Moved"', "see side/moved.txt", 'click "side/moved.txt"', LOADED, "state")[-1]
         self.assertEqual(self.counts(committed), (1, 0, ""))
         self.assertTrue(committed["diffLeft"].endswith("^  src/kept.txt"), committed["diffLeft"])
 

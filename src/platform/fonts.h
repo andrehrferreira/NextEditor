@@ -22,6 +22,8 @@ FontFile FindFont(Face face);
 enum class Signs { Usual, Asia, Korea };
 /// Files of the system that can have them, in the order of choice. Some may not be there.
 std::vector<std::filesystem::path> FindSignFonts(Signs signs);
+/// Only on Linux: the font with the emoji in their colours. Empty when the computer has none.
+std::filesystem::path FindEmojiFont();
 /// The bytes of a file, of which only what is used is read. They stay until the program ends. Empty when it cannot be opened.
 std::span<const unsigned char> MapForever(const std::filesystem::path& file);
 

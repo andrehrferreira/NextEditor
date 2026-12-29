@@ -143,6 +143,12 @@ if ($Report) {
 $New, $Old, $Files = $New, $Old, $Files | ForEach-Object { (Resolve-Path $_).Path.TrimEnd('\') }
 Test-Installer
 
+# The Windows of GitHub is a server, and a server lets only administrators install what nobody assigned (error 1625, DisableMSI 1 when
+# nothing is set). The Windows of a person allows it, so this one is set as that.
+$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
+if (-not (Test-Path $policy)) { New-Item $policy -Force | Out-Null }
+New-ItemProperty $policy -Name DisableMSI -Value 0 -PropertyType DWord -Force | Out-Null
+
 # A place that the new account can read, and where it writes what it saw.
 $shared = "$env:PUBLIC\nexteditor-trial"
 New-Item -ItemType Directory $shared | Out-Null

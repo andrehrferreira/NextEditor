@@ -596,7 +596,7 @@ class SourceControlTest(FolderTest):
     def test_large_file_is_compared_beside_the_window(self):
         self.commit("Large", large__txt="".join(f"line {i}\n" for i in range(3000)))
         self.write("large.txt", "".join(f"other {i}\n" for i in range(3000)))
-        self.play("open large.txt", 'until "marks":"comparing"', 'until "marks":[0,3000,0]')
+        self.play('watch "marks":"comparing"', "open large.txt", 'until "marks":"comparing"', 'until "marks":[0,3000,0]')
 
     def test_open_commit_keeps_its_files_when_there_is_a_new_one(self):
         self.commit("Old", old__txt="one\n")

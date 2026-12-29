@@ -1,26 +1,30 @@
 """Fake Antigravity ACP stdio server for NextEditor E2E tests.
 
-Speaks the subset of ACP JSON-RPC 2.0 used by src/agent/agy_link.cpp.
+Speaks the subset of ACP JSON-RPC 2.0 used by src/agent/acp_link.cpp, and the subcommands used by src/agent/agy_link.cpp.
 Supports:
   fake_agy.py acp --stdio [--gemini-dir <dir>] [--app-data-dir <dir>] [--dangerously-skip-permissions]
+FAKE_AGY_SEEN names a file that gets the arguments of each run, one line of JSON each.
 
 Prompt text keywords select deterministic test scenarios:
   - "cancel_me"      : waits for session/cancel instead of completing immediately
   - "error_limit"    : returns JSON-RPC error RESOURCE_EXHAUSTED: quota exceeded
   - "error_login"    : returns JSON-RPC error UNAUTHENTICATED: not logged in
   - "meta_usage"     : returns usage inside _meta.antigravity.turnUsage only
+  - "late_title"     : the default, with the title of the session three seconds later
   - "second_turn"    : completes immediately with "Second reply"
   - (default)        : streams thought, text, tool_call, permission request,
                        tool_call_update, usage_update, text, and result
 
 Session load keywords:
-  - sessionId == "missing-session" : returns JSON-RPC error so AgyLink falls back to session/new
+  - sessionId == "missing-session" : returns JSON-RPC error so AcpLink falls back to session/new
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
+import time
 
 
 def emit(obj: dict) -> None:
@@ -49,6 +53,11 @@ def prompt_text(params: dict) -> str:
 
 def main() -> int:
     cli_args = sys.argv[1:]
+    if seen := os.environ.get("FAKE_AGY_SEEN"):
+        with open(seen, "a", encoding="utf-8") as file:
+            file.write(json.dumps(cli_args) + "\n")
+    if cli_args and cli_args[0] in ("login", "logout"):
+        return 0
     if cli_args and cli_args[0] == "models":
         sys.stdout.write("fake-model-a\tFake Model A\nfake-model-b\tFake Model B\n")
         return 0
@@ -324,6 +333,8 @@ def main() -> int:
                 pending_prompt_id = None
                 continue
 
+            if "late_title" in text:
+                time.sleep(3)  # the title that the editor asked for is there before
             notify(session_id, {"sessionUpdate": "session_info_update", "title": "Fake ACP Chat"})
             notify(
                 session_id,

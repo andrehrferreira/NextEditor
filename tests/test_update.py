@@ -27,7 +27,7 @@ from editor import (
     wait_until,
 )
 from fake_claude import GO_ON
-from test_agent import SEND, AgentTest, agent
+from test_agent import CLAUDE, SEND, AgentTest, agent
 
 # Without --size, which would choose the size and leave the place to Windows.
 UNSIZED = [each for i, each in enumerate(HIDDEN) if each != "--size" and (i == 0 or HIDDEN[i - 1] != "--size")]
@@ -331,16 +331,23 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
             return {}
         return next((project["open"][0] for name, project in projects.items() if project["open"] and name.lower() == folder.resolve().as_posix().lower()), {})
 
+    def living(self):
+        """The programs of this check that run now, with the seconds that they worked: one without any never got its turn."""
+        ask = "Get-CimInstance Win32_Process -Filter \"Name like 'python%' or Name like 'next%'\" | ForEach-Object { '{0} {1} {2:HH:mm:ss} {3:n1}s {4}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate, (($_.KernelModeTime + $_.UserModeTime) / 1e7), $_.CommandLine }"
+        lines = subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, encoding="utf-8", errors="replace", timeout=60).stdout.splitlines()
+        return [line[:240] for line in lines if self.place.name in line]
+
     def went_on(self, folder, session):
         """What the editor said to Claude for the person, in the same conversation."""
         def look():
             texts = self.texts(session)
             return any(text.startswith(GO_ON) for text in texts) and texts
         try:
-            texts = wait_until(look, 30)
+            texts = wait_until(look, 60)
         except AssertionError:
             editor = self.having(folder)
-            raise AssertionError(f"the work in {folder.name} did not go on: {self.texts(session)}, {self.kept(folder)}, {editor and editor.log(limit=40)['messages']}") from None
+            found = {"texts": self.texts(session), "kept": self.kept(folder), "log": editor and editor.log(limit=40)["messages"], "Claude": (self.home / ".claude/steps.txt").read_text(encoding="utf-8").splitlines(), "processes": self.living()}
+            raise AssertionError(f"the work in {folder.name} did not go on:\n" + "\n".join(f"  {name}: {value}" for name, value in found.items())) from None
         self.assertTrue(any("ended before their work was done" in text and "castle" in text for text in texts), texts)
 
     def test_restart_without_a_new_build_leaves_the_other_window_alone(self):
@@ -376,6 +383,35 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
         self.went_on(self.other, session)
         self.assertEqual([entry.name for entry in (self.store / "windows").iterdir() if entry.name == str(second.process)], [], again.status())
 
+    def begin_again(self, before, held):
+        """Ends the window as Windows does and opens it again, where Claude does not take what it is told while it is held."""
+        holds, steps = self.home / ".claude/holds", self.home / ".claude/steps.txt"
+        said = steps.read_text(encoding="utf-8").count("was sent a message")
+        self.close(before)
+        holds.touch() if held else holds.unlink(missing_ok=True)  # only now, or the one that ended takes the message at its end
+        again = self.open(extra=self.options()[:4])
+        wait_until(lambda: steps.read_text(encoding="utf-8").count("was sent a message") == said + 1, 60, "nothing was said to Claude")
+        return again
+
+    def test_window_that_ends_again_before_claude_took_the_message_still_knows_what_was_lost(self):
+        process = subprocess.Popen(self.line(self.folder), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        editor = connect(process.pid, self)
+
+        def names():
+            return [each["name"] for each in self.kept(self.folder).get("lost", [])]
+        wait_until(lambda: names() == ["castle"], 30, "Claude did not begin")
+        session = self.kept(self.folder)["session"]
+        editor = self.begin_again(editor, held=True)
+        time.sleep(3)  # it writes what it remembers each second
+        self.assertEqual((names(), self.kept(self.folder)["working"]), (["castle"], True))
+        self.begin_again(editor, held=False)
+        self.went_on(self.folder, session)
+        wait_until(lambda: names() == [], 10, "Claude was told, and the editor would tell it again")
+        texts = self.texts(session)
+        self.assertEqual([len([text for text in texts if text.startswith(words)]) for words in (GO_ON, "<system-reminder>These agents ended")], [1, 1], texts)
+
     def test_both_go_on_after_the_computer_went_down(self):
         editors = self.open_both()
         sessions = [self.kept(folder)["session"] for folder in (self.folder, self.other)]
@@ -388,6 +424,22 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
             self.opened_first(folder)
         for folder, session in zip((self.folder, self.other), sessions, strict=True):
             self.went_on(folder, session)
+
+
+class LateServerTest(FolderTest):
+    """The Claude of the checks says why it ends, instead of waiting for ever for a program that does not answer."""
+    def test_fake_claude_ends_when_the_server_does_not_answer(self):
+        self.write("home/fake.json", '{"in": true, "serverStartsIn": 1}')
+        servers = {"mcpServers": {"nexteditor": {"command": sys.executable, "args": ["-c", "import time; time.sleep(60)"]}}}
+        lines = [{"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}}, {"type": "user", "uuid": "1", "message": {"content": [{"type": "text", "text": "say hi"}]}}]
+        process = subprocess.Popen([sys.executable, "-B", str(CLAUDE), "--mcp-config", json.dumps(servers)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                   env={**os.environ, "CLAUDE_CONFIG_DIR": str(self.folder / "home")}, cwd=self.folder)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        process.stdin.write("".join(json.dumps(each) + "\n" for each in lines))
+        process.stdin.flush()
+        self.assertEqual(process.wait(30), 1)
+        self.assertIn("without an answer to initialize", process.stderr.read())
 
 
 class ReturnTest(InstalledTest):

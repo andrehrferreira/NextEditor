@@ -79,6 +79,10 @@ bool NeverAsks(std::string_view id, std::string_view name) {
     return isFree(id) || isFree(name);
 }
 
+std::string AnswerToUnknown(const Json& request) {
+    return OneLine({{"jsonrpc", "2.0"}, {"id", PartOf(request, "id")}, {"error", {{"code", -32601}, {"message", "Method not found: " + TextOf(request, "method")}}}});
+}
+
 void AgentLink::AskControl(const Json&, const Reply& reply) {
     if (reply) reply(Json::object(), "not supported by this provider");
 }
@@ -212,8 +216,10 @@ bool OpenProviderLogin(ChildProcess& process, const ProviderSpec& spec, const fs
         args.emplace_back("--app-data-dir");
         args.push_back(PathText(accountFolder / "antigravity-cli"));
     }
+    const bool isCheck = !spec.isCustom && spec.program.extension() == ".py"; // which has nobody to read a window
     const std::wstring env = VariablesOfAgent(spec.program, spec.id == "antigravity" ? "" : spec.envHomeVar, accountFolder);
     if (!PrepareProgramLaunch(program, args)) return false;
+    if (isCheck) return process.Start(program, args, HomeFolder(), env);
     return process.StartInTerminal(program, args, env, HomeFolder());
 }
 

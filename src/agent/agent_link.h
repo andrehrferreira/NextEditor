@@ -52,6 +52,9 @@ struct LinkStart : ClaudeStart {
 /// If an agent in this mode does everything with no question. The protocols have no field that says so: it is a guess from the words of its id and name.
 bool NeverAsks(std::string_view id, std::string_view name = {});
 
+/// The answer to a request of an agent that the editor does not know, on one line. Without one the agent waits for ever, and its turn too.
+std::string AnswerToUnknown(const Json& request);
+
 /// Common interface implemented by Claude, ACP, and Codex links.
 /// Every implementation translates wire messages into the same Timeline/Conversation JSON events.
 class AgentLink {
