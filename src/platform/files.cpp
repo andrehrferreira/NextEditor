@@ -1,4 +1,9 @@
 #include "platform/files.h"
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cstdint>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -24,6 +29,17 @@ bool IsText(std::string_view bytes) {
 
 bool IsUtf8(std::string_view bytes) { return bytes.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0) > 0; }
 
+std::string Decoded(std::string_view text) {
+    std::string plain;
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned int letter = 0;
+        const char* const digits = text.data() + i + 1;
+        if (text[i] == '%' && i + 2 < text.size() && std::from_chars(digits, digits + 2, letter, 16).ptr == digits + 2) plain += static_cast<char>(letter), i += 2;
+        else plain += text[i];
+    }
+    return plain;
+}
+
 std::string SortKey(std::string_view text) {
     if (text.empty()) return "";
     std::wstring wide(text.size(), 0);
@@ -44,7 +60,10 @@ std::string WriteWhole(const std::filesystem::path& file, const std::string& tex
         std::ofstream stream(unfinished, std::ios::binary);
         stream << text;
         stream.close();
-        if (!stream) return "the file cannot be written";
+        if (!stream) {
+            std::filesystem::remove(unfinished, problem); // on a full disk the half of it would only take more of it
+            return "the file cannot be written";
+        }
     }
     for (int i = 0; i < kTries; ++i) {
         std::filesystem::rename(unfinished, file, problem);
@@ -93,6 +112,14 @@ std::filesystem::path LongPath(const std::filesystem::path& path) {
     std::error_code problem;
     const std::wstring whole = std::filesystem::absolute(path, problem).lexically_normal().make_preferred().wstring();
     return whole.empty() || whole.starts_with(L"\\\\") ? path : std::filesystem::path(L"\\\\?\\" + whole);
+}
+
+std::string NameOfFolder(const std::filesystem::path& folder) {
+    std::string path = PathText(folder.lexically_normal());
+    std::ranges::transform(path, path.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    uint64_t number = 14695981039346656037ull; // FNV-1a, the same on every run
+    for (const char letter : path) number = (number ^ static_cast<unsigned char>(letter)) * 1099511628211ull;
+    return std::format("{}-{:016x}", folder.has_filename() ? PathText(folder.filename()) : "drive", number);
 }
 
 } // namespace next

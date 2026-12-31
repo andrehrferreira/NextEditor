@@ -1,12 +1,12 @@
 ## 1. Implementation
 - [x] 1.1 MCP page: list, add, remove, turn off, state of each server — proof: `src/agent/servers_page.cpp`, `tests/test_mcp_page.py` (8 tests: add, remove, who gets it, account, no agent while the form is open, no value in a crash report), pictures looked at in scale 1 and 2 and in a narrow panel; an add with the real Claude Code was not tried, only the owner's click can
-- [ ] 1.2 The same MCP servers given to every provider
+- [ ] 1.2 The same MCP servers given to every provider — open: the others get only the server of the editor (BuildMcpServers in src/agent/acp_link.cpp), and Codex gets none (docs/decisions/0003)
 - [x] 1.3 Plugins: add from a folder or from GitHub, update, remove, permissions — proof: `AddPluginTest` and `UpdatePluginTest` (10 tests: one click, nothing by itself, off stays off, asks again for more, no network, no request for a plugin that nobody allowed) with a local stand-in for GitHub; page and review looked at in scale 1; the real GitHub was not asked
 - [x] 1.4 Plugin API: commands, panels, status bar, editor events — proof: `src/app/editor_events.cpp` (the same events for mods and plugins), `src/plugins/plugins.cpp`; `PluginEventTest`, `PluginStatusTest`, `PluginNonsenseTest` (14 tests: each event, refused without permission at its line, slow, silent, failing, a flood, a line without an end, one that reads nothing, goodbye before the new one starts), `test_mods` as before (38), `GuideTest` runs the example of `docs/plugins.md` part 5; status bar looked at in scale 1 and 2
 - [x] 1.5 Guide to write a plugin — proof: `docs/plugins.md`; `test_plugins.GuideTest` runs each example of it
-- [ ] 1.6 Tests — open: test_plugins covers what is there
+- [x] 1.6 Tests — proof: tests/test_plugins.py, test_mcp_page.py and test_mods.py cover 1.1, 1.3, 1.4 and 1.5; run 52819132146 on 32e0b12 (2026-12-30): every group passed on the runner but one test of test_work.RestTest, which is not of this task (corrected in 53a94fb). The tests of 1.2 are in 2.2, so that they are in one place
 
 ## 2. Tail (docs + tests — check or waive with tailWaiver)
-- [ ] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits)
-- [ ] 2.2 Write tests covering the new behavior
-- [ ] 2.3 Run tests and confirm they pass
+- [ ] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits) — open: only for 1.2; the rest is in docs/plugins.md, docs/specs/mcp-servers.md, .rulebook/changes/mcp-servers-page.md, plugin-guide.md, plugins-events.md and plugins-update.md
+- [ ] 2.2 Write tests covering the new behavior — open: only for 1.2, see 1.6
+- [ ] 2.3 Run tests and confirm they pass — open: only for 1.2, see 1.6

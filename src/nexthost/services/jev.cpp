@@ -83,7 +83,7 @@ std::string PriceOf(const Work& work) {
 } // namespace
 
 Service Jev() {
-    return {.id = "jev", .name = "Jev", .kinds = {Kind::Judge}, .ready = {Kind::Judge}, .addresses = {"https://api.typesafe.ai/"}, .models = {{Kind::Judge, "jev-latest"}},
+    return {.id = "jev", .name = "Jev", .kinds = {Kind::Judge}, .ready = {Kind::Judge}, .addresses = {"https://api.typesafe.ai/"}, .variables = {"TYPESAFE_API_KEY"}, .models = {{Kind::Judge, "jev-latest"}},
             .isPaidByUse = true, .price = PriceOf, .begin = BeginDecisions, .read = ReadDecisions};
 }
 

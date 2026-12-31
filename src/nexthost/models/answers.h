@@ -2,7 +2,7 @@
 #include <string>
 #include <string_view>
 
-/// What an answer of OpenRouter says about itself, in the form of the messages of Anthropic, whole or as a stream.
+/// What an answer of OpenRouter, or of the router of the person, says about itself, in the form of the messages of Anthropic, whole or as a stream.
 namespace next::models {
 
 /// "minimax/minimax-m3[1m]" without the mark that only Claude Code reads.
@@ -32,8 +32,8 @@ private:
     Read m_read;
 };
 
-/// Why there is no answer, for the person. `type` is the name of the error, and "no-key" when none was asked. Status 0 is a connection
+/// Why there is no answer of `service`, "openrouter" or "router", for the person. `type` is the name of the error, and "no-key" when none was asked. Status 0 is a connection
 /// that did not work, and `message` says how.
-std::string WordsOf(int status, std::string_view type, const std::string& message, const std::string& model);
+std::string WordsOf(std::string_view service, int status, std::string_view type, const std::string& message, const std::string& model);
 
 } // namespace next::models

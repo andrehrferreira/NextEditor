@@ -28,9 +28,9 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 |---|---|
 | Mods | Not loaded, and not shown in Plugins. Plugins, which run in their own process, work |
 | Vault for the passphrases of SSH keys | The agent of the desktop, such as the one of GNOME, keeps them |
-| Restart to update | Run `scripts/install_linux.sh` again |
-| Ceilings of processor, memory and programs for the agents | The agents have no ceiling |
-| All that an agent started ends with the editor | What it put in a session of its own, as with `setsid`, goes on. When the editor is killed, only the agent itself is told to end |
+| Restart to update, and the button **Upgrade** for a newer release | Run `scripts/install_linux.sh` again |
+| Ceilings of processor, memory and programs for the agents, and the lower one while nobody is at the computer | The agents have no ceiling |
+| All that an agent started ends with the editor | What it put in a session of its own, as with `setsid`, goes on. When the editor is killed, only the agent itself is told to end. A language server is the same |
 | Restart Editor for every window | Only the window where you ask |
 | Import of the terminal from the settings of VS Code | The other settings come, the profile of the terminal does not |
 | Pictures of WebP, TIFF and SVG | The tab says that they are not shown. PNG, JPEG, GIF, BMP and ICO are |
@@ -38,7 +38,10 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 | Guard of the computer | Not there, and not shown in the settings |
 | Claude Code and the terminals go on through a restart (`keep.programs`) | They end with the window, as they need the program nexthost, which is not built. The setting is not shown |
 | Report of a window that hangs, and the recorder that tells what ran before | The desktop asks about such a window. An editor that breaks still writes its report |
-| Tools for the agents in Chrome, other models of OpenRouter, AI Services | Not there, as they need the programs nextbrowser and nexthost, which are not built |
+| Tools for the agents in Chrome, other models of OpenRouter, AI Services with the keys of `.env` files | Not there, as they need the programs nextbrowser and nexthost, which are not built |
+| Bar of the assistant, with its voice | Not there, and not shown in the settings. It needs nexthost too |
+| A double click on a `.next-workspace` opens the project | Run `next name.next-workspace`. The files work the same |
+| **Move** in Settings, Storage, takes each folder that git ignores | A link stands in the place of the folder, and git takes it for a file. A pattern with a `/` at its end, such as `out/`, does not ignore that one, and the move is put back: write `out`. A folder with links inside, such as `node_modules`, is refused as on Windows, and on Linux npm makes such links |
 | A ready zip and an installer | Not made yet |
 
 ## For who changes the code

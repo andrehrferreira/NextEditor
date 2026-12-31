@@ -14,7 +14,8 @@ pub fn build(b: *std.Build) void {
         .linux => return buildForLinux(b, target, optimize),
         else => @panic("the editor runs only on Windows and Linux for now"),
     }
-    const resource: std.Build.Module.RcSourceFile = .{ .file = b.path("assets/nexteditor.rc"), .flags = b.dupeStrings(&.{ "/DVERSION=" ++ version, "/DVERSION_NUMBERS=" ++ version_numbers }) };
+    const official = b.option(bool, "official", "Only for the release workflow: the editor looks for newer releases on GitHub") orelse false;
+    const resource: std.Build.Module.RcSourceFile = .{ .file = b.path("assets/nexteditor.rc"), .flags = b.dupeStrings(if (official) &.{ "/DVERSION=" ++ version, "/DVERSION_NUMBERS=" ++ version_numbers, "/DOFFICIAL" } else &.{ "/DVERSION=" ++ version, "/DVERSION_NUMBERS=" ++ version_numbers }) };
 
     const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
     for ([_][]const u8{ "imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann" }) |path|
@@ -113,6 +114,7 @@ pub fn build(b: *std.Build) void {
         .{ "thirdparty/stb/LICENSE", "licenses/stb.txt" },
         .{ "thirdparty/nlohmann/LICENSE.MIT", "licenses/nlohmann-json.txt" },
         .{ "assets/icons/LICENSE", "licenses/lucide.txt" },
+        .{ "assets/icons/LICENSE-logos", "licenses/lobehub-icons.txt" },
         .{ "thirdparty/cpython/LICENSE.txt", "licenses/cpython.txt" },
     }) |license| {
         const copy = b.addInstallFileWithDir(b.path(license[0]), release_app, license[1]);
@@ -137,7 +139,7 @@ fn buildForLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         "backends/imgui_impl_glfw.cpp", "backends/imgui_impl_opengl3.cpp", "misc/cpp/imgui_stdlib.cpp",
     }, .flags = &.{ "-std=c++23", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" } });
     module.addIncludePath(b.path("src"));
-    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp", "platform/web_send.cpp", "remote/host_copy.cpp" }, .linux), .flags = &flags });
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp", "bar/bar_", "bar/draw_bar.cpp", "remote/host_copy.cpp" }, .linux), .flags = &flags });
     for ([_][]const u8{ "glfw3", "gl", "x11", "xcb", "libcurl" }) |library| module.linkSystemLibrary(library, .{ .use_pkg_config = .force });
 
     const exe = b.addExecutable(.{ .name = "nexteditor", .root_module = module });

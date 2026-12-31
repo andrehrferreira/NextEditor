@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <string>
 
+struct ImGuiViewport;
+
 namespace next {
 
 class App;
@@ -21,6 +23,8 @@ void DrawChanges(App& app);
 void DrawProblems(App& app);
 void DrawOutput(App& app);
 void DrawTerminal(App& app);
+/// The window that the person works in: the main one, or one with tabs that left it. For what shows over it.
+ImGuiViewport* FrontViewport();
 /// If this panel of the block below is on the screen, in front of the others.
 bool IsInFront(const App& app, BottomTab tab);
 

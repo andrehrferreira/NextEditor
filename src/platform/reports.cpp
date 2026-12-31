@@ -69,7 +69,7 @@ std::vector<CrashSummary> ListReports(const std::filesystem::path& reports) {
     return all;
 }
 
-void KeepNewestReports(const std::filesystem::path& reports, std::size_t count, unsigned long long bytes) {
+void KeepNewestReports(const std::filesystem::path& reports) {
     std::error_code ignored;
     if (!IsPlain(reports, true)) return;
     std::vector<std::filesystem::path> folders = In(reports / "crashes");
@@ -80,7 +80,7 @@ void KeepNewestReports(const std::filesystem::path& reports, std::size_t count, 
         const std::vector<std::filesystem::path> files = FilesOf(folders[i]).value_or(std::vector<std::filesystem::path>());
         for (const std::filesystem::path& file : files)
             if (const auto size = std::filesystem::file_size(file, ignored); !ignored) used += size;
-        if (i < count && (!i || used <= bytes)) continue;
+        if (i < kMostReports && (!i || used <= kMostBytes)) continue;
         for (const std::filesystem::path& file : files) std::filesystem::remove(file, ignored);
         std::filesystem::remove(folders[i], ignored); // only an empty one
     }

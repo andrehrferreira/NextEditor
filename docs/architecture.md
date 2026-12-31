@@ -8,8 +8,10 @@ This is the target design. What already works is in the [README](../README.md#pr
 |--------|------|------------|
 | `platform/` | Window, Direct3D 11 or OpenGL, files, processes, clipboard, reports of crashes and hangs ([spec](specs/reports.md)). On Linux `x_linux.cpp` takes the place of `x.cpp` ([Linux](linux.md)) | Windows or Linux |
 | `ui/` | Theme, widgets, workbench, command palette, the emoji of the system in their colours | platform, Dear ImGui |
-| `settings/` | Settings files (default, user, folder) and their page | platform |
+| `settings/` | Settings files (default, user, folder) and their page, and the files that open a project ([spec](specs/workspace-files.md)) | platform |
+| `storage/` | Where temporary files and caches of builds of a project go, and what finds, moves and cleans them ([spec](specs/storage.md)) | platform |
 | `code/` | Text buffer, text view, find and the commands for lines ([spec](specs/code-editor.md)), highlighting, preview of Markdown, pictures in their tab | ui, settings |
+| `lsp/` | Language servers: the program of each language, the files that it gets and the errors that it finds ([spec](specs/language-servers.md)) | platform, code, settings |
 | `terminal/` | Terminal emulator over ConPTY or a pty, the shells of this computer side by side, each one back in its folder after a restart, wrapping of long lines at each width, signs from the fonts of the system, search and links in the text | platform, ui, settings |
 | `git/` | State of the repository, stage, commit, branches, history, diff, pull that only moves the branch forward, with a stop and a limit of time, push with the submodules ([spec](specs/push-all.md)), passphrases of SSH keys ([spec](specs/ssh-keys.md)) | platform |
 | `pulls/` | Pull requests of GitHub and merge requests of GitLab, through `gh` and `glab`: reader, list, page, notices, the review by Claude and the draft of its comments ([spec](specs/pull-requests.md)) | platform, ui, agent |

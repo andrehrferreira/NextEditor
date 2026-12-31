@@ -135,7 +135,7 @@ std::vector<Language> BuildLanguages() {
          .hasCapitalTypes = true,
          .symbols = R"(^(\s*)(?:pub\s+)?(?:(?:inline|export|extern)\s+)?fn\s+(\w+))"},
         {.name = "JSON",
-         .extensions = {".json", ".jsonc", ".code-workspace", ".webmanifest"},
+         .extensions = {".json", ".jsonc", ".code-workspace", ".next-workspace", ".webmanifest"},
          .constants = {"false", "null", "true"},
          .lineComment = "//",
          .blockStart = "/*",

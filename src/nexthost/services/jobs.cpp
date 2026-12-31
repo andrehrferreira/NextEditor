@@ -241,6 +241,10 @@ void Jobs::Take(Job& job, Outcome outcome) {
     case Answer::Empty:
     case Answer::BadKey:
         if (isLook) return Fail(job, WithReason(std::format("{} did not give what it was making", service.name), outcome.reason));
+        if (outcome.answer == Answer::Empty && service.IsOfPlan(job.work->kind)) {
+            const std::string when = UntilWords(outcome.until, m_outside.now());
+            return Leave(job, service, std::format("The plan of {} at {} is at its limit{}{}", m_choices.ModelOf(service, job.work->kind), service.name, when.empty() ? "" : " ", when));
+        }
         MarkIt(service, outcome);
         return Leave(job, service, Words(service, outcome.answer == Answer::Empty ? Standing::Empty : Standing::KeyRefused, outcome.until, m_outside.now()));
     case Answer::Broken: break;
@@ -268,7 +272,7 @@ void Jobs::Leave(Job& job, const Service& service, std::string why) {
 
 void Jobs::Keep(Job& job, const Outcome& outcome) {
     const Service& service = *services::Find(m_services, job.service);
-    m_choices.TakeMark(service.id); // it has credit after all
+    if (!service.IsOfPlan(job.work->kind)) m_choices.TakeMark(service.id); // it has credit after all
     if (IsAnswer(job.work->kind)) {
         // Each decision belongs to its question, so a list that is not whole is none.
         if (job.work->kind == Kind::Judge && Json::parse(outcome.text, nullptr, false).size() != job.work->questions.size()) return Fail(job, std::format("{} did not answer every question", service.name));

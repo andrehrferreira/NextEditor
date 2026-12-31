@@ -87,7 +87,7 @@ std::optional<Credit> ReadCredit(const WebReply& reply) {
 } // namespace
 
 Service Tripo() {
-    return {.id = "tripo", .name = "Tripo", .kinds = {Kind::Model3d}, .ready = {Kind::Model3d}, .addresses = {"https://openapi.tripo3d.com/"}, .models = {{Kind::Model3d, "v3.5-20261108"}}, .takesCredit = true, .mostPictures = 4,
+    return {.id = "tripo", .name = "Tripo", .kinds = {Kind::Model3d}, .ready = {Kind::Model3d}, .addresses = {"https://openapi.tripo3d.com/"}, .variables = {"TRIPO_API_KEY"}, .models = {{Kind::Model3d, "v3.5-20261108"}}, .takesCredit = true, .mostPictures = 4,
             .begin = BeginModel, .look = LookAtTask, .upload = UploadPicture, .read = ReadModel, .balance = AskBalance, .credit = ReadCredit};
 }
 

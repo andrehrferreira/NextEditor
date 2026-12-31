@@ -45,7 +45,7 @@ All of them are the real editor, on an invented project.
 
 ## From a folder to agents at work
 
-Build it, open it, and register the command `next` once:
+Build it, open it, and register the command `next` once. The editor offers it when it opens, or do it yourself:
 
 ```powershell
 zig build
@@ -86,7 +86,7 @@ editor.panel("High water today", draw)
 ## What is inside
 
 - **The VS Code look.** Activity bar, side bar, tabs, bottom panel, status bar and command palette, with familiar shortcuts.
-- **Files and chats side by side.** A conversation is a tab like a file. Editor groups split the window right or down.
+- **Files and chats side by side.** A conversation is a tab like a file. Editor groups split the window right or down. A tab can have a window of its own, also on another screen. [How it works](docs/specs/workbench-windows.md).
 - **Agents you can see.** Each one has a face, its steps and its tokens.
 - **A board for what waits for you.** Questions with ready answers, the agents at work and the queue, in one tab. Only you can answer there. [How it works](docs/specs/board.md).
 - **Accounts and limits.** Each project keeps its Claude account. The status bar shows the plan and how much of the limit is used.
@@ -98,12 +98,11 @@ editor.panel("High water today", draw)
 
 ## Install
 
-No release is published yet, so for now you build it from the source, as below.
-Once there is one: open its `.msi` from the [releases](https://github.com/andrehrferreira/nexteditor/releases). It installs for you only, without an administrator. It is not signed, so Windows can show "Windows protected your PC": choose **More info**, then **Run anyway**.
+Open the `.msi` of the [newest release](https://github.com/andrehrferreira/nexteditor/releases/latest). It installs for you only, without an administrator. It is not signed, so Windows can show "Windows protected your PC": choose **More info**, then **Run anyway**. When there is a newer version, the button **Upgrade** at the bottom of the window installs it.
 
 For Ubuntu, see [NextEditor on Linux](docs/linux.md).
 
-You need:
+To build it from the source you need:
 
 - Windows 10/11 x64
 - [Zig 0.15.2](https://ziglang.org/download/0.15.2/release-notes.html) exactly, which is also the C++ compiler
@@ -120,7 +119,7 @@ zig-out\bin\nextupdate.exe
 
 The first build needs the internet: Zig downloads what it needs, such as the Python that runs the mods.
 
-The editor in use never runs from the folder of the builds. After the next `zig build` it shows **Restart to update** in the status bar. It puts itself in the Start menu, so the search of Windows finds it. `--register` also puts "Open with NextEditor" in the menu of the Explorer, and `--unregister` takes both back.
+The editor in use never runs from the folder of the builds. After the next `zig build` it shows **Restart to update** in the status bar. It puts itself in the Start menu, so the search of Windows finds it. `--register` also puts "Open with NextEditor" in the menu of the Explorer and opens a `.next-workspace` with a double click ([spec](docs/specs/workspace-files.md)), and `--unregister` takes all of it back.
 
 ## Connect an AI agent
 
@@ -155,7 +154,7 @@ NextEditor is in **early development**. Formats and settings can change at any t
 | Area | Today |
 |---|---|
 | **Platform** | Windows 10/11 x64 with Direct3D 11. Ubuntu 24.04 x64 with OpenGL, where [some parts are missing](docs/linux.md#what-is-not-there-yet). macOS is not started |
-| **Window and workbench** | Works: activity bar, side bar, tabs, editor groups, panels |
+| **Window and workbench** | Works: activity bar, side bar, tabs, editor groups, tabs in windows of their own, panels |
 | **Text editor** | A basic version works. Monaco-class features are planned |
 | **Terminal** (ConPTY, WSL): several with names, side by side, long lines that wrap at each width, search, links to files, programs with a mouse | Works |
 | **Explorer and search in files** | A basic version works |
@@ -165,7 +164,8 @@ NextEditor is in **early development**. Formats and settings can change at any t
 | **SSH key vault, settings import from VS Code** | Works |
 | **Mods, MCP server** | Work |
 | **Plugins in separate processes** | Being adapted |
-| **Update and reopen** | Works with local builds. Releases are planned |
+| **Update and reopen** | Works, with builds of this computer and with the releases of GitHub |
+| **Language servers** | New: errors, completion, hover, definition, references, rename and format, with the server that you install |
 | **Other AI providers, choice of model by task, assistant** | Planned |
 | **Pictures in their tab, preview of Markdown** | Work |
 | **Limits for what agents use of the computer, mod panels as tabs, reports of crashes and hangs** | Work |
@@ -241,7 +241,7 @@ NextEditor starts the official command-line program of each provider and talks t
 | **Gemini** | `gemini --acp` | Agent Client Protocol | Planned |
 | **OpenAI Codex** | `codex app-server` | JSON-RPC | Works, with the login of ChatGPT that Codex has |
 | **Kimi** | `kimi acp` | Agent Client Protocol | Planned |
-| **opencode** | `opencode acp` | Agent Client Protocol | Planned |
+| **opencode** | `opencode acp` | Agent Client Protocol | Works |
 
 Any other agent that speaks the Agent Client Protocol will be added with a few lines of configuration, not with code.
 

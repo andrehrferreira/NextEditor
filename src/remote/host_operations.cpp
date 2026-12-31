@@ -101,9 +101,13 @@ Json Describe(const App& app, const Question& question) {
 
 // ─── What the host asks ─────────────────────────────────────────────────────
 
+void CheckHost(const App& app, const RemoteCall& call) {
+    if (!call.process || call.process != app.link.Process()) throw std::runtime_error("Only the host of the editor asks for this");
+}
+
 /// The conversation of a session, or the active one without a name of a session. Throws when it is not open.
 Conversation& Asked(App& app, const RemoteCall& call) {
-    if (!call.process || call.process != app.link.Process()) throw std::runtime_error("Only the host of the editor asks for this");
+    CheckHost(app, call);
     const std::string session = call.Get<std::string>("session", "");
     if (session.empty()) return app.chat.Active();
     for (const auto& tab : app.chat.Tabs())
@@ -149,6 +153,11 @@ std::optional<Json> ComeForward(App& app, RemoteCall& call) {
     return Json::object();
 }
 
+std::optional<Json> TakePress(App& app, RemoteCall& call) {
+    CheckHost(app, call);
+    return Json{{"isPressed", app.keyImport.TakePress(call.Get<std::string>("press", ""))}};
+}
+
 } // namespace
 
 Json HostLink::ReportOf(App& app) {
@@ -175,7 +184,11 @@ Json HostLink::ReportOf(App& app) {
         conversations.push_back(std::move(each));
     }
     m_since = std::move(since);
-    return {{"folder", PathText(app.folder)}, {"project", app.ProjectName()}, {"process", OwnId()}, {"inFront", app.host.IsInUse()}, {"conversations", std::move(conversations)}};
+    // For the talk of the assistant. The folder is as the person gave it: empty is the login that Claude Code uses by itself.
+    Json accounts = Json::array();
+    for (const auto& each : app.chat.shared.accounts.All())
+        if (each->service.empty() && !each->isTakenOut && each->state != Account::State::Out) accounts.push_back({{"name", each->name}, {"folder", PathText(each->folder)}, {"isUsed", each.get() == app.chat.shared.accounts.OfClaude()}});
+    return {{"folder", PathText(app.folder)}, {"project", app.ProjectName()}, {"process", OwnId()}, {"inFront", app.host.IsInUse()}, {"conversations", std::move(conversations)}, {"accounts", std::move(accounts)}};
 }
 
 std::vector<RemoteOperation> HostOperations() {
@@ -184,6 +197,7 @@ std::vector<RemoteOperation> HostOperations() {
          RemoteEffect::Changes, AnswerQuestion, true},
         {"last_answer", "The end of the last answer of a conversation.", R"({"session": {"type": "string"}, "letters": {"type": "integer"}})", {}, RemoteEffect::Reads, GiveLastAnswer, true},
         {"come_forward", "Brings this window to the front, with the conversation.", R"({"session": {"type": "string"}})", {}, RemoteEffect::Reads, ComeForward, true},
+        {"service_press", "If this is the number of the button that the person just pressed to bring keys. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
     };
 }
 

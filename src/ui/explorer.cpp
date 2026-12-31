@@ -4,6 +4,7 @@
 #include "code/editor_code.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "settings/workspace_file.h"
 #include "ui/file_icons.h"
 #include "ui/file_work.h"
 #include "ui/icons.h"
@@ -229,6 +230,7 @@ void DrawRowMenu(App& app, ExplorerState& state, const Entry& entry) {
     if (!BeginContextMenu()) return;
     const std::string folder = entry.isFolder ? entry.path : FolderOf(entry.path);
     if (!entry.isFolder && MenuEntry("Open")) app.OpenText(std::string(entry.path));
+    if (!entry.isFolder && IsWorkspaceFile(PathFrom(entry.path)) && MenuEntry("Open Project")) app.OpenWorkspace(app.Resolve(entry.path));
     if (MenuEntry("New File...")) BeginNaming(app, state, Naming::Kind::File, folder);
     if (MenuEntry("New Folder...")) BeginNaming(app, state, Naming::Kind::Folder, folder);
     ImGui::Separator();

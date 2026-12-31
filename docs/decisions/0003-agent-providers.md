@@ -32,7 +32,7 @@ Seen on 2026-12-29 with the true programs, only by the start of their protocol, 
   - `opencode agent list` shows that these win over the settings of a project, also over `"*": "allow"`.
   - What the person forbade for `edit` or `bash` becomes a question too, and a value of that variable from the person does not count.
   - Not covered: an agent that the project or the person defined, with rules of its own. As a mode it does what those rules say. As a helper it starts only after a question. MCP tools and web pages are not asked about.
-  - Not proven, because it needs a message: that the question comes at the moment of the edit. Only the rules were seen.
+  - Proven on 2026-12-30 with 1.15.5 through its protocol, where a small local server stood for the model: the question comes before the edit and before the command, and after a no neither happened. The question about a command does not have the command, only the tool told before does, so the editor takes it from there. Not tried: version 2, and a model of a company.
 - **Codex 0.180.0** leaves out the field `jsonrpc`. It tells the tokens in `thread/tokenUsage/updated`, where `last` is what the context holds now. A question that was closed elsewhere (`serverRequest/resolved`) goes away, and its `error` is told, also when it tries again.
 
 Seen on 2026-12-29 with conversations through the link: Codex CLI 0.180.0, a ChatGPT plan, the model gpt-5.6-luna and `windows.sandbox="unelevated"` (11 short prompts):
@@ -53,6 +53,7 @@ Seen on 2026-12-29 in a hidden window of the editor, with the same Codex and mod
 - The question about a folder, a command with yes and no, read only, Esc in an answer, a handoff from another agent and an account without a login work as with Claude Code.
 - **The card of a file edit shows the file and what changes.** Codex sends a patch, a new file or a deleted one, which the link turns into the terms of the tools of Claude Code. Before, the card had neither, and a yes was a yes to anything. Several files, or one that is deleted or moved, are named above their lines.
 - **A command stands without the PowerShell that Codex puts around it**, and the card says PowerShell and not bash.
+- **The page of the accounts asks `codex login status`** with the `CODEX_HOME` of each account, when it opens and when a login ends, and shows the answer. Codex says it on the line of the errors, and with an API key it adds a part of the key, which is not shown. It uses no tokens. For the other providers no such command was looked into, so their cards say nothing of a login.
 - **After a restart** the editor asks Codex for the turns of before (`thread/turns/list`, the 100 newest), because it keeps no text of its own. That starts Codex for each such tab and uses no tokens. Half an answer that was stopped, and an edit that got a no, are not in that record, so they are gone. A session that Codex cannot open again is replaced by a new one, with a notice.
 - Not proven: the sandbox `elevated`, a second account that is logged in, pictures, MCP servers of the person, a true edit of several files, and a limit that is reached.
 

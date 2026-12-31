@@ -3,6 +3,7 @@
 #include "platform/process.h"
 #include "platform/processors.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <utility>
@@ -13,7 +14,8 @@ namespace next {
 namespace {
 
 constexpr ULONGLONG kMeasureEvery = 2000; // milliseconds
-constexpr double kOfTheLimit = 0.95;      // from this part of the limit on, it is the limit that holds them
+constexpr std::chrono::seconds kFollowEvery{2};
+constexpr double kOfTheLimit = 0.95;      // from this part of what they can reach on, it is the limit that holds them
 constexpr double kSlower = 4;             // times slower when the guard says so
 
 void PutLimit(HANDLE job, double percent) {
@@ -51,16 +53,28 @@ Limits LimitsOf(HANDLE job) {
     return limits;
 }
 
-/// The processors for the agents, and 0 when all of them are, or when Windows counts them in groups, which a job cannot be told.
-ULONG_PTR ForTheAgents() {
-    static const ULONG_PTR kept = [] {
-        const std::vector<Core> cores = CoresOfComputer();
-        const uint64_t left = LeftForThePerson(cores);
-        uint64_t all = 0;
-        for (const Core& core : cores) all |= core.processors;
-        return left ? all & ~left : 0;
-    }();
-    return kept;
+/// The limit that the person chose, also while the guard gives them a part of it.
+double ChosenOf(HANDLE job) { return LimitOf(job) * (LimitsOf(job).BasicLimitInformation.PriorityClass == IDLE_PRIORITY_CLASS ? kSlower : 1); }
+
+const std::vector<Core>& Cores() {
+    static const std::vector<Core> cores = CoresOfComputer();
+    return cores;
+}
+
+/// The processors for the agents when these stay free, and 0 when all of them are, or when Windows counts them in groups, which a job
+/// cannot be told.
+uint64_t AllBut(uint64_t free) {
+    uint64_t all = 0;
+    for (const Core& core : Cores()) all |= core.processors;
+    return free ? all & ~free : 0;
+}
+
+/// Since the last input of the person, in any program. When Windows does not say it, they count as there.
+double SecondsOfRest() {
+    LASTINPUTINFO last{sizeof last, 0};
+    if (!GetLastInputInfo(&last)) return 0;
+    const DWORD rest = GetTickCount() - last.dwTime; // right also when the count of Windows began again at 0
+    return rest / 1e3;
 }
 
 SIZE_T BytesOf(double percent) {
@@ -73,7 +87,14 @@ SIZE_T BytesOf(double percent) {
 } // namespace
 
 void AgentCeiling::Open(const std::string& name, const AgentLimits& limits) {
+    const std::scoped_lock lock(m_mutex);
     m_limits = limits;
+    // Never closed, as the jobs. Memory that this process keeps for itself does the same for one window.
+    const std::wstring person = L"Local\\NextEditor-person-" + std::wstring(name.begin(), name.end());
+    if (const HANDLE memory = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Person), name.empty() ? nullptr : person.c_str()))
+        if (void* const seen = MapViewOfFile(memory, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Person))) m_person = static_cast<Person*>(seen);
+    if (m_person == &m_lonely) WriteLog("warning", "Agent", std::format("This window decides alone when the person is there (error {})", GetLastError()));
+    if (!m_person->isSet.exchange(1)) m_person->away = limits.away;
     m_own = CreateJobObjectW(nullptr, nullptr);
     Put(m_own, Last(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, false));
     const std::wstring shared = L"Local\\NextEditor-agents-" + std::wstring(name.begin(), name.end());
@@ -81,7 +102,8 @@ void AgentCeiling::Open(const std::string& name, const AgentLimits& limits) {
     const bool isThere = GetLastError() == ERROR_ALREADY_EXISTS;
     m_isAlone = !m_shared;
     if (!isThere) Cap(), Fence();
-    else Look(0);
+    else PutProcessors(), Look(0);
+    m_follows = std::jthread([this](const std::stop_token& ends) { FollowPerson(ends); });
 }
 
 void AgentCeiling::Update(const AgentLimits& limits) {
@@ -90,7 +112,39 @@ void AgentCeiling::Update(const AgentLimits& limits) {
     const AgentLimits before = std::exchange(m_limits, limits);
     if (limits.processor != before.processor) Cap();
     if (limits.memory != before.memory || limits.programs != before.programs) Fence();
+    if (limits.away != before.away) m_person->away = limits.away;
+    if (limits.away != before.away || limits.processor != before.processor) PutProcessors();
     if (GetTickCount64() - m_measuredAt >= kMeasureEvery) Measure();
+}
+
+void AgentCeiling::FollowPerson(const std::stop_token& ends) {
+    std::unique_lock lock(m_mutex);
+    while (!m_ends.wait_for(lock, ends, kFollowEvery, [&] { return ends.stop_requested(); })) PutProcessors();
+}
+
+uint64_t AgentCeiling::Processors() {
+    // From the job and not from the settings of this window, so that all the windows and keepers come to the same answer.
+    const double limit = ChosenOf(Limited());
+    const bool hasHalf = limit > 0 && limit <= kHalfOfComputer;
+    double away = m_person->away;
+    const double counts = hasHalf ? std::abs(away) : -std::abs(away);
+    if (away != counts) m_person->away.compare_exchange_strong(away, counts);
+    const double rested = m_person->isGiven ? m_person->rested.load() : SecondsOfRest();
+    return AllBut(hasHalf && rested >= counts * 60 ? LeftForThePerson(Cores()) : FreeForThePerson(Cores(), limit));
+}
+
+void AgentCeiling::PutProcessors() {
+    const uint64_t processors = Processors();
+    if (!processors || m_refusesProcessors) return;
+    Limits limits = LimitsOf(Limited());
+    JOBOBJECT_BASIC_LIMIT_INFORMATION& basic = limits.BasicLimitInformation;
+    if (!(basic.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)) return Fence(); // it lost the rest too
+    const bool isNew = std::exchange(m_processors, processors) != processors;
+    if (basic.Affinity == processors) return;
+    // An editor of before puts all but the first cores there again and again. The limit holds them then too, so this one does not fight.
+    if (!isNew && m_person->away <= 0 && basic.Affinity == AllBut(LeftForThePerson(Cores()))) return;
+    basic.Affinity = processors;
+    if (!Put(Limited(), limits)) WriteLog("warning", "Agent", std::format("Windows did not change the processors of the agents (error {})", GetLastError()));
 }
 
 void AgentCeiling::Cap() {
@@ -121,7 +175,7 @@ void AgentCeiling::Fence() {
     if (m_limits.programs > 0) basic.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS, basic.ActiveProcessLimit = static_cast<DWORD>(m_limits.programs);
     if (m_limits.memory > 0) basic.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY, limits.JobMemoryLimit = BytesOf(m_limits.memory);
     const DWORD withoutProcessors = basic.LimitFlags;
-    if (ForTheAgents() && !m_refusesProcessors) basic.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY, basic.Affinity = ForTheAgents();
+    if (const uint64_t processors = Processors(); processors && !m_refusesProcessors) basic.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY, basic.Affinity = processors;
     if (Put(Limited(), limits)) return;
     WriteLog("warning", "Agent", std::format("Windows did not take all the limits for the programs of the agents (error {})", GetLastError()));
     // Without the processors, so that the rest counts.
@@ -152,7 +206,6 @@ void AgentCeiling::Hold(void* process) {
 void AgentCeiling::Look(unsigned long programs) {
     const Limits now = LimitsOf(Limited());
     const JOBOBJECT_BASIC_LIMIT_INFORMATION& basic = now.BasicLimitInformation;
-    if (ForTheAgents() && !m_refusesProcessors && !(basic.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY)) Fence();
     const bool isFull = basic.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS && programs >= basic.ActiveProcessLimit;
     if (isFull && !std::exchange(m_isFull, isFull)) WriteLog("warning", "Agent", std::format("The agents have {} programs open, which is the limit, and no other one can start", programs));
     const bool isOut = basic.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY && static_cast<double>(now.PeakJobMemoryUsed) >= static_cast<double>(now.JobMemoryLimit) * kOfTheLimit;
@@ -168,11 +221,14 @@ void AgentCeiling::Measure() {
     const long long used = now.TotalUserTime.QuadPart + now.TotalKernelTime.QuadPart;
     const double seconds = static_cast<double>(at - m_measuredAt) / 1e3, worked = static_cast<double>(used - m_used) / 1e7;
     const bool isFirst = !m_measuredAt;
+    const DWORD all = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     m_measuredAt = at, m_used = used;
     m_text.clear();
     Look(now.ActiveProcesses);
     if (isFirst || !now.ActiveProcesses) return;
-    const double percent = worked / seconds / GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) * 100, limit = LimitOf(job);
+    const double percent = worked / seconds / all * 100;
+    const JOBOBJECT_BASIC_LIMIT_INFORMATION basic = LimitsOf(job).BasicLimitInformation;
+    const double limit = MostInReach(LimitOf(job), basic.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY ? basic.Affinity : 0, static_cast<int>(all));
     const bool isHeld = limit > 0 && percent >= limit * kOfTheLimit;
     m_text = m_isSlow ? std::format("CPU {:.0f}% (slowed down)", percent) : isHeld ? std::format("CPU {:.0f}% (limit)", limit) : std::format("CPU {:.0f}%", percent);
 }

@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -40,8 +41,9 @@ def remove(folder):
         delete(path)
 
     def is_gone():
+        target = Path(f"\\\\?\\{os.path.abspath(str(folder))}") if os.name == "nt" and not str(folder).startswith("\\\\") else folder
         try:
-            folder.unlink() if folder.is_file() else shutil.rmtree(folder, onexc=allow)
+            target.unlink() if target.is_file() else shutil.rmtree(target, onexc=allow)
         except FileNotFoundError:
             pass
         except PermissionError:
@@ -65,10 +67,24 @@ def read_states(printed):
     return states, [state["error"] for state in states if state.get("error", "").startswith(LOST)]
 
 
-def play(*steps, folder=None, extra=(), seconds=90):
+def run_beside(line, seconds, beside):
+    """As subprocess.run, and "beside" gets the process of the editor meanwhile, to do from outside what no step does."""
+    with subprocess.Popen(line, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8") as process:
+        threading.Thread(target=beside, args=(process,), daemon=True).start()
+        try:
+            printed, problems = process.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired as late:
+            process.kill()
+            late.stdout, _ = process.communicate()
+            raise
+    return subprocess.CompletedProcess(line, process.returncode, printed, problems)
+
+
+def play(*steps, folder=None, extra=(), seconds=90, beside=None):
     """Runs the steps and returns what each step "state" and "names" printed."""
+    line = command("wait 20", *steps, folder=folder, extra=extra)
     try:
-        done = subprocess.run(command("wait 20", *steps, folder=folder, extra=extra), capture_output=True, encoding="utf-8", timeout=seconds, check=False)
+        done = run_beside(line, seconds, beside) if beside else subprocess.run(line, capture_output=True, encoding="utf-8", timeout=seconds, check=False)
     except subprocess.TimeoutExpired as late:
         printed = late.stdout or ""  # bytes on some systems, although a text was asked for
         states, lost = read_states(printed.decode("utf-8", "replace") if isinstance(printed, bytes) else printed)

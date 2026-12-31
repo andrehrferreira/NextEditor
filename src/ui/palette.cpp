@@ -82,7 +82,7 @@ std::vector<Result> FindFiles(App& app, const std::string& query) {
     std::vector<Result> results;
     for (const Document& document : app.documents)
         if (const int score = ScoreFile(document.Name(), query))
-            results.push_back({document.icon, document.path.empty() ? color::kMuted : IconOf(document.path).tint, app.TitleOf(document), document.path, "", [name = document.Name()](App& target) { target.OpenDocument(name); }, score + 5000});
+            results.push_back({document.icon, document.path.empty() ? color::kMuted : IconOf(document.path).tint, app.TitleOf(document), IsUntitled(document.path) ? "" : document.path, "", [name = document.Name()](App& target) { target.OpenDocument(name); }, score + 5000});
     const std::vector<std::string>& files = GetFileList().Files(app); // asked also without a query, so that they are there after the first letters
     if (!query.empty())
         for (const std::string& path : files) {
@@ -91,6 +91,14 @@ std::vector<Result> FindFiles(App& app, const std::string& query) {
             results.push_back({IconOf(path).image, IconOf(path).tint, path.substr(path.rfind('/') + 1), path, "", [path](App& target) { target.OpenText(path); }, score});
         }
     KeepBest(results);
+    return results;
+}
+
+/// In the order of the files and lines, all of them.
+std::vector<Result> FindPlaces(const std::vector<FoundPlace>& places, const std::string& query) {
+    std::vector<Result> results;
+    for (const FoundPlace& place : places)
+        if (Matches(place.text, query) || Matches(place.where, query)) results.push_back({icon::kCornerDownRight, color::kMuted, place.text, place.where, "", place.go});
     return results;
 }
 
@@ -132,24 +140,26 @@ void DrawPalette(App& app) {
     static std::string text;
     static int current = 0;
     static bool isFresh = false;
+    static std::vector<FoundPlace> places;
     if (app.openPalette) {
         text = std::move(*app.openPalette);
         app.openPalette.reset();
+        places = std::exchange(app.foundPlaces, {});
         current = 0;
         isFresh = true;
         ImGui::OpenPopup("##palette");
     }
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const ImGuiViewport* viewport = FrontViewport();
     ImGui::SetNextWindowPos({viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + Px(6)}, ImGuiCond_Always, {0.5f, 0});
     ImGui::SetNextWindowSize({std::min(Px(600), viewport->Size.x - Px(32)), Px(440)});
     if (!ImGui::BeginPopup("##palette", ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoMove)) return;
 
     if (std::exchange(isFresh, false)) ImGui::SetKeyboardFocusHere();
-    if (SearchField("query", "Search files by name (type > for commands, : to go to a line)", text, -1)) current = 0;
+    if (SearchField("query", places.empty() ? "Search files by name (type > for commands, : to go to a line)" : "References: type to see fewer of them", text, -1)) current = 0;
     // ImGui selects the text of a field that gets the keyboard, and the first letter would take the place of the ">".
     if (ImGui::IsItemActivated())
         if (ImGuiInputTextState* state = ImGui::GetInputTextState(ImGui::GetItemID())) state->ReloadUserBufAndMoveToEnd();
-    const std::vector<Result> results = Search(app, text);
+    const std::vector<Result> results = places.empty() ? Search(app, text) : FindPlaces(places, text);
     const int last = static_cast<int>(results.size()) - 1, before = current;
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) current = current < last ? current + 1 : 0;
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) current = current > 0 ? current - 1 : last;
@@ -164,7 +174,8 @@ void DrawPalette(App& app) {
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
-    if (results.empty()) Muted(app.HasFolder() && !GetFileList().Version() && !text.starts_with(kCommandMark) ? "Reading the files..." : "No matching results");
+    const bool isAboutFiles = !text.starts_with(kCommandMark) && !text.starts_with(':');
+    if (results.empty()) Muted(isAboutFiles && !app.HasFolder() ? "No folder is open" : isAboutFiles && !GetFileList().Version() ? "Reading the files..." : "No matching results");
     ImGui::EndChild();
     if (!results.empty() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter))) chosen = &results[static_cast<size_t>(current)];
     if (chosen || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();

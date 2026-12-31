@@ -5,6 +5,7 @@
 #include "platform/files.h"
 #include "platform/host.h"
 #include "settings/settings.h"
+#include "settings/workspace_file.h"
 #include "terminal/terminal.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
@@ -27,6 +28,11 @@ constexpr double kLongestPause = 1; // seconds
 constexpr const char* kPythonCheck = "import sys\n"
                                      "try: compile(sys.stdin.read(), 'file', 'exec')\n"
                                      "except SyntaxError as error: print(error.lineno, error.msg, sep='\\t')\n";
+
+uint64_t NextNumber() {
+    static uint64_t last = 0;
+    return ++last;
+}
 
 bool IsPython(const Language& language) { return std::string_view(language.name) == "Python"; }
 
@@ -57,13 +63,14 @@ CodeDiffMarks MarksOf(std::string_view head, std::string_view text, int tab) {
 
 } // namespace
 
-CodeEditor::CodeEditor(App& app, std::string path) : m_path(std::move(path)), m_language(LanguageOf(m_path)), m_view(m_buffer, m_language) { Load(app.Resolve(m_path)); }
+CodeEditor::CodeEditor(App& app, std::string path) : m_path(std::move(path)), m_number(NextNumber()), m_language(LanguageOf(m_path)), m_view(m_buffer, m_language) { Load(app.Resolve(m_path)); }
 
 // ─── The file ───────────────────────────────────────────────────────────────
 
 std::string_view CodeEditor::TextOfDisk() const { return std::string_view(m_disk.Text()).substr(m_hasMark ? kMark.size() : 0); }
 
 void CodeEditor::Load(const std::filesystem::path& file) {
+    if (IsUntitled(m_path)) return void(m_tab = IndentSize());
     std::error_code missing;
     const uintmax_t size = std::filesystem::file_size(file, missing);
     if (!missing && size > kLargestFile) {
@@ -91,10 +98,12 @@ void CodeEditor::ReadTabs() {
     if (TextOfDisk().contains('\t')) m_readingTabs.Start([text = std::string(TextOfDisk()), tab = m_tab] { return std::make_shared<const TabbedLines>(text, tab); });
 }
 
+std::string CodeEditor::TextForDisk() const { return m_disk.TextFor((m_hasMark ? std::string(kMark) : "") + WithTabsOf(m_buffer.Text(), std::string(TextOfDisk()), m_tab)); }
+
 void CodeEditor::Save(App& app) {
+    if (IsUntitled(m_path)) return app.SaveAs(m_path);
     if (!CanSave()) return app.Notify(LogLevel::Warning, "Code", File() + " was not saved: it is not open as text");
-    const std::string text = (m_hasMark ? std::string(kMark) : "") + WithTabsOf(m_buffer.Text(), std::string(TextOfDisk()), m_tab);
-    if (const std::string problem = m_disk.Write(text); !problem.empty()) return app.Notify(LogLevel::Warning, "Code", File() + " was not saved: " + problem);
+    if (const std::string problem = m_disk.Write(TextForDisk()); !problem.empty()) return app.Notify(LogLevel::Warning, "Code", File() + " was not saved: " + problem);
     m_buffer.MarkSaved();
     ReadTabs();
     app.Log(LogLevel::Info, "Code", File() + " saved");
@@ -102,7 +111,7 @@ void CodeEditor::Save(App& app) {
 }
 
 std::string CodeEditor::Rewrite(App& app, std::string text, std::string label) {
-    if (std::string problem = m_disk.WriteAsIs(std::move(text)); !problem.empty()) return problem;
+    if (std::string problem = m_disk.Write(std::move(text)); !problem.empty()) return problem;
     m_buffer.ReplaceAll(AsShown(TextOfDisk(), m_tab), std::move(label));
     m_buffer.MarkSaved();
     ReadTabs();
@@ -123,9 +132,9 @@ void CodeEditor::FollowFile(App& app) {
     app.Log(LogLevel::Info, "Code", File() + " was changed by another program and was read again");
 }
 
-CodeState CodeEditor::Keep() const {
+CodeState CodeEditor::Keep(bool withText) const {
     CodeState state{m_buffer.cursor, m_buffer.anchor, m_view.FirstLine(), {}, {}};
-    if (IsDirty()) state.unsaved = m_buffer.Text(), state.version = m_disk.Version();
+    if (withText && IsDirty()) state.unsaved = m_buffer.Text(), state.version = m_disk.Version();
     return state;
 }
 
@@ -145,17 +154,47 @@ void CodeEditor::BeginFrame(App& app, float seconds) {
     m_lastFrame = ImGui::GetFrameCount();
     FollowFile(app);
     if (m_seenRevision != m_buffer.Revision()) m_quietSeconds = 0;
-    if (m_seenRevision != m_buffer.Revision() || m_seenCursor != m_buffer.cursor || m_seenAnchor != m_buffer.anchor) m_selected = Letters(m_buffer.SelectedText());
-    m_seenCursor = m_buffer.cursor, m_seenAnchor = m_buffer.anchor;
+    if (std::vector<Caret> carets = m_buffer.Carets(); m_seenRevision != m_buffer.Revision() || carets != m_seenCarets) {
+        m_selected = 0;
+        for (const Caret& caret : carets) m_selected += Letters(m_buffer.TextBetween(caret.Start(), caret.End()));
+        m_seenCarets = std::move(carets);
+    }
     m_seenRevision = m_buffer.Revision();
     m_quietSeconds += seconds;
     if (m_checkedRevision != m_buffer.Revision() && (m_checkedRevision < 0 || (GetSettings().On("code.check") && m_quietSeconds > GetSettings().Number("code.check-delay") / 1000))) Check();
     ReadPythonCheck();
-    m_problems = m_checked;
+    std::vector<CodeProblem> found = m_checked;
     for (const Plugin& plugin : app.plugins.all)
-        if (plugin.errorPath == m_path && plugin.state == PluginState::Failed && plugin.errorLine > 0 && m_checked.empty()) m_problems.push_back({plugin.errorLine, plugin.error, "Plugin"});
+        if (plugin.errorPath == m_path && plugin.state == PluginState::Failed && plugin.errorLine > 0 && m_checked.empty()) found.push_back({plugin.errorLine, plugin.error, "Plugin"});
     for (const Mod& mod : app.mods.all)
-        if (mod.errorPath == m_path && mod.errorLine > 0 && m_checked.empty()) m_problems.push_back({mod.errorLine, mod.error, "Mod"});
+        if (mod.errorPath == m_path && mod.errorLine > 0 && m_checked.empty()) found.push_back({mod.errorLine, mod.error, "Mod"});
+    if (found == m_found) return;
+    m_found = std::move(found);
+    JoinProblems();
+}
+
+void CodeEditor::JoinProblems() {
+    m_problems = m_served;
+    for (const CodeProblem& each : m_found) // the server says the same with the exact letters
+        if (std::ranges::none_of(m_served, [&](const CodeProblem& other) { return other.line == each.line && other.level == ProblemLevel::Error; })) m_problems.push_back(each);
+    std::ranges::stable_sort(m_problems, {}, &CodeProblem::line);
+}
+
+void CodeEditor::SetServerProblems(std::vector<CodeProblem> problems) {
+    if (problems == m_served) return;
+    m_served = std::move(problems);
+    JoinProblems();
+}
+
+void CodeEditor::MoveServerProblems(int lines) {
+    if (m_served.empty()) return;
+    const int cursor = m_buffer.cursor.line, first = cursor - std::max(lines, 0); // the line that the change began in
+    for (CodeProblem& each : m_served) {
+        if (each.from.line <= first) continue;
+        const int moved = std::max(each.from.line + lines, first) - each.from.line;
+        each.line += moved, each.from.line += moved, each.to.line += moved;
+    }
+    JoinProblems();
 }
 
 void CodeEditor::Check() {
@@ -185,18 +224,20 @@ const std::vector<Symbol>& CodeEditor::Symbols() const {
 
 std::string CodeEditor::Status() const {
     if (!CanSave()) return "";
+    const std::string file = std::format("{}: {}    UTF-8{}    {}    {}", m_hasTabs ? "Tab Size" : "Spaces", IndentSize(), m_hasMark ? " with BOM" : "", m_hasReturns ? "CRLF" : "LF", m_language.name);
+    if (const size_t others = m_buffer.Others().size(); others > 0) return std::format("{} selections{}    {}", others + 1, m_selected ? std::format(" ({} characters selected)", m_selected) : "", file);
     const Position cursor = m_buffer.cursor;
     const long long column = Letters(std::string_view(m_buffer.Lines()[static_cast<size_t>(cursor.line)]).substr(0, static_cast<size_t>(cursor.column))) + 1;
     const std::string selected = m_buffer.HasSelection() ? std::format(" ({} selected)", m_selected) : "";
-    return std::format("Ln {}, Col {}{}    {}: {}    UTF-8{}    {}    {}", cursor.line + 1, column, selected, m_hasTabs ? "Tab Size" : "Spaces", IndentSize(), m_hasMark ? " with BOM" : "", m_hasReturns ? "CRLF" : "LF", m_language.name);
+    return std::format("Ln {}, Col {}{}    {}", cursor.line + 1, column, selected, file);
 }
 
 std::string CodeEditor::State() const {
     const Position cursor = m_buffer.cursor;
     const std::string marks = m_comparing.IsWorking() || (m_headText && m_diffRevision != m_buffer.Revision()) ? "\"comparing\"" : !m_headText ? "null" : std::format("[{},{},{}]", std::ranges::count(m_diffMarks.lines, LineChange::Added), std::ranges::count(m_diffMarks.lines, LineChange::Modified), m_diffMarks.deletedAfter.size());
-    return std::format("\"line\":{},\"column\":{},\"lines\":{},\"textTop\":[{:.0f},{:.1f}],\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"hiddenLines\":{},\"row\":{},\"rows\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},\"marks\":{},{}", cursor.line + 1, cursor.column + 1,
-                       m_buffer.Lines().size(), m_view.TextStart(), m_view.FirstLine(), Quoted(m_buffer.Lines()[static_cast<size_t>(cursor.line)]), m_problems.size(), Quoted(m_problems.empty() ? "" : m_problems.front().text),
-                       m_view.HiddenLines(), m_view.CursorRow() + 1, m_view.Rows(), m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), marks, ScriptState());
+    return std::format("\"line\":{},\"column\":{},\"cursors\":{},\"lines\":{},\"textTop\":[{:.0f},{:.1f}],\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"hiddenLines\":{},\"row\":{},\"rows\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},\"marks\":{},{},{}", cursor.line + 1, cursor.column + 1,
+                       m_buffer.Others().size() + 1, m_buffer.Lines().size(), m_view.TextStart(), m_view.FirstLine(), Quoted(m_buffer.Lines()[static_cast<size_t>(cursor.line)]), m_problems.size(), Quoted(m_problems.empty() ? "" : m_problems.front().text),
+                       m_view.HiddenLines(), m_view.CursorRow() + 1, m_view.Rows(), m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), marks, m_view.HelpState(), ScriptState());
 }
 
 // ─── Drawing ────────────────────────────────────────────────────────────────
@@ -252,7 +293,7 @@ void CodeEditor::RefreshDiffMarks(App& app) {
     if (m_headCommit != git.commit || m_headRoot != git.root) {
         m_headCommit = git.commit, m_headRoot = git.root;
         m_headReading.Drop();
-        const std::string path = git.commit.empty() ? "" : app.git.RelativePath(app.Resolve(m_path));
+        const std::string path = git.commit.empty() || IsUntitled(m_path) ? "" : app.git.RelativePath(app.Resolve(m_path));
         if (path.empty()) m_headText.reset(), m_comparing.Drop(), m_diffMarks = {};
         else m_headReading.Start([root = git.root, spec = "HEAD:" + path] { return Git::ShowFile(root, spec); });
     }
@@ -281,6 +322,13 @@ void CodeEditor::Draw(App& app) {
     RefreshDiffMarks(app); // not in BeginFrame, which only the active document gets: a file beside it follows a commit too
     ImGui::PushID(m_path.c_str());
     TakeShortcuts(app);
+    if (IsWorkspaceFile(PathFrom(m_path))) { // it came as a text, and is more often for its project
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Px(metric::kMargin));
+        if (TextButton(icon::kFolderOpen, "Open Project", true)) app.OpenWorkspace(app.Resolve(m_path));
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        Muted("This file opens a project in the place of this one");
+    }
     const ImVec2 corner = ImGui::GetCursorScreenPos();
     DrawGoToLine({corner.x + ImGui::GetContentRegionAvail().x * 0.5f, corner.y + Px(metric::kGap)});
     if (m_view.Draw(m_problems, IsPython(m_language) ? "Run Python File  (Ctrl+Enter)" : nullptr, m_headText != nullptr ? &m_diffMarks : nullptr)) Run(app);

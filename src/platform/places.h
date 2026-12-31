@@ -39,8 +39,15 @@ std::filesystem::path SettingsFolder();
 void MakeOwnFolder(const std::filesystem::path& folder);
 /// A folder, or a file, that is really there and not a link to another place.
 bool IsPlain(const std::filesystem::path& path, bool isFolder);
+/// Whether this whole path, written with /, can only be a file of this computer. Another computer would get the name and the password
+/// hash of the person.
+bool IsOnThisComputer(const std::string& path);
+/// A path that a program of Git Bash can have written: its "/c/folder" is "c:/folder" on Windows. Linux has it as it is.
+std::string FromGitBash(std::string path);
 /// Two names of files as the system compares them, which on Windows is without the difference between large and small letters.
 bool IsSameName(const std::filesystem::path& one, const std::filesystem::path& other);
+/// A name in UTF-8 as the system compares it: in small letters on Windows, and as it is on Linux.
+std::string AsCompared(std::string_view name);
 /// Looks for a program by its name without an ending, in the folders of the variable PATH. Never in the current folder, which can be one
 /// that the person only opened to read. Empty when there is none.
 std::filesystem::path FindInPath(const std::string& name);

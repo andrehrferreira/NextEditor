@@ -1,7 +1,10 @@
 #include "platform/process.h"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cwchar>
 #include <iterator>
+#include <mutex>
 #include <ranges>
 #include <string_view>
 #include <thread>
@@ -12,6 +15,38 @@ namespace {
 
 constexpr DWORD kPipeSize = 1 << 20;
 constexpr std::size_t kMaxReadPerFrame = 1 << 18;
+constexpr std::chrono::seconds kLongestFind(3);
+
+/// What GiveVariables gives. Its thread can outlive the window, so both hold it.
+struct Given {
+    std::mutex mutex;
+    std::condition_variable isFound;
+    std::function<GivenVariables(const GivenVariables&)> find;
+    GivenVariables found;
+    /// Of the last look. What an earlier one finds after it counts no more.
+    int turn = 0;
+    bool isLooking = false;
+    std::chrono::steady_clock::time_point patience;
+};
+
+const std::shared_ptr<Given>& GetGiven() {
+    static const auto given = std::make_shared<Given>();
+    return given;
+}
+
+/// To call with the mutex held.
+void Look(const std::shared_ptr<Given>& given) {
+    given->isLooking = true;
+    given->patience = std::chrono::steady_clock::now() + kLongestFind;
+    std::thread([given, turn = ++given->turn, find = given->find, before = given->found] {
+        GivenVariables found = find(before);
+        const std::scoped_lock lock(given->mutex);
+        if (turn != given->turn) return;
+        given->found = std::move(found);
+        given->isLooking = false;
+        given->isFound.notify_all();
+    }).detach();
+}
 
 std::wstring Wide(std::string_view text) {
     const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
@@ -37,9 +72,6 @@ std::wstring Quoted(const std::wstring& argument) {
     return result.append(backslashes, L'\\') + L"\"";
 }
 
-/// Windows only reads them, and an empty text means those of the editor.
-void* VariablesFor(const std::wstring& variables) { return variables.empty() ? nullptr : const_cast<wchar_t*>(variables.c_str()); }
-
 /// Every child belongs to this job, and Windows ends the job when its last handle closes: when the editor is gone.
 HANDLE ChildrenJob() {
     static const HANDLE job = [] {
@@ -59,17 +91,17 @@ bool CreatePipeFor(HANDLE& read, HANDLE& write, bool childReads) {
     return SetHandleInformation(childReads ? write : read, HANDLE_FLAG_INHERIT, 0);
 }
 
-/// Holds a process before the others while it is in use, and gives it back to Windows after that.
+/// Holds a process before the others while it is in use, and among them after that. Never in the economy of Windows, which
+/// takes a window that is not in front and works for its agents all the same.
 class Precedence {
 public:
     void Keep(HANDLE process, bool isInUse) {
         const ULONGLONG now = GetTickCount64();
-        if (isInUse ? m_isHeld && now < m_again : !m_isHeld) return;
+        if (isInUse == m_isHeld && now < m_again) return;
         m_isHeld = isInUse, m_again = now + kSaidAgain;
         SetPriorityClass(process, isInUse ? ABOVE_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
-        // A mask without a state turns the saving of energy off, and no mask leaves it to Windows.
-        PROCESS_POWER_THROTTLING_STATE saving{PROCESS_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
-        if (isInUse) saving.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+        // A mask without a state turns the saving of energy off.
+        PROCESS_POWER_THROTTLING_STATE saving{PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
         SetProcessInformation(process, ProcessPowerThrottling, &saving, sizeof saving);
     }
 
@@ -102,8 +134,9 @@ bool CreateHidden(const std::filesystem::path& program, const std::vector<std::s
     UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, count * sizeof(HANDLE), nullptr, nullptr);
     if (job) UpdateProcThreadAttribute(startup.lpAttributeList, 0, kJobList, &job, sizeof job, nullptr, nullptr);
     std::wstring command = CommandLineOf(program, arguments);
+    std::wstring all = variables.empty() ? OwnVariables() : variables;
     const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                                        VariablesFor(variables), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &information);
+                                        all.data(), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &information);
     DeleteProcThreadAttributeList(startup.lpAttributeList);
     return started != FALSE;
 }
@@ -139,15 +172,33 @@ std::wstring CommandLineOf(const std::filesystem::path& program, const std::vect
     return command;
 }
 
+void GiveVariables(std::function<GivenVariables(const GivenVariables&)> find) {
+    const std::shared_ptr<Given>& given = GetGiven();
+    const std::scoped_lock lock(given->mutex);
+    given->find = std::move(find);
+    given->found.clear();
+    Look(given);
+}
+
+std::wstring OwnVariables() { return VariablesWith({}, {}); }
+
 std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::vector<std::wstring>& more) {
+    const std::shared_ptr<Given>& given = GetGiven();
+    std::unique_lock lock(given->mutex);
+    if (!given->isLooking && !given->found.empty()) Look(given);
+    const bool isKnown = given->isFound.wait_until(lock, auto(given->patience), [&] { return !given->isLooking; });
+    const GivenVariables found = isKnown ? given->found : GivenVariables();
+    lock.unlock();
     std::wstring all;
     wchar_t* const own = GetEnvironmentStringsW();
     for (const wchar_t* each = own; *each; each += std::wcslen(each) + 1) {
         const std::wstring_view line = each;
         const std::wstring_view name = line.substr(0, line.find(L'=', 1)); // Windows has names that begin with =
-        if (std::ranges::none_of(without, [&](const std::wstring& other) { return other.size() == name.size() && _wcsnicmp(other.c_str(), name.data(), name.size()) == 0; })) all.append(line).push_back(L'\0');
+        const auto isIt = [&](const std::wstring& other) { return other.size() == name.size() && _wcsnicmp(other.c_str(), name.data(), name.size()) == 0; };
+        if (std::ranges::none_of(without, isIt) && std::ranges::none_of(found, isIt, &GivenVariables::value_type::first)) all.append(line).push_back(L'\0');
     }
     FreeEnvironmentStringsW(own);
+    for (const auto& [name, value] : found) all.append(name).append(L"=").append(value).push_back(L'\0');
     for (const std::wstring& each : more) all.append(each).push_back(L'\0');
     return all;
 }
@@ -249,13 +300,28 @@ WaitingProgram CreateWaiting(const std::filesystem::path& program, const std::ve
     return made;
 }
 
+WaitingProgram CreateWaitingApart(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
+    WaitingProgram made;
+    HANDLE childInput = nullptr, childOutput = nullptr, childErrors = nullptr;
+    PROCESS_INFORMATION information{};
+    if (CreatePipeFor(childInput, made.input, true) && CreatePipeFor(made.output, childOutput, false) && CreatePipeFor(made.errors, childErrors, false) &&
+        CreateHidden(program, arguments, folder, variables, childInput, childOutput, childErrors, information, ChildrenJob()))
+        made.process = information.hProcess, made.thread = information.hThread, made.id = information.dwProcessId;
+    else made.problem = GetLastError();
+    Close(childInput);
+    Close(childOutput);
+    Close(childErrors);
+    return made;
+}
+
 bool ChildProcess::StartInTerminal(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::wstring& variables, const std::filesystem::path& folder) {
     m_state = std::make_unique<State>();
     std::wstring command = CommandLineOf(program, arguments);
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION information{};
-    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, VariablesFor(variables), folder.empty() ? nullptr : folder.c_str(), &startup, &information)) {
+    std::wstring all = variables.empty() ? OwnVariables() : variables;
+    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, all.data(), folder.empty() ? nullptr : folder.c_str(), &startup, &information)) {
         m_state.reset();
         return false;
     }
@@ -305,14 +371,15 @@ std::vector<std::string> ChildProcess::ReadLines() {
     std::vector<std::string> lines;
     if (!m_state || !m_state->output) return lines;
     m_state->SendWhatFits();
-    DWORD available = 0;
-    std::size_t total = 0;
-    while (total < kMaxReadPerFrame && PeekNamedPipe(m_state->output, nullptr, 0, nullptr, &available, nullptr) && available) {
-        char block[8192];
-        DWORD read = 0;
-        if (!ReadFile(m_state->output, block, std::min<DWORD>(available, sizeof block), &read, nullptr)) break;
-        m_state->pending.append(block, read);
-        total += read;
+    std::string& pending = m_state->pending;
+    DWORD available = 0, read = 1;
+    // As much as there is in one read. Each read takes longer the more pieces wait in the pipe, and a program can fill it with
+    // 200 000 short lines: 32 small reads took a second then.
+    for (std::size_t total = 0; read && total < kMaxReadPerFrame && PeekNamedPipe(m_state->output, nullptr, 0, nullptr, &available, nullptr) && available; total += read) {
+        const std::size_t before = pending.size();
+        pending.resize(before + std::min<std::size_t>(available, kMaxReadPerFrame - total));
+        if (!ReadFile(m_state->output, pending.data() + before, static_cast<DWORD>(pending.size() - before), &read, nullptr)) read = 0;
+        pending.resize(before + read);
     }
     std::size_t start = 0;
     for (std::size_t end; (end = m_state->pending.find('\n', start)) != std::string::npos; start = end + 1) {

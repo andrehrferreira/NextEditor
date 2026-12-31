@@ -22,9 +22,9 @@ ed.send_message(folder="G:/Projects/Other", text="Continue from where you left o
 | State | Means |
 |-------|-------|
 | `idle` | Nothing is being done. Its Claude may be off |
-| `1 running in the background` | Its answer ended, and a command that it started still works. A message is read at once, as with `idle` |
+| `1 running in the background` | Its answer ended, and a command or an agent that it started still works. A message is read at once, as with `idle` |
 | `working` | In the middle of an answer. A message is read as soon as Claude can |
-| `interrupted` | The editor closed in the middle of the work, or the last request ended with a problem |
+| `interrupted` | The editor closed in the middle of the work, or the last request ended with a problem. When its account is logged out, no message goes in, because the person chooses how it goes on |
 | `waits for the person` | A question or a permission is open. No message goes in |
 | `stopped at the limit of the account` | The person chooses how it goes on. No message goes in |
 
@@ -33,6 +33,15 @@ ed.send_message(folder="G:/Projects/Other", text="Continue from where you left o
 - Claude gets a text that begins with "Another Claude session sent this, from the window of the project ...". It says that the person did not write it and that it is no approval.
 - On the screen it is an entry of the work with the name of the project, and never a message of the person. After a restart it is the same, also when Claude Code wrote it in one record with a message of the person.
 - A message that was not read when the editor closed goes out at the next start of that window.
+
+### Messages that wait for each other
+
+Each message alone makes the conversation read all of itself again. So a message of another window waits 30 seconds, and those that come meanwhile go in with it as one. The setting is `agent.join-messages`, up to 600 seconds, and 0 sends each one at once.
+
+- What waits is on the screen, in the queue over the message box, with the project that it is from. The person cannot change its text.
+- When the person writes, it goes in at once with those words, but not with a command that begins with `/`.
+- While a question is open, or the account is at its limit or logged out, it waits longer. So it does while Claude Code asks if the conversation may go on with another login, because the next message is the yes to that.
+- When the editor closes meanwhile, it goes out at the next start, without the wait.
 
 ### The frame
 
@@ -75,6 +84,8 @@ A message that was refused because of a folder without trust leaves a notice in 
 ### Origin
 
 The window that sends writes the project and the folder. The one that gets it takes messages only from a process of an editor, so a script cannot bring one with another origin.
+
+A conversation with Kimi, Grok or another agent sends too, with the same limits. Its server of tools (`nexteditor_mcp.py --looks`) has what looks, the board and `send_message`, and nothing else. The window finds the conversation whose use of the tool is at work with these words, and writes the name of its agent. When there is none after 5 seconds, nothing goes out. The other side reads "A session of another agent, Kimi, sent this, from the window of the project ...", and the screen shows "Other (Kimi)". UzEditor and a window from before this get that name as the project.
 
 ## Which program is an editor
 

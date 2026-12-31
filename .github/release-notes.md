@@ -11,4 +11,10 @@ The installer is not signed yet, so Windows can show "Windows protected your PC"
 
 The agent of the editor needs the command-line program of Claude Code, `claude`, already logged in.
 
+## What is new
+
+{{NEWS}}
+
+## More
+
 [What changed](https://github.com/andrehrferreira/nexteditor/blob/{{TAG}}/CHANGELOG.md) · [How to use it](https://github.com/andrehrferreira/nexteditor/blob/{{TAG}}/README.md)

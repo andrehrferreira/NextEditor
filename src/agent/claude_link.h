@@ -64,6 +64,21 @@ struct ClaudeStart {
     std::string schema;
     /// What a review is told about its work.
     std::string role;
+    /// The whole system prompt of the assistant. It has no tool but those that the host gives to it, and no hook, setting or instruction of
+    /// the person counts. Empty for any other.
+    std::string system;
+    /// Id of the host that its server asks, see HostIdOf.
+    std::string host;
+    /// The tools of such a process. Empty is none.
+    std::string tools = kReviewTools;
+    /// Its work is checked by a larger model, so the server offers the tool for it.
+    bool handsIn = false;
+    /// Another conversation started it, and only that one hands in. The lock of the steps counts for it all the same.
+    bool isAgent = false;
+    /// Its own tool for agents is taken away: a model of another company uses those of the editor, which the person sees and which go on after a restart.
+    bool isWithoutAgents = false;
+    /// Id of the conversation, for one that starts agents of the editor: its server offers the tools for them. Empty is none.
+    std::string conversation;
     /// More variables, as NAME=value: those of a model of another company, which win over the login of the account.
     std::vector<std::wstring> variables;
     /// Last message of the history that counts, empty for all of it.
@@ -84,7 +99,7 @@ public:
     /// Returns why it did not start, empty when it did.
     std::string Start(const ClaudeStart& start);
     /// Takes the process that this keeper has, with its lines after this one. It costs no tokens: nothing is said to it, not even who asks.
-    /// Waits a moment for the keeper. False when it is gone.
+    /// False when the keeper is gone. It has no Id until the keeper answers, which can take long on a computer that is too busy.
     bool Attach(const std::string& keeper, uint64_t after);
     /// The keeper of the process, null without one.
     KeptProcess* Kept() { return std::get_if<KeptProcess>(&m_process); }

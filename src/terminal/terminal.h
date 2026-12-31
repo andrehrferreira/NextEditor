@@ -36,6 +36,8 @@ void ShowScriptOutput();
 Json KeepTerminals();
 /// Lets go of the programs that a keeper has (`keep.programs`): they go on for the next window, or they end. The others end with this one.
 void EndTerminals(bool goOn);
+/// The programs of these terminals of a session are for another window, which is still there or took them first.
+bool HasOtherWindow(const Json& terminals);
 /// Opens the shells of a session again. One whose program went on in a keeper has it again. Each of the others is a new one in its folder,
 /// with the lines of before above the first prompt.
 void RestoreTerminals(App& app, const Json& kept);

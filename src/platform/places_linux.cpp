@@ -51,7 +51,10 @@ bool IsPlain(const fs::path& path, bool isFolder) {
     return isFolder ? fs::is_directory(status) : fs::is_regular_file(status);
 }
 
+bool IsOnThisComputer(const std::string& path) { return path.size() > 1 && path[0] == '/' && path[1] != '/' && !path.contains('\0'); }
+std::string FromGitBash(std::string path) { return path; }
 bool IsSameName(const fs::path& one, const fs::path& other) { return one.native() == other.native(); }
+std::string AsCompared(std::string_view name) { return std::string(name); }
 
 fs::path FindFileInPath(const std::string& name) {
     const std::string folders = Variable("PATH");

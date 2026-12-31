@@ -10,12 +10,14 @@
 #include "services_page/services_page.h"
 #include "settings/settings.h"
 #include "settings/vscode_import.h"
+#include "settings/workspace_file.h"
 #include "terminal/terminal.h"
 #include "ui/icons.h"
 #include "ui/key_names.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <imgui_internal.h>
 #include <iterator>
 #include <optional>
@@ -70,14 +72,24 @@ const CodeEditor* TextInFront(const App& app) {
     return code && code->CanSave() ? code : nullptr;
 }
 
+/// A language server answers this for the text in front.
+bool IsHelped(const App& app, CodeQuestion::Kind kind) {
+    const CodeEditor* code = TextInFront(app);
+    return code && code->View().Helps(kind);
+}
+
 /// Command that changes lines of the text in front.
 Command LineCommand(const char* id, const char* title, const char* image, ImGuiKeyChord keys, void (*run)(TextBuffer&)) {
     return {id, title, image, keys, [run](App& app) { run(static_cast<CodeEditor*>(app.ActiveEditor())->Buffer()); }, [](const App& app) { return TextInFront(app) != nullptr; }, {}, 0, true};
 }
 
-/// Command that closes or opens blocks of the text in front.
-Command FoldCommand(const char* id, const char* title, const char* image, ImGuiKeyChord keys, ImGuiKeyChord then, void (*run)(CodeEditor&)) {
+/// Command for what the text in front shows: its blocks and its cursors.
+Command ViewCommand(const char* id, const char* title, const char* image, ImGuiKeyChord keys, ImGuiKeyChord then, void (*run)(CodeEditor&)) {
     return {id, title, image, keys, [run](App& app) { run(*static_cast<CodeEditor*>(app.ActiveEditor())); }, [](const App& app) { return TextInFront(app) != nullptr; }, {}, then, true};
+}
+
+void SelectAllSame(App& app) {
+    if (!static_cast<CodeEditor*>(app.ActiveEditor())->SelectAllSame()) app.Notify(LogLevel::Warning, "Code", std::format("Only the first {} places with this text are selected", TextBuffer::kMostCarets));
 }
 
 void ToggleComment(App& app) {
@@ -102,20 +114,20 @@ Command TabCommand(const char* id, const char* title, const char* image, ImGuiKe
             [](const App& app) { return app.HasDocument() && app.TabsOf(app.activeGroup).size() > 1; }, {}};
 }
 
-/// Takes the keyboard to the group at this place from the left, as Ctrl+1 in VS Code. The one after the last is made.
+/// Takes the keyboard to the group at this place, the ones of the main window first, as Ctrl+1 in VS Code. The one after the last is made.
 Command GroupCommand(const char* id, const char* title, ImGuiKeyChord keys, size_t place) {
     return {id, title, icon::kPanelsTopLeft, keys,
             [place](App& app) {
-                const std::vector<int> groups = GroupsOf(app.groups);
+                const std::vector<int> groups = app.AllGroups();
                 if (place < groups.size()) app.FocusGroup(groups[place]);
                 else if (place == groups.size()) app.FocusGroup(groups.back()), app.NewGroup(Side::Right);
             },
             {}, {}};
 }
 
-/// The groups for files and conversations, from the left and from the top.
+/// The groups for files and conversations of all windows, from the left and from the top.
 std::vector<int> GroupsForTabs(const App& app) {
-    std::vector<int> groups = GroupsOf(app.groups);
+    std::vector<int> groups = app.AllGroups();
     std::erase_if(groups, [&](int group) { return app.IsOfPanels(group); });
     return groups;
 }
@@ -170,9 +182,15 @@ void SaveAll(App& app) {
 std::vector<Command> BuildCommands() {
     constexpr int kCtrl = ImGuiMod_Ctrl, kShift = ImGuiMod_Shift, kAlt = ImGuiMod_Alt;
     return {
+        {"file.new", "New File", icon::kFileText, kCtrl | ImGuiKey_N, [](App& app) { app.NewFile(); }, {}, {}},
+        {"file.new-window", "New Window", icon::kPlus, kCtrl | kShift | ImGuiKey_N, [](App& app) { app.NewWindow(); }, {}, {}},
+        {"file.close-folder", "Close Folder", icon::kX, kCtrl | ImGuiKey_K, [](App& app) { app.CloseFolder(); }, [](const App& app) { return app.HasFolder(); }, {}, ImGuiKey_F},
         {"file.open", "Open File...", icon::kFileText, kCtrl | ImGuiKey_O, [](App& app) { app.host.PickFile(app.pickedFile, L"All files", L"*.*"); }, [](const App& app) { return !app.pickedFile.IsWorking() && !app.host.IsHidden(); }, {}},
         {"file.open-folder", "Open Folder...", icon::kFolderOpen, kCtrl | kShift | ImGuiKey_O, [](App& app) { app.host.PickFolder(app.pickedFolder); }, [](const App& app) { return !app.pickedFolder.IsWorking() && !app.host.IsHidden(); }, {}},
+        {"file.open-workspace", "Open Workspace...", icon::kFolderOpen, 0, [](App& app) { app.host.PickFile(app.pickedFile, L"Workspaces", L"*.next-workspace;*.code-workspace"); }, [](const App& app) { return !app.pickedFile.IsWorking() && !app.host.IsHidden(); }, {}},
+        {"file.save-workspace", "Save Workspace As...", icon::kSave, 0, [](App& app) { app.host.PickPlace(app.pickedWorkspace, ProposedWorkspace(app.folder), L"Workspaces", L"*.next-workspace"); }, [](const App& app) { return app.HasFolder() && !app.pickedWorkspace.IsWorking(); }, {}},
         DocumentCommand("file.save", "Save", icon::kSave, kCtrl | ImGuiKey_S, &Editor::Save, [](const Editor& editor) { return editor.CanSave() && editor.IsDirty(); }),
+        {"file.save-as", "Save As...", icon::kSave, kCtrl | kShift | ImGuiKey_S, [](App& app) { app.SaveAs(app.ActiveDocument()->Name()); }, [](const App& app) { return TextInFront(app) != nullptr; }, {}},
         {"file.save-all", "Save All", icon::kSave, kCtrl | kAlt | ImGuiKey_S, SaveAll, [](const App& app) { return !app.Unsaved().empty(); }, {}},
         {"file.close", "Close Editor", icon::kX, kCtrl | ImGuiKey_W, [](App& app) { app.CloseDocument(app.activeDocument); }, HasDocument, {}},
         {"file.reopen", "Reopen Closed Editor", icon::kHistory, kCtrl | kShift | ImGuiKey_T, [](App& app) { app.ReopenDocument(); }, {}, {}},
@@ -187,10 +205,14 @@ std::vector<Command> BuildCommands() {
         LineCommand("edit.join-lines", "Join Lines", icon::kCornerDownRight, 0, [](TextBuffer& text) { text.JoinLines(); }),
         LineCommand("edit.sort-ascending", "Sort Lines Ascending", icon::kArrowDownAZ, 0, [](TextBuffer& text) { text.SortLines(false); }),
         LineCommand("edit.sort-descending", "Sort Lines Descending", icon::kArrowDownZA, 0, [](TextBuffer& text) { text.SortLines(true); }),
-        FoldCommand("edit.fold", "Fold", icon::kChevronRight, kCtrl | kShift | ImGuiKey_LeftBracket, 0, [](CodeEditor& code) { code.Fold(true); }),
-        FoldCommand("edit.unfold", "Unfold", icon::kChevronDown, kCtrl | kShift | ImGuiKey_RightBracket, 0, [](CodeEditor& code) { code.Fold(false); }),
-        FoldCommand("edit.fold-all", "Fold All", icon::kChevronRight, kCtrl | ImGuiKey_K, kCtrl | ImGuiKey_0, [](CodeEditor& code) { code.FoldAll(true); }),
-        FoldCommand("edit.unfold-all", "Unfold All", icon::kChevronDown, kCtrl | ImGuiKey_K, kCtrl | ImGuiKey_J, [](CodeEditor& code) { code.FoldAll(false); }),
+        ViewCommand("edit.cursor-above", "Add Cursor Above", icon::kArrowUp, kCtrl | kAlt | ImGuiKey_UpArrow, 0, [](CodeEditor& code) { code.AddCursors(-1); }),
+        ViewCommand("edit.cursor-below", "Add Cursor Below", icon::kArrowDown, kCtrl | kAlt | ImGuiKey_DownArrow, 0, [](CodeEditor& code) { code.AddCursors(1); }),
+        ViewCommand("edit.select-next", "Add Selection to Next Find Match", icon::kTextSelect, kCtrl | ImGuiKey_D, 0, [](CodeEditor& code) { code.SelectNext(); }),
+        {"edit.select-same", "Select All Occurrences of Find Match", icon::kTextSelect, kCtrl | kShift | ImGuiKey_L, SelectAllSame, [](const App& app) { return TextInFront(app) != nullptr; }, {}, 0, true},
+        ViewCommand("edit.fold", "Fold", icon::kChevronRight, kCtrl | kShift | ImGuiKey_LeftBracket, 0, [](CodeEditor& code) { code.Fold(true); }),
+        ViewCommand("edit.unfold", "Unfold", icon::kChevronDown, kCtrl | kShift | ImGuiKey_RightBracket, 0, [](CodeEditor& code) { code.Fold(false); }),
+        ViewCommand("edit.fold-all", "Fold All", icon::kChevronRight, kCtrl | ImGuiKey_K, kCtrl | ImGuiKey_0, [](CodeEditor& code) { code.FoldAll(true); }),
+        ViewCommand("edit.unfold-all", "Unfold All", icon::kChevronDown, kCtrl | ImGuiKey_K, kCtrl | ImGuiKey_J, [](CodeEditor& code) { code.FoldAll(false); }),
         {"view.files", "Go to File...", icon::kSearch, kCtrl | ImGuiKey_P, [](App& app) { app.openPalette = ""; }, {}, {}},
         {"view.commands", "Command Palette...", icon::kSquareTerminal, kCtrl | kShift | ImGuiKey_P, [](App& app) { app.openPalette = ">"; }, {}, {}},
         TabCommand("view.next-tab", "Next Editor", icon::kArrowDown, kCtrl | ImGuiKey_Tab, [](size_t) { return size_t{1}; }),
@@ -204,7 +226,16 @@ std::vector<Command> BuildCommands() {
         {"view.split-right", "Split Editor Right", icon::kPanelRight, kCtrl | ImGuiKey_Backslash, [](App& app) { app.SplitActive(Side::Right); }, {}, {}},
         {"view.split-down", "Split Editor Down", icon::kPanelBottom, 0, [](App& app) { app.SplitActive(Side::Down); }, {}, {}},
         {"view.close-group", "Close Editor Group", icon::kX, 0, [](App& app) { app.CloseGroup(app.activeGroup); },
-         [](const App& app) { return GroupsOf(app.groups).size() > 1 || !app.TabsOf(app.activeGroup).empty(); }, {}},
+         [](const App& app) { return app.AllGroups().size() > 1 || !app.TabsOf(app.activeGroup).empty(); }, {}},
+        {"view.move-new-window", "Move Editor into New Window", icon::kPanelsTopLeft, 0, [](App& app) { app.MoveTabToNewWindow(app.activeDocument); }, [](const App& app) { return app.HasDocument(); }, {}},
+        {"view.close-window", "Close Window with These Tabs", icon::kX, 0,
+         [](App& app) {
+             const auto own = std::ranges::find_if(app.windows, [&](const TabWindow& window) { return FindGroup(window.groups, app.activeGroup) != nullptr; });
+             if (own != app.windows.end()) app.CloseWindow(own->number);
+         },
+         [](const App& app) { return !app.IsInMain(app.activeGroup); }, {}},
+        {"view.move-main-window", "Move Editor into Main Window", icon::kPanelsTopLeft, 0, [](App& app) { app.MoveTab(app.activeDocument, app.mainGroup); },
+         [](const App& app) { return app.HasDocument() && !app.IsInMain(app.activeGroup); }, {}},
         MoveTabCommand("view.move-next-group", "Move Editor into Next Group", icon::kPanelRight, [](size_t) { return size_t{1}; }),
         MoveTabCommand("view.move-previous-group", "Move Editor into Previous Group", icon::kPanelLeft, [](size_t count) { return count - 1; }),
         GroupCommand("view.group-1", "Focus First Editor Group", kCtrl | ImGuiKey_1, 0),
@@ -230,6 +261,15 @@ std::vector<Command> BuildCommands() {
         {"mods.reload", "Mods: Reload All", icon::kRefreshCw, 0, [](App& app) { app.mods.ReloadAll(); }, [](const App& app) { return !app.mods.all.empty(); }, {}},
         {"tools.board", "Board", icon::kListTodo, 0, [](App& app) { app.OpenDocument(kBoardDocument); }, [](const App&) { return GetSettings().On("agent.board"); }, {}},
         {"tools.learning", "Learning and Memory", icon::kLightbulb, 0, [](App& app) { app.OpenDocument("Learning"); }, {}, {}},
+        {"code.go-to-definition", "Go to Definition", icon::kCornerDownRight, ImGuiKey_F12, [](App& app) { static_cast<CodeEditor*>(app.ActiveEditor())->View().AskAtCursor(CodeQuestion::Kind::Definition); },
+         [](const App& app) { return IsHelped(app, CodeQuestion::Kind::Definition); }, {}, 0, true},
+        {"code.find-references", "Find All References", icon::kSearch, kShift | ImGuiKey_F12, [](App& app) { static_cast<CodeEditor*>(app.ActiveEditor())->View().AskAtCursor(CodeQuestion::Kind::References); },
+         [](const App& app) { return IsHelped(app, CodeQuestion::Kind::References); }, {}, 0, true},
+        {"code.rename", "Rename Symbol", icon::kPencil, ImGuiKey_F2, [](App& app) { app.servers.rename.Open(app); },
+         [](const App& app) { return IsHelped(app, CodeQuestion::Kind::Rename); }, {}, 0, true},
+        {"code.format", "Format Document", icon::kTextSelect, kShift | kAlt | ImGuiKey_F, [](App& app) { static_cast<CodeEditor*>(app.ActiveEditor())->View().AskAtCursor(CodeQuestion::Kind::Format); },
+         [](const App& app) { return IsHelped(app, CodeQuestion::Kind::Format); }, {}, 0, true},
+        {"code.restart-servers", "Language Servers: Restart", icon::kRefreshCw, 0, [](App& app) { app.servers.Restart(); }, [](const App&) { return GetSettings().On("code.language-servers"); }, {}},
         {"tools.settings", "Settings", icon::kSettings, kCtrl | ImGuiKey_Comma, [](App& app) { app.OpenDocument("Settings"); }, {}, {}},
         {"tools.import-vscode", "Import Settings from VS Code", icon::kDownload, 0, ImportFromVsCode, [](const App&) { return !GetSettings().Path(SettingLayer::Editor).empty(); }, {}},
         {"git.push-all", "Git: Push All", icon::kArrowUp, 0, StartPush, [](const App& app) { return app.git.IsRepository() && !app.push.IsRunning(); }, {}},
@@ -239,6 +279,8 @@ std::vector<Command> BuildCommands() {
         {"tools.reports", "Show the Reports", icon::kFolderOpen, 0, [](App& app) { app.host.OpenFolder(app.reports); }, {}, {}},
         {"browser.connect", "Browser: Connect Chrome", icon::kGlobe, 0, browser::Connect, {}, {}},
         {"app.restart", "Restart Editor", icon::kRotateCcw, 0, [](App& app) { app.updates.Restart(app); }, {}, {}},
+        {"app.upgrade", "Upgrade to the New Release", icon::kDownload, 0, [](App& app) { app.releases.Upgrade(app); }, [](const App& app) { return app.releases.Found() && !app.releases.IsDownloading(); }, {}},
+        {"app.look-for-release", "Look for a New Release", icon::kGlobe, 0, [](App& app) { app.releases.Look(app); }, {}, {}},
         {"agent.focus", "Agent: Focus Input", icon::kMessageSquare, kAlt | ImGuiKey_Y, [](App& app) { app.chat.Focus(app); }, {}, {}},
         {"agent.new", "Agent: New Conversation", icon::kPlus, kAlt | kShift | ImGuiKey_Y, [](App& app) { app.chat.New(), app.chat.Focus(app); }, {}, {}},
         {"agent.trust", "Agent: Trust This Folder", icon::kCheck, 0, [](App& app) { app.chat.AskTrust(); }, [](const App& app) { return app.HasFolder() && !app.chat.IsTrusted(); }, {}},

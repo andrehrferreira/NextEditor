@@ -69,20 +69,20 @@ class AgyUiTest(FolderTest):
                 'click "Conversations of before"', "wait 5", *WRITE, "type /mcp", SEND, "wait 30", *WRITE, "type /login", SEND, "wait 30")
 
     def test_with_another_account_only_the_conversation_runs(self):
-        names, lines, runs = self.runs(*self.ASKS_ALL, account="work")
+        names, lines, runs = self.runs(*self.ASKS_ALL, 'click "More about Work of Antigravity"', "wait 5", account="work")
         self.assertEqual(runs, [["acp", "--stdio", *self.flags]])
         self.assertTrue(any("Your question was not sent" in line and '"Work" is in use' in line for line in lines), lines)
         self.assertIn("Log out", names)
         self.assertNotIn("Refresh", names)
 
     def test_with_the_default_account_the_subcommands_run(self):
-        names, lines, _ = self.runs(*self.ASKS_ALL, until=("acp", "models", "-p", "conversations", "mcp", "usage"))
+        names, lines, _ = self.runs(*self.ASKS_ALL, 'click "More about Antigravity"', "wait 5", until=("acp", "models", "-p", "conversations", "mcp", "usage"))
         self.assertFalse(any("Your question was not sent" in line for line in lines), lines)
         self.assertIn("Refresh", names)
 
     def test_a_login_is_for_the_account_in_use(self):
         card = (*OPEN, "type error_login", SEND, ENDS, "see Log in", 'click "Log in"', "wait 5")
-        page = (*self.WRITE, "type /login", SEND, "wait 10", 'click "Log out"')
+        page = (*self.WRITE, "type /login", SEND, "wait 10", 'click "More about Work of Antigravity"', "wait 5", 'click "Log out"')
         _, _, runs = self.runs(*card, *page, account="work", until=("login", "logout"))
         self.assertCountEqual([run for run in runs if run[0] != "acp"], [["login", *self.flags], ["logout", *self.flags]])
 

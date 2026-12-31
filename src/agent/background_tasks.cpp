@@ -67,7 +67,7 @@ BackgroundTask& BackgroundTasks::Get(const std::string& id, int64_t now) {
 
 void BackgroundTasks::End(BackgroundTask& task, const std::string& status, int64_t now) {
     const bool isStopped = status == "stopped" || status == "killed" || (task.isStopping && status != "completed"); // one that is stopped can say that it failed
-    task.state = isStopped ? State::Stopped : status == "failed" ? State::Failed : State::Done;
+    task.state = isStopped ? State::Stopped : status == "failed" ? State::Failed : status == "ended" ? State::Ended : State::Done;
     if (!task.ended) task.ended = now;
 }
 
@@ -112,7 +112,7 @@ void BackgroundTasks::Take(const Json& message, const FindTool& find, int64_t no
         if (kind.empty() ? !tool || IsOfAgent(*tool) : IsAgentKind(kind)) return;
         if (FlagOf(message, "skip_transcript")) return void(m_hidden.insert(id));
         BackgroundTask& task = Get(id, now);
-        task.tool = caller;
+        task.tool = caller, task.canStop = !FlagOf(message, "cannot_stop");
         const std::string about = tool ? TextOf(tool->input, "description") : "";
         task.about = about.empty() ? TextOf(message, "description") : about;
         TakeOwner(task, message);
@@ -179,7 +179,9 @@ std::string StateText(const BackgroundTask& task) {
     const std::string code = task.exitCode ? std::format(" with exit code {}", *task.exitCode) : "";
     if (task.state == State::Failed) return "Failed" + code;
     if (task.state == State::Stopped) return "Stopped";
+    if (task.state == State::Ended) return "Ended";
     if (task.state == State::Done) return "Done" + code;
+    if (!task.canStop) return "In the background";
     if (task.isStopping) return "Stopping...";
     const int64_t quiet = TaskClock() - task.wrote;
     return !task.file.empty() && quiet >= kQuietAfter ? std::format("No output for {} min", quiet / 60) : "Working";

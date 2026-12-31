@@ -17,8 +17,6 @@ namespace fs = std::filesystem;
 
 /// The conversation of a program in a keeper. What it starts finds its window by this, because the number of the window changes with a restart.
 constexpr const char* kSession = "NEXTEDITOR_SESSION";
-/// What a window which comes back waits for the keeper to say that it has the process.
-constexpr auto kAttachesIn = std::chrono::seconds(3);
 
 constexpr const char* kRole =
     "You run inside NextEditor, a code editor, and the person reads you in a panel beside the code. Read and change files with your own tools. "
@@ -99,9 +97,19 @@ void Add(std::vector<std::string>& arguments, const char* name, const std::strin
 /// Whatever needs a permission gets a no by itself. A version that does not know one of these options ends, and nothing is reviewed.
 std::vector<std::string> ArgumentsOfReview(const ClaudeStart& start) {
     std::vector<std::string> arguments = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--restricted", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands",
-                                          "--no-chrome", "--no-session-persistence", "--permission-prompts", "none", "--tools", kReviewTools, "--json-schema", start.schema, "--append-system-prompt", start.role};
+                                          "--no-chrome", "--no-session-persistence", "--permission-prompts", "none", "--tools", start.tools, "--json-schema", start.schema, "--append-system-prompt", start.role};
     Add(arguments, "--model", start.model);
     Add(arguments, "--effort", start.effort);
+    return arguments;
+}
+
+/// The talk of the assistant. Without --safe-mode, which turns the MCP servers off too.
+std::vector<std::string> ArgumentsOfTalk(const ClaudeStart& start, const fs::path& python) {
+    const Json servers = {{"mcpServers", {{"nexteditor", {{"command", PathText(python)}, {"args", Json::array({"-B", "-X", "utf8", PathText(start.server), "--host-only"})}, {"env", {{"NEXTHOST", start.host}}}}}}}};
+    std::vector<std::string> arguments = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
+                                          "--no-session-persistence", "--setting-sources", "", "--permission-prompts", "none", "--tools", "", "--allowedTools", "mcp__nexteditor", "--system-prompt", start.system,
+                                          "--mcp-config", servers.dump()};
+    Add(arguments, "--model", start.model);
     return arguments;
 }
 
@@ -125,6 +133,7 @@ Json SettingsOf(const ClaudeStart& start, const fs::path& python) {
 
 std::vector<std::string> ArgumentsOf(const ClaudeStart& start, const fs::path& python) {
     if (!start.schema.empty()) return ArgumentsOfReview(start);
+    if (!start.system.empty()) return ArgumentsOfTalk(start, python);
     std::vector<std::string> arguments = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--forward-subagent-text",
                                           "--replay-user-messages", "--permission-prompt-tool", "stdio"};
     if (start.server.empty()) { // only who is there: no hook, server or skill of anybody runs for it
@@ -133,11 +142,14 @@ std::vector<std::string> ArgumentsOf(const ClaudeStart& start, const fs::path& p
     }
     Json variables = {{"NEXTEDITOR", std::to_string(OwnId())}};
     if (start.keeper) variables[kSession] = start.session;
+    if (start.handsIn && !start.isAgent) variables["NEXTEDITOR_STEPS"] = "1";
+    if (!start.conversation.empty()) variables["NEXTEDITOR_CONVERSATION"] = start.conversation;
     const Json servers = {{"mcpServers", {{"nexteditor", {{"command", PathText(python)}, {"args", Json::array({PathText(start.server), "--inside"})}, {"env", std::move(variables)}}}}}};
     arguments.insert(arguments.end(), {"--mcp-config", servers.dump(), "--append-system-prompt", std::string(kRole) + (start.savesTokens ? kThrift : ""), "--settings", OneLine(SettingsOf(start, python))});
     Add(arguments, "--model", start.model);
     Add(arguments, "--effort", start.effort);
     Add(arguments, "--permission-mode", start.mode);
+    if (start.isWithoutAgents) Add(arguments, "--disallowedTools", "Agent");
     if (start.canBypass) arguments.emplace_back("--allow-dangerously-skip-permissions");
     if (start.suggests) arguments.emplace_back("--prompt-suggestions");
     if (start.goesOn) Add(arguments, "--resume", start.session);
@@ -215,10 +227,7 @@ std::string ClaudeLink::Start(const ClaudeStart& start) {
 
 bool ClaudeLink::Attach(const std::string& keeper, uint64_t after) {
     m_replies.clear(), m_waiting.clear(), m_lastWords.clear();
-    KeptProcess& process = m_process.emplace<KeptProcess>();
-    if (!process.Attach(keeper, after)) return false;
-    for (const auto giveUp = std::chrono::steady_clock::now() + kAttachesIn; !process.Id() && process.IsRunning() && std::chrono::steady_clock::now() < giveUp;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (!process.Id()) return false;
+    if (!m_process.emplace<KeptProcess>().Attach(keeper, after)) return false;
     m_asker = "editor-" + NewUuid();
     return m_isReady = true;
 }

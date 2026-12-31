@@ -74,7 +74,7 @@ std::optional<Credit> ReadCredit(const WebReply& reply) {
 } // namespace
 
 Service Meshy() {
-    return {.id = "meshy", .name = "Meshy", .kinds = {Kind::Model3d}, .ready = {Kind::Model3d}, .addresses = {"https://api.meshy.ai/"}, .models = {{Kind::Model3d, "latest"}}, .takesCredit = true, .mostPictures = 4,
+    return {.id = "meshy", .name = "Meshy", .kinds = {Kind::Model3d}, .ready = {Kind::Model3d}, .addresses = {"https://api.meshy.ai/"}, .variables = {"MESHY_API_KEY"}, .models = {{Kind::Model3d, "latest"}}, .takesCredit = true, .mostPictures = 4,
             .begin = BeginModel, .look = LookAtTask, .read = ReadModel, .balance = AskBalance, .credit = ReadCredit};
 }
 

@@ -1,12 +1,14 @@
 #pragma once
 #include "agent/assistant.h"
 #include "agent/board.h"
+#include "agent/supervisor.h"
 #include "app/editor.h"
 #include "app/groups.h"
 #include "code/copy_picture.h"
 #include "git/git.h"
 #include "git/push_all.h"
 #include "git/ssh_vault.h"
+#include "lsp/language_servers.h"
 #include "mods/mods.h"
 #include "platform/crash_report.h"
 #include "platform/later.h"
@@ -18,7 +20,12 @@
 #include "remote/remote.h"
 #include "rulebook/rulebook.h"
 #include "services_page/key_box.h"
+#include "services_page/key_import.h"
 #include "services_page/question.h"
+#include "settings/storage_page.h"
+#include "storage/places.h"
+#include "ui/register_offer.h"
+#include "update/release.h"
 #include "update/update.h"
 #include <filesystem>
 #include <functional>
@@ -28,11 +35,13 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
 
 class Host;
+struct WorkspaceFile;
 
 /// What the side bar shows.
 enum class SideView { Files, Search, Changes, Pulls };
@@ -45,6 +54,17 @@ inline constexpr std::string_view kAgentDocument = "agent:";
 inline constexpr std::string_view kPanelDocument = "mod:";
 /// The same for a file of Markdown as it is read, such as "preview:docs/plan.md".
 inline constexpr std::string_view kPreviewDocument = "preview:";
+/// Start of the path of a text that has no file yet, such as "untitled:Untitled-1". No file of Windows has ":" in its name. Never open
+/// or write such a path: it would be a hidden stream of a file "untitled".
+inline constexpr std::string_view kUntitled = "untitled:";
+constexpr bool IsUntitled(std::string_view path) { return path.starts_with(kUntitled); }
+
+/// A place in a text for a list of the palette, such as where a name is used.
+struct FoundPlace {
+    std::string text;
+    std::string where;
+    std::function<void(App&)> go;
+};
 
 /// Something open in a tab. The kind of file decides which editor it gets.
 struct Document {
@@ -86,6 +106,20 @@ struct PanelPlace {
     bool isClosed = false;
 };
 
+/// A window beside the main one, with nothing but groups of tabs.
+struct TabWindow {
+    /// Tells it apart from the others, also after one of them closed.
+    int number = 0;
+    GroupNode groups;
+    /// The group that was the active one when the person was here last.
+    int lastGroup = 0;
+    /// The inside of the window on the screen. Without a width it was not on it yet.
+    float left = 0, top = 0, width = 0, height = 0;
+    bool isMaximized = false;
+    /// The window of Windows that was drawn last, which changes when the graphics card was lost.
+    void* handle = nullptr;
+};
+
 /// Message that shows for a moment over the window.
 struct Toast {
     LogLevel level = LogLevel::Info;
@@ -112,6 +146,8 @@ struct Leaving {
     std::string only;
     /// The question is about what works in this window, and the one about what is not saved comes after it.
     bool isAboutWork = false;
+    /// The person chose Save, and says now where the texts without a file go.
+    bool isSaving = false;
 
     /// What the person is asked, for who has to wait for the answer.
     const char* Question() const { return isAboutWork ? "if the window closes while Claude works" : "what to do with the unsaved work"; }
@@ -145,6 +181,18 @@ public:
     std::string ProjectName() const;
     /// Opens another folder in a new window and closes this one. Asks first about what is not saved.
     void OpenFolder(const std::filesystem::path& next);
+    /// Opens one more window, without a folder. This one stays.
+    void NewWindow() { OpenNext("--new-window"); }
+    /// Opens a window without a folder and closes this one. Asks first about what is not saved.
+    void CloseFolder();
+    /// The same for the project of a workspace file. One that cannot be used leaves this window as it is, and says why.
+    void OpenWorkspace(const std::filesystem::path& file);
+    /// A file that the person chose outside of the editor: a workspace opens its project, and any other a tab.
+    void OpenChosen(const std::filesystem::path& file);
+    /// Writes a workspace file for this project, which has it from now on.
+    void SaveWorkspace(const std::filesystem::path& file);
+    /// Takes the file that this window was opened with, and says which of its folders are not here.
+    void TakeWorkspace(const WorkspaceFile& opened);
     /// File that comes with the editor, by its path from there, such as "python/nexteditor_mcp.py".
     std::filesystem::path ProgramFile(std::string_view relative) const { return m_root / relative; }
     /// Whole path of a document or of a path from the open folder. A whole path stays as it is.
@@ -171,6 +219,12 @@ public:
     void ShowBottom(BottomTab tab) { panels.tab = tab, panels.bottom = true; }
 
     // ─── Documents ───────────────────────────────────────────────────────
+    /// Opens an empty text that has no file until it is saved.
+    void NewFile();
+    /// Asks the person where the text of this document goes, and its tab shows that file from then on. Several wait for each other.
+    void SaveAs(const std::string& name);
+    /// The person has not said yet where all of them go.
+    bool IsChoosingPlaces() const { return !m_withoutPlace.empty(); }
     /// Shows a document by its name ("Settings", "Plugins", "agent:3") or the path of a file. Returns false when there is none.
     /// `group` is for the session, which knows where each tab was.
     bool OpenDocument(std::string_view name, std::optional<int> group = {});
@@ -218,6 +272,21 @@ public:
     void MoveTab(size_t index, int group, std::optional<size_t> before = {});
     /// Moves a tab to a new group beside `beside`.
     void MoveTabToNewGroup(size_t index, int beside, Side side);
+    /// Moves a tab to a window of its own, with its corner here on the screen, or over the main window.
+    void MoveTabToNewWindow(size_t index, std::optional<std::pair<float, float>> corner = {});
+    /// Closes a window with its tabs. What would lose something goes to the main window: files that are not saved, and conversations
+    /// that work or ask.
+    void CloseWindow(int number);
+    /// Null when there is none with this number.
+    TabWindow* WindowOf(int number);
+    /// The group in the tree of any window, null when it is in none.
+    GroupNode* NodeOf(int group);
+    const GroupNode* NodeOf(int group) const { return const_cast<App*>(this)->NodeOf(group); }
+    /// The tree that has this group, the one of the main window when none has.
+    GroupNode& TreeOf(int group);
+    /// Numbers of the groups of all windows, the main one first.
+    std::vector<int> AllGroups() const;
+    bool IsInMain(int group) const { return FindGroup(groups, group) != nullptr; }
     /// Closes the tabs of a group, but not those that are not saved, and the group when it is empty.
     void CloseGroup(int group);
     /// Keeps the groups and the active tab in step after the tabs changed: every tab in a group that exists, and each group with a
@@ -254,6 +323,8 @@ public:
     Host& host;
     /// The open folder, empty for none.
     const std::filesystem::path folder;
+    /// The workspace file that this project was opened with, or saved in. Empty without one.
+    std::filesystem::path workspace;
     Git git;
     /// The push of the repository with its submodules.
     PushAll push;
@@ -263,6 +334,8 @@ public:
     SshVault ssh;
     /// Where the person types the key of an AI service.
     ServiceKeyBox serviceKey;
+    /// Where the person brings keys from .env files.
+    KeyImport keyImport;
     /// What the person is asked before an AI service is paid.
     ServiceQuestion serviceQuestion;
     Plugins plugins;
@@ -279,15 +352,28 @@ public:
     Rulebook rulebook;
     /// What waits for the person and what comes next.
     Board board;
+    Supervisor supervisor;
+    /// The command "next" and the menu of the Explorer, while Windows has neither.
+    RegisterOffer registerOffer;
     /// Newer builds of the editor, and the restart into them.
     Updates updates;
+    /// The folders of caches of a project, in Settings.
+    StoragePage storagePage;
+    /// Newer releases on GitHub, for an editor that is one.
+    Releases releases;
+    /// Programs that know a language and find errors in the open files.
+    LanguageServers servers;
 
     /// The tabs of all the groups. Those of one group are in their order here.
     std::vector<Document> documents;
     /// The tab in front of the active group, or the end of the list when that group is empty.
     size_t activeDocument = 0;
-    /// The groups of the window and their places.
+    /// The groups of the main window and their places. Numbers of groups are used once over all windows.
     GroupNode groups;
+    /// The windows beside the main one.
+    std::vector<TabWindow> windows;
+    /// The group of the main window that was the active one last.
+    int mainGroup = 1;
     int activeGroup = 1;
     /// Changes each time that a group comes or goes, so that a drawing of the groups knows that its tree is not the same.
     int groupsVersion = 0;
@@ -309,11 +395,15 @@ public:
     /// Folders of the explorer whose insides are shown.
     std::set<std::string> openFolders;
 
+    /// Another window took the place of this one, so this one does not say what the next start opens.
+    bool isReplaced = false;
     /// Set while the person has to decide about unsaved work, or about work that goes on.
     std::optional<Leaving> leaving;
     /// What the person is choosing in the dialogs of Windows.
     Later<std::filesystem::path> pickedFolder;
     Later<std::filesystem::path> pickedFile;
+    /// Where the workspace file goes.
+    Later<std::filesystem::path> pickedWorkspace;
     /// The picture that the person copied, until it is in the clipboard.
     CopyPicture copiedPicture;
 
@@ -322,13 +412,21 @@ public:
     bool isRecordingKeys = false;
     /// Opens the palette with this text: empty for files, ">" for commands.
     std::optional<std::string> openPalette;
+    /// What the palette that opens shows in the place of the files.
+    std::vector<FoundPlace> foundPlaces;
     /// Section that the screen of settings shows next.
     std::string settingSection;
     /// The active tab has to be brought into view.
     bool selectDocumentTab = false;
+    /// The active tab went to another group, and the keyboard goes along.
+    bool focusMovedTab = false;
     bool focusSearch = false;
 
 private:
+    /// Starts another window like this one, with this argument. Returns if it started, and says it when not.
+    bool OpenNext(const std::string& argument);
+    /// The same, and it takes the place of this one.
+    void LeaveFor(const std::string& argument);
     void AddDocument(Document document, std::optional<int> group = {});
     /// Takes an empty group out, unless it is the last one.
     void DropGroup(int group);
@@ -339,15 +437,24 @@ private:
     void AddPanel(const std::string& name, int group, size_t place, bool isFront);
     /// Before a tab leaves its group, the one after it comes to the front, or the one before when it was the last.
     void ShowTabBeside(size_t index);
+    /// Takes the place that the person chose, and asks for the next one.
+    void AskForPlaces();
+    /// Writes the text of this document to another file.
+    void SaveTo(const std::string& name, const std::filesystem::path& place);
     /// Takes a tab out, and its group when it was the only one.
     void TakeTab(size_t index);
     /// Puts changed settings to use, and says when one of their files is broken.
     void WatchSettings();
+    void WatchStorage();
 
     std::filesystem::path m_root;
     /// Paths of the tabs that were closed, the last one at the end.
     std::vector<std::string> m_closed;
+    /// Names of the documents that wait for a place. The dialog is about the first one.
+    std::vector<std::string> m_withoutPlace;
+    Later<std::filesystem::path> m_pickedPlace;
     std::string m_settingProblems;
+    StoragePlaces m_storage;
     int m_filesVersion = 0;
     long long m_messages = 0;
 };

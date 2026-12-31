@@ -12,8 +12,12 @@ constexpr std::string_view kUsualModel = "minimax/minimax-m3";
 /// The dearest of its providers in https://openrouter.ai/minimax/minimax-m3 on 2026-12-29, US$ for a token.
 constexpr double kUsualIn = 0.45e-6, kUsualOut = 1.80e-6;
 
+/// The usual model knows no effort: it thinks as long as it likes, which once was until the limit, or not at all.
+/// Another model may refuse to answer without a thought.
+Json ThinkingOf(const std::string& model) { return model == kUsualModel ? Json{{"enabled", false}} : Json{{"effort", "low"}}; }
+
 WebRequest BeginQuestion(const Service& service, const Work& work) {
-    return PostJson(service.addresses.front() + "v1/chat/completions", {{"model", work.model}, {"messages", MessagesOf(work)}, {"max_tokens", kMostWritten}, {"reasoning_effort", "low"}}, kPatience);
+    return PostJson(service.addresses.front() + "v1/chat/completions", {{"model", work.model}, {"messages", MessagesOf(work)}, {"max_tokens", kMostWritten}, {"reasoning", ThinkingOf(work.model)}}, kPatience);
 }
 
 /// "0.0021 credits", without the zeros at the end.
@@ -69,7 +73,7 @@ std::optional<Credit> ReadCredit(const WebReply& reply) {
 } // namespace
 
 Service OpenRouter() {
-    return {.id = "openrouter", .name = "OpenRouter", .kinds = {Kind::Chat}, .ready = {Kind::Chat}, .addresses = {"https://openrouter.ai/api/"}, .models = {{Kind::Chat, kUsualModel.data()}},
+    return {.id = "openrouter", .name = "OpenRouter", .kinds = {Kind::Chat}, .ready = {Kind::Chat}, .addresses = {"https://openrouter.ai/api/"}, .variables = {"OPENROUTER_API_KEY"}, .models = {{Kind::Chat, kUsualModel.data()}},
             .isPaidByUse = true, .price = PriceOf, .begin = BeginQuestion, .read = ReadAnswer, .balance = AskBalance, .credit = ReadCredit};
 }
 

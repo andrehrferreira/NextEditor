@@ -127,7 +127,7 @@ def agents():
     """The conversations of the window and their agents, as the column Work shows them. A mod can only read it.
 
     [{"title", "session", "state", "active", "agents": [{"name", "kind", "description", "state", "doing", "since", "input",
-    "output", "cache"}]}]. The state of an agent is "working", "done", "failed" or "stopped", `since` is the time.time() from
+    "output", "cache"}]}]. The state of an agent is "working", "done", "failed", "stopped" or "ended" (nobody told how), `since` is the time.time() from
     which it is so, and the last three are tokens. Ask again only when `agents_revision` is another number.
     """
     return _editor.agents()

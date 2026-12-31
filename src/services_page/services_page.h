@@ -41,6 +41,8 @@ private:
     std::shared_ptr<Board> m_board = std::make_shared<Board>();
     /// The model that the person types: kind and service, and the text.
     std::string m_edited, m_model;
+    /// The import of keys as it was drawn last, for State.
+    Json m_import;
 };
 
 } // namespace next

@@ -36,4 +36,47 @@ constexpr uint64_t LeftForThePerson(std::span<const Core> cores) {
     return left;
 }
 
+/// The half of the computer that stays free while the person is at it: whole cores, the fastest first, and of those the first ones. Never
+/// more than a half, and with few processors what LeftForThePerson leaves.
+constexpr uint64_t HalfForThePerson(std::span<const Core> cores) {
+    constexpr int kFew = 4;
+    int all = 0, fastest = 0;
+    for (const Core& core : cores) all += std::popcount(core.processors), fastest = std::max(fastest, core.speed);
+    if (all <= kFew) return LeftForThePerson(cores);
+    uint64_t half = 0;
+    for (int speed = fastest; speed >= 0; --speed)
+        for (const Core& core : cores)
+            if (core.speed == speed && std::popcount(half | core.processors) * 2 <= all) half |= core.processors;
+    return half;
+}
+
+/// Up to this limit, in percent of the computer, the agents have enough with their half.
+inline constexpr double kHalfOfComputer = 50;
+
+/// What stays free while the person is at it, with the limit that they chose for the agents, and 0 is none. Above a half the agents get as
+/// many whole cores as it asks for, from the half of the person the slowest first, and of those the last ones. Never what LeftForThePerson
+/// leaves, so on a small computer they reach less than the limit.
+constexpr uint64_t FreeForThePerson(std::span<const Core> cores, double limit) {
+    const uint64_t half = HalfForThePerson(cores);
+    if (limit > 0 && limit <= kHalfOfComputer) return half;
+    int all = 0, fastest = 0;
+    for (const Core& core : cores) all += std::popcount(core.processors), fastest = std::max(fastest, core.speed);
+    const int most = limit > 0 ? static_cast<int>(all * (100 - limit) / 100) : 0;
+    uint64_t free = LeftForThePerson(cores);
+    for (int speed = fastest; speed >= 0; --speed)
+        for (const Core& core : cores) {
+            if (core.speed != speed || !(core.processors & half & ~free)) continue;
+            if (std::popcount(free | core.processors) > most) return free;
+            free |= core.processors;
+        }
+    return free;
+}
+
+/// The most that they can use, in percent of the computer: the limit, or less when their processors are fewer. 0 is no limit, and no
+/// processors are all of them.
+constexpr double MostInReach(double limit, uint64_t processors, int all) {
+    const double reach = processors ? std::popcount(processors) * 100.0 / all : 0;
+    return limit > 0 && reach > 0 ? std::min(limit, reach) : std::max(limit, reach);
+}
+
 } // namespace next

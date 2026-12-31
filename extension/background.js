@@ -13,7 +13,7 @@ const CHANGED = "The files of the extension changed on this computer, as after a
     + `or with a click on the icon of NextEditor in the bar of Chrome (behind the piece of a puzzle when it is not seen), or at the address ${LOADER}. A reload in chrome://extensions does not count`;
 const calls = new Map(), LATE = 5; // seconds after a call in which a page can still begin what it was asked for
 let lastWork = 0;
-let port = null, problem = "";
+let port = null, isConnected = false, problem = "";
 /// A number for the files of the extension as they are on the disk, from the bridge, and if it is another one than the person agreed to.
 let files = "", isChanged = false, compared = Promise.resolve();
 
@@ -22,18 +22,24 @@ let files = "", isChanged = false, compared = Promise.resolve();
 function connect() {
     if (port) return;
     port = chrome.runtime.connectNative(BRIDGE);
-    problem = "";
+    setConnected(false); // Chrome gives a port also when no bridge is behind it, and says that only later
     port.onMessage.addListener(take);
     port.onDisconnect.addListener(() => {
         problem = chrome.runtime.lastError?.message ?? "The bridge ended";
         port = null;
         stopCalls("The bridge to the editor ended");
-        showIcon();
+        setConnected(false);
     });
+}
+
+function setConnected(is) {
+    isConnected = is;
+    chrome.storage.session.set({isConnected, problem}); // tells the window of the extension, which can be open
     showIcon();
 }
 
 function take(message) {
+    if (!isConnected) setConnected(true);
     if ("files" in message) return compare(message.files);
     if ("cancel" in message) return calls.get(message.cancel)?.stop("The one that asked is gone");
     if ("id" in message) handle(message);
@@ -129,8 +135,8 @@ chrome.debugger.onDetach.addListener(({tabId}, reason) => {
 
 async function showIcon() {
     const {isStopped} = await state();
-    await chrome.action.setBadgeText({text: isStopped ? "■" : isChanged ? "new" : calls.size ? "•••" : port ? "" : "!"});
-    await chrome.action.setBadgeBackgroundColor({color: isStopped || isChanged || !port ? "#c0392b" : "#7c5cff"});
+    await chrome.action.setBadgeText({text: isStopped ? "■" : isChanged ? "new" : calls.size ? "•••" : isConnected ? "" : "!"});
+    await chrome.action.setBadgeBackgroundColor({color: isStopped || isChanged || !isConnected ? "#c0392b" : "#7c5cff"});
 }
 
 // ─── Downloads ──────────────────────────────────────────────────────────────
@@ -160,7 +166,7 @@ const OF_PERSON = {
     async state() {
         const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
         const now = await state(), known = await rules();
-        return {isConnected: !!port, problem, isStopped: now.isStopped, isChanged, isWorking: calls.size > 0, rules: known, always: CLOSED, tab: tab && {id: tab.id, host: hostFrom(tab.url ?? ""), isOurs: now.groups.includes(tab.groupId)}};
+        return {isConnected, problem, isStopped: now.isStopped, isChanged, isWorking: calls.size > 0, rules: known, always: CLOSED, tab: tab && {id: tab.id, host: hostFrom(tab.url ?? ""), isOurs: now.groups.includes(tab.groupId)}};
     },
     log: async () => (await chrome.storage.local.get({log: []})).log.toReversed(),
     clearLog: () => chrome.storage.local.set({log: []}),

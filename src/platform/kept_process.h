@@ -70,6 +70,10 @@ public:
     uint64_t LastBefore() const;
     /// The session has the lines up to this one, so the keeper needs them no more.
     void Have(uint64_t line);
+    /// The keeper has the program and does not give it to this window. It lets in only the editor at the path that started it.
+    bool IsRefused() const;
+    /// Ends the program of a keeper that refuses this window, with the keeper. False when it is still there.
+    static bool EndRefused(const std::string& keeper);
     /// Another window has the program now.
     bool IsTaken() const;
     /// The program takes input. Not when it was alone for too long: it ends after its answer.
@@ -121,6 +125,7 @@ public:
     void Kill() { m_process.Kill(); }
     void Leave() { m_process.Leave(); }
     const std::string& Keeper() const { return m_process.Keeper(); }
+    bool IsRefused() const { return m_process.IsRefused(); }
     bool IsTaken() const { return m_process.IsTaken(); }
     std::string Problem() const { return m_process.Problem(); }
 

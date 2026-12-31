@@ -214,6 +214,21 @@ class HookTest(PushTest):
         self.assertIn("the checks are red", said["output"]["folder"])
         self.assertEqual(self.arrived("core", "folder"), ["core"])
 
+    def test_connection_stays_awake_while_the_hook_runs(self):
+        """A server closes one that is quiet for minutes, and git connects before the hook."""
+        notes = self.place / "ssh.txt"
+        (self.place / "own tools").mkdir()
+        ssh = self.place / "own tools/ssh"
+        ssh.write_text(f"#!/bin/sh\necho \"$*\" >> {shlex.quote(notes.as_posix())}\nexec git receive-pack {shlex.quote(self.remote('folder').as_posix())}\n", encoding="utf-8", newline="\n")
+        ssh.chmod(0o755)  # as Linux wants it
+        self.git(self.place, "config", "--global", "core.sshCommand", f"'{ssh.as_posix()}' -i own-key")
+        self.git(self.folder, "remote", "set-url", "origin", "git@example.com:owner/folder.git")
+        self.commit("folder")
+        said, _ = self.push()
+        self.assertTrue(said["ok"], said)
+        self.assertEqual(self.arrived("folder"), ["folder"])
+        self.assertTrue(notes.read_text(encoding="utf-8").startswith("-i own-key -o ServerAliveInterval=30 "), notes.read_text(encoding="utf-8"))
+
     def test_long_hook_is_followed_and_stopped(self):
         self.commit("folder")
         beat = self.place / "beat.txt"

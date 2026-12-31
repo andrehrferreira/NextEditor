@@ -281,7 +281,7 @@ private:
         AgentLimits limits;
         if (const auto ceiling = start.find("ceiling"); ceiling != start.end()) {
             windows = ceiling->at("name").get<std::string>();
-            limits = {ceiling->at("processor").get<double>(), ceiling->at("memory").get<double>(), ceiling->at("programs").get<double>()};
+            limits = {ceiling->at("processor").get<double>(), ceiling->at("memory").get<double>(), ceiling->at("programs").get<double>(), ceiling->value("away", 0.0)}; // an editor of before does not say the last one
         }
         // The Command Prompt takes the / of its own path for switches, and ends.
         const std::filesystem::path program = PathFrom(start.at("program")).make_preferred(), folder = PathFrom(start.at("folder")).make_preferred();

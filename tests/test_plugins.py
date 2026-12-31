@@ -468,6 +468,11 @@ class PluginNonsenseTest(PluginBase):
                 ed = self.run_raw(line)
                 self.assertIn(words, self.wait_for(ed, "failed")["error"])
 
+    def test_a_long_line_is_read_at_once(self):
+        ed = self.start_with({"main.py": "editor.command(id='a' * 1_000_000, title='Long', run=lambda: editor.log('it ran'))\n"})
+        ed.command("a" * 1_000_000)
+        self.wait_message(ed, "it ran")
+
     def test_one_that_says_done_and_reads_nothing(self):
         """The editor goes on sending to it, more than the pipe takes."""
         code = "import os\ndef stuck():\n    while True: os.write(1, b'done\\n')\nfor letter in 'ab':\n    editor.command(id=letter * 1_000_000, title=letter, run=stuck)\n"
@@ -673,8 +678,8 @@ class UpdatePluginTest(PluginBase):
         self.assertEqual(json.loads(self.allowed().read_text(encoding="utf-8")), {(self.folder / PLUGINS / "word-tools").as_posix(): True})
 
     def test_the_person_looks_again(self):
-        answers = {self.PAGE: [self.answers(version)[self.PAGE] for version in ("0.9", "1.10.0")]}
-        self.play_remembering(*self.OPEN, "wait 90", 'click "Look for new versions on GitHub"', "see Update to 1.10.0", extra=self.github(answers))
+        answers = {self.PAGE: [self.answers(version)[self.PAGE] for version in ("1.2.0", "1.10.0")]}
+        self.play_remembering(*self.OPEN, "see Update to 1.2.0", 'click "Look for new versions on GitHub"', "see Update to 1.10.0", extra=self.github(answers))
         self.assertEqual(self.asked, [self.PAGE] * 2)
 
     def test_what_is_newer(self):

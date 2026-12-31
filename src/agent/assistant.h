@@ -1,6 +1,7 @@
 #pragma once
 #include "agent/account_change.h"
 #include "agent/conversation.h"
+#include "agent/plan_usage.h"
 #include "platform/later.h"
 #include <filesystem>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
@@ -21,10 +23,20 @@ struct Document;
 /// Agents of other makers show only when a test names their program, until their permissions are as safe as those of Claude Code. Until
 /// then the lists of settings leave out what is only for them.
 constexpr bool kOthersAreReady = false;
-/// Codex alone, before the others.
+/// These alone, before the others.
+constexpr bool kIsAntigravityReady = true;
+constexpr bool kIsOpenCodeReady = true;
 constexpr bool kIsCodexReady = true;
-constexpr bool IsHiddenSetting(std::string_view id) { return !kOthersAreReady && (id == "agent.acp-agents" || (id == "agent.provider" && !kIsCodexReady)); }
-constexpr bool IsHiddenOption(std::string_view id, std::string_view option) { return !kOthersAreReady && id == "agent.provider" && option != "Claude Code" && (option != "Codex" || !kIsCodexReady); }
+constexpr bool kIsKimiReady = true;
+constexpr bool kIsGrokReady = true;
+/// By the name of the provider, which is its option too.
+constexpr bool IsReadyProvider(std::string_view name) {
+    return kOthersAreReady || name == "Claude Code" || (name == "Antigravity" && kIsAntigravityReady) || (name == "OpenCode" && kIsOpenCodeReady) || (name == "Codex" && kIsCodexReady) || (name == "Kimi" && kIsKimiReady) || (name == "Grok" && kIsGrokReady);
+}
+constexpr bool IsHiddenSetting(std::string_view id) {
+    return (id == "agent.acp-agents" && !kOthersAreReady) || (id == "agent.provider" && !IsReadyProvider("Antigravity") && !IsReadyProvider("OpenCode") && !IsReadyProvider("Codex") && !IsReadyProvider("Kimi") && !IsReadyProvider("Grok"));
+}
+constexpr bool IsHiddenOption(std::string_view id, std::string_view option) { return id == "agent.provider" && !IsReadyProvider(option); }
 
 /// Where the assistant finds what it needs. A check gives its own places and never sees those of the person.
 struct AssistantPlaces {
@@ -36,18 +48,30 @@ struct AssistantPlaces {
     std::filesystem::path acpProgram;
     /// Codex CLI, or what stands for it. Empty looks for the one of this computer.
     std::filesystem::path codexProgram;
+    /// Kimi Code and Grok, or what stands for them. Empty looks for the ones of this computer.
+    std::filesystem::path kimiProgram;
+    std::filesystem::path grokProgram;
+    /// What installs them. Empty looks for the npm of this computer.
+    std::filesystem::path npmProgram;
     /// There is none, whatever this computer has.
     bool hasNone = false;
     bool hasNoClaude = false;
     bool hasNoAgy = false;
     bool hasNoAcp = false;
     bool hasNoCodex = false;
+    bool hasNoKimi = false;
+    bool hasNoGrok = false;
+    bool hasNoNpm = false;
     /// Folder with the accounts. Empty is none.
     std::filesystem::path home;
     /// It is the real one of the person.
     bool isOwnHome = false;
     /// Folder of what the editor remembers. Empty remembers nothing.
     std::filesystem::path store;
+    /// Which of the windows without a folder this is. Each one has its own conversations.
+    int number = 1;
+    /// A new window without a folder: of the conversations of the last one only those come back whose message was not sent.
+    bool isNew = false;
     /// The editor started again after a restart or a crash, so the conversations that were working go on.
     bool goesOn = false;
     /// The keepers of its programs end with this process, 0 for none. Only the window of a check has one.
@@ -86,7 +110,7 @@ public:
     void DrawTop(App& app, std::string_view tab, float width);
     void AskName(std::string_view tab);
     /// Members of a JSON object for the checks.
-    std::string State() const;
+    std::string State(const App& app) const;
     /// The person fills in the form of an MCP server, which can have keys.
     bool TypesSecret() const;
     /// What each conversation used, and each of its agents, for who watches over them.
@@ -136,9 +160,16 @@ public:
     /// Where the conversations work: the open folder, or the one of the person when none is open.
     const std::filesystem::path& Folder() const { return m_folder; }
     Conversation& New();
-    /// Closes a tab. Its conversation stays in the list.
+    /// One without a tab, for an agent of another conversation. The one that is shown stays.
+    Conversation& AddQuiet();
+    /// A conversation of Claude with this account that begins with `text`, in a tab of its own that does not come to the front. Its
+    /// permissions are the ones that the person set, never more.
+    Conversation& OpenHelper(App& app, const Account& account, const std::string& title, const std::string& text);
+    /// Closes a tab. Its conversation stays in the list, and the agents that it started end and come back with it.
     void Close(size_t index);
-    /// The same by the name of its tab in the workbench.
+    void Close(const Conversation& conversation) { Close(IndexOf(conversation)); }
+    size_t IndexOf(const Conversation& conversation) const;
+    /// The same by the name of its tab in the workbench. An agent only loses its tab, and stays with the one that started it.
     void Close(std::string_view tab);
     bool CanReopen() const { return !m_closed.empty(); }
     void Reopen();
@@ -175,10 +206,12 @@ public:
     /// Changes the account of this project, for all its conversations. What is being answered ends first, unless it has to be `now`. `why` is
     /// for a change that the person did not make at this moment, and is what the conversations say about it.
     void UseAccount(App& app, const Account& account, bool now, const std::string& why = {});
-    /// The active conversation goes on with a model of OpenRouter, and new ones of this project begin with it. The other open ones stay
+    /// The active conversation goes on with a model of a service, OpenRouter or the router of the person, and new ones of this project begin with it. The other open ones stay
     /// with what they have.
-    void UseOtherModel(App& app, const std::string& model);
-    /// The account that the active conversation shows: its own one when a model of OpenRouter has to do with it, or the one of the project.
+    void UseOtherModel(App& app, const std::string& service, const std::string& model);
+    /// The active conversation goes on with this model of its provider. From one of another company it goes back to the account of Claude of before.
+    void UseModel(App& app, const std::string& model);
+    /// The account that the active conversation shows: its own one when a model of another company has to do with it, or the one of the project.
     const Account& Shown() const;
     /// Shows the panel with the page of the accounts and their limits.
     void ShowAccounts(App& app);
@@ -201,7 +234,7 @@ public:
     Json Describe() const;
     /// Gives a message of another window to a conversation, the active one without a `session`. `inARow` is how many went between
     /// the two windows since the person wrote in the other one, with this. Throws std::runtime_error with the reason of a no.
-    Json TakeMessage(App& app, const OtherWindow& from, const std::string& project, const std::string& text, const std::string& session, int inARow);
+    Json TakeMessage(App& app, const OtherWindow& from, const std::string& project, const std::string& text, const std::string& session, int inARow, const std::string& agent = "");
     /// Messages that went between this window and another one since the person wrote in one of them.
     int& InARow(const OtherWindow& other);
 
@@ -209,6 +242,8 @@ public:
     bool IsLookingForAccount() const { return m_change.IsLooking(); }
 
     AgentShared shared;
+    /// How much of the plans of Kimi, Codex and Grok is used, by "provider/account" as the logins of `shared`.
+    std::map<std::string, PlanUsage, std::less<>> planUse;
     /// The panel was asked to put the keyboard in the field of the message.
     bool wantsFocus = false;
     /// The person took the selection out of the message, until another one is made.
@@ -243,16 +278,23 @@ private:
     Note& NoteOf(const std::string& session);
     void UseAccountOf(const Json& project, const Json& store);
     void ReadStore();
+    /// Takes what another window saved of the accounts, and reads the file only after somebody wrote it.
+    void FollowAccounts();
     /// Asks Antigravity for its models, once the store said which account is active.
     void AskAgyModels();
     /// A conversation that is not shown in the list of the tabs yet. New() is this one shown.
     Conversation& Add();
-    size_t IndexOf(const Conversation& conversation) const;
+    /// Without a place among the closed ones.
+    void TakeOut(size_t index);
+    /// An agent has no tab of its own, so the one that started it is the active one instead.
+    void LeaveAgent();
     /// Keeps the tabs of the workbench and the conversations in step.
     void FollowTabs(App& app);
     /// Opens the tab of a conversation, beside the other conversations, and brings it to the front.
     void Reveal(App& app, const Conversation& conversation);
     void FollowNews(App& app);
+    /// Asks how much of the plan of the conversation that is shown is used: at its first sight, and after an answer.
+    void FollowPlans(App& app);
     /// Claude answers there, or goes on by itself in a moment.
     bool GoesOn(const Conversation& tab) const { return tab.IsWorking() || (tab.IsBlocked() && m_change.IsLooking()); }
     AccountFolders AllFolders() const;
@@ -268,6 +310,8 @@ private:
     std::map<const Conversation*, int> m_drawn;
     AssistantPlaces m_places;
     std::filesystem::path m_folder;
+    /// Name of the conversations of this window in the store.
+    std::string m_key;
     std::vector<std::unique_ptr<Conversation>> m_tabs;
     size_t m_active = 0;
     /// Name of the last document that was not a conversation.
@@ -292,6 +336,8 @@ private:
     std::set<std::string> m_notNow;
     /// The list of the accounts as it was last read or written.
     Json m_accounts;
+    /// Time and size of the file when the accounts of it were those of here.
+    std::pair<std::filesystem::file_time_type, uintmax_t> m_storeSeen;
     Json m_providers; ///< the accounts of the other makers, as they were read or written the last time
     /// What the person chose here and is not written yet, for a project that never had a choice.
     std::optional<std::string> m_chosen;
@@ -299,8 +345,12 @@ private:
     /// Those that changed since the file was written.
     std::set<std::string> m_noted;
     std::map<const Conversation*, Watched> m_watched;
+    /// Conversations with a plan of Kimi or Grok that were answering in the last frame.
+    std::set<const Conversation*> m_onPlan;
     std::map<std::string, int> m_inARow;
     double m_nextSave = 0;
+    /// Questions that waited for the person in the frame before.
+    size_t m_asked = 0;
     AccountChange m_change;
     ChildProcess m_agyModels;
     std::string m_agyModelsBuffer;

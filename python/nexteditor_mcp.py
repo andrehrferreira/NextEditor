@@ -4,7 +4,7 @@
 
 The editor starts it with --inside for its own agent: then it works only with that editor. An agent that goes on while the editor
 starts again (docs/specs/nexthost.md, Keepers) gets the window that has its conversation then, and no other. With --looks, for the agents of other
-makers, it gives and runs only what looks: such an agent decides by itself which of its tools it asks about, also in its mode for plans.
+makers, it gives and runs only what looks, and send_message: such an agent decides by itself which of its tools it asks about, also in its mode for plans.
 
 The tools are the operations of the editor ('nexteditor --operations'), and a few that work without one: open an editor,
 and run Python. While the host runs, the one process for all the windows, its tools are in the list too: they are those that
@@ -49,9 +49,18 @@ METHOD_NOT_FOUND, NOT_JSON = -32601, -32700
 
 # They need the window, so the editor does not count them as reading, but it lets every agent do them without a question.
 ALSO_LOOK = {"open", "screenshot"}
+# What an agent of another maker has besides what looks. The editor knows it by the name of the client and says itself who sends.
+ALSO_FOR_OTHERS = {"send_message"}
+AGENT_TOOLS = {"agent_start", "agent_status", "agent_message", "agent_stop"}
+# Taken out, so that no script and no editor that is started from here can speak as this conversation.
+CONVERSATION = os.environ.pop("NEXTEDITOR_CONVERSATION", "")
+OTHER_AGENT = "Agent of another maker"
 
 INSTRUCTIONS_TO_LOOK = """Shows NextEditor, the code editor that you run in: status, documents (what is open and not saved), files, code (the text as it is on the
-screen) and screenshot. It changes nothing: change files with your own tools."""
+screen) and screenshot. It changes no file: use your own tools for that. board shows the person what you do and what waits for them. windows lists the other
+windows and their conversations, and send_message writes to one of them: leave no messages in files of theirs.
+Before you end a turn of work call work: a text alone does not end it.
+Name a file as a Markdown link and a click opens it. A picture that your answer names so is shown in the chat: do not call open for it."""
 
 INSTRUCTIONS = """Controls NextEditor, a code editor. Start with editor_open, unless the person has the editor open already.
 Look before changing: status, documents (what is open and not saved), files and code (the text as it is on the screen). Change a file that is
@@ -77,8 +86,8 @@ def shortened(text):
     return text if len(text) <= LONGEST_TEXT else f"{text[:LONGEST_TEXT]}\n... {len(text) - LONGEST_TEXT} more letters. Ask for less"
 
 
-def only_looks(operation):
-    return operation["readOnly"] or operation["name"] in ALSO_LOOK
+def is_for_others(operation):
+    return operation["readOnly"] or operation["name"] in ALSO_LOOK | ALSO_FOR_OTHERS
 
 
 def described(operation):
@@ -168,6 +177,7 @@ class Server:
         self.folder = folder
         self.inside = inside
         self.looks = looks
+        self.drops_instructions = False  # Kimi Code gives its model only the descriptions of the tools
         self.editor = None
         self.session = os.environ.get("NEXTEDITOR_SESSION") if inside else None
         self.waits = True
@@ -189,7 +199,10 @@ class Server:
         if not PROGRAM.is_file():
             return []
         try:
-            return json.loads(subprocess.run([str(PROGRAM), "--operations"], capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", timeout=20).stdout)
+            found = json.loads(subprocess.run([str(PROGRAM), "--operations"], capture_output=True, stdin=subprocess.DEVNULL, encoding="utf-8", timeout=20).stdout)
+            # Only for a conversation whose steps are checked, or whose maker has no agents that the editor sees: for the others they would cost tokens in each request.
+            left_out = (set() if os.environ.get("NEXTEDITOR_STEPS") == "1" else {"hand_in"}) | (set() if CONVERSATION else AGENT_TOOLS)
+            return [each for each in found if each["name"] not in left_out]
         except (ValueError, OSError, subprocess.TimeoutExpired):
             return []
 
@@ -212,7 +225,8 @@ class Server:
         give_up = time.monotonic() + (OPENS_AGAIN_IN if self.session and self.waits else 0)
         while not self.editor:
             try:
-                self.editor, self.waits = nexteditor.connect(self.folder, client="Agent"), True
+                self.editor, self.waits = nexteditor.connect(self.folder, client=OTHER_AGENT if self.looks else "Agent"), True
+                self.editor.conversation = CONVERSATION
             except nexteditor.EditorError as problem:
                 if time.monotonic() < give_up:
                     time.sleep(0.2)
@@ -265,7 +279,7 @@ class Server:
             raise nexteditor.EditorError(f"There is no folder at {self.folder}")
         self.end_hidden()
         options = ["--hidden", "--size", "1920x1080", "--scale", "1", "--github", "off"] if hidden else []
-        environment = {name: value for name, value in os.environ.items() if name not in ("NEXTEDITOR", "NEXTEDITOR_SESSION")}
+        environment = {name: value for name, value in os.environ.items() if name not in ("NEXTEDITOR", "NEXTEDITOR_SESSION", "NEXTEDITOR_STEPS")}
         # A window of the person goes on when this server ends, and a hidden editor closes with it.
         apart = {}
         if not hidden:
@@ -312,7 +326,10 @@ class Server:
     def tools(self):
         self.operations = self.find_operations() or self.operations
         if self.looks:
-            return [described(each) for each in self.operations if only_looks(each)]
+            tools = [described(each) for each in self.operations if is_for_others(each)]
+            if self.drops_instructions and tools:
+                tools[0]["description"] = f"{INSTRUCTIONS_TO_LOOK}\n\n{tools[0]['description']}"
+            return tools
         own = [{**tool, "annotations": {"readOnlyHint": False}} for tool in self.own_tools()]
         self.had_host, self.had_browser = self.host.is_open(), nextbrowser.is_known()
         others = self.operations + self.host.find_tools({each["name"] for each in own + self.operations})
@@ -325,14 +342,16 @@ class Server:
         """The content of the answer of a tool."""
         if self.looks:
             self.operations = self.operations or self.find_operations()
-            if name not in {each["name"] for each in self.operations if only_looks(each)}:
-                raise nexteditor.EditorError(f"{name} can do more than look, and this agent only looks with the tools of the editor. Use your own tools, which ask the person")
+            if name not in {each["name"] for each in self.operations if is_for_others(each)}:
+                raise nexteditor.EditorError(f"{name} is not for this agent: with the tools of the editor it only looks, fills the board and sends messages. Use your own tools, which ask the person")
             result = self.call_editor(name, parameters)
         elif name in {tool["name"] for tool in self.own_tools()}:
             result = getattr(self, name)(**parameters)
         elif name in nextbrowser.NAMES:
             result = nextbrowser.use(name, parameters, Path(self.folder or os.getcwd()).name)
         elif name in {tool["name"] for tool in self.host.tools}:
+            if self.inside:
+                self.host.folder = self.call_editor("status", {})["folder"]  # a server of a window is not told which folder it has
             result = self.host.call(name, parameters)
         else:
             result = self.call_editor(name, parameters)
@@ -348,6 +367,7 @@ class Server:
 
     def answer(self, method, parameters):
         if method == "initialize":
+            self.drops_instructions = str((parameters.get("clientInfo") or {}).get("name", "")).startswith("kimi")
             asked = parameters.get("protocolVersion")
             return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[0], "capabilities": {"tools": {"listChanged": True}},
                     "serverInfo": {"name": "nexteditor", "title": "NextEditor", "version": "1.0.0"}, "instructions": INSTRUCTIONS_TO_LOOK if self.looks else INSTRUCTIONS}
@@ -363,6 +383,21 @@ class Server:
         raise LookupError(method)
 
 
+class HostServer(Server):
+    """For the talk of the assistant (--host-only): only what the host gives to its role, and never an editor or the browser."""
+    def tools(self):
+        return [described(each) for each in self.host.find_tools(set())]
+
+    def use(self, name, parameters):
+        return [{"type": "text", "text": shortened(json.dumps(self.host.call(name, parameters), ensure_ascii=False, separators=(",", ":")))}]
+
+    def answer(self, method, parameters):
+        answer = super().answer(method, parameters)
+        if method == "initialize":
+            answer["instructions"] = "The projects that are open in the windows of NextEditor."
+        return answer
+
+
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -371,8 +406,8 @@ def send(message):
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    names = [each for each in sys.argv[1:] if each not in ("--inside", "--looks")]
-    server = Server(names[0] if names else None, inside="--inside" in sys.argv, looks="--looks" in sys.argv)
+    names = [each for each in sys.argv[1:] if each not in ("--inside", "--looks", "--host-only")]
+    server = HostServer() if "--host-only" in sys.argv else Server(names[0] if names else None, inside="--inside" in sys.argv, looks="--looks" in sys.argv)
     for line in sys.stdin:
         if not line.strip():
             continue

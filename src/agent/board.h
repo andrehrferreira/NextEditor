@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
@@ -15,6 +16,8 @@ struct RunningAgent;
 
 /// Name of the tab.
 inline constexpr std::string_view kBoardDocument = "Board";
+/// Begins the message with the answers of the person.
+inline constexpr std::string_view kBoardAnswers = "My answers on the board:";
 
 /// Something that goes on now, in words that the person understands.
 struct BoardWork {
@@ -45,6 +48,8 @@ struct BoardItem {
     bool isSent = false;
     /// When its words came to the screen, so that a click for what was there before answers nothing.
     double since = 0;
+    /// The editor asks this and takes the answer. The conversation cannot change it.
+    bool isOfEditor = false;
 };
 
 /// A line that a conversation adds, such as a number that it follows.
@@ -63,6 +68,8 @@ struct BoardPart {
     std::vector<BoardItem> waiting;
     std::vector<std::string> queue;
     std::vector<BoardLine> lines;
+    /// Lines of the editor about the steps. Not kept.
+    std::vector<BoardLine> steps;
 };
 
 /// What goes on, what waits for the person, and what comes next, for the conversations of this window. Which agents work is
@@ -72,6 +79,8 @@ public:
     /// The file of this folder, in the data of the editor and never in the project. Empty keeps nothing. A window that is
     /// `driven` by steps shows the board and takes no answer.
     void Open(std::filesystem::path file, bool isDriven);
+    /// Steps press the buttons, with the accounts of the person.
+    bool IsDriven() const { return m_isDriven; }
     /// Gives the answers to their conversations, and keeps what changed.
     void Update(App& app);
     /// Writes what is not in the file yet, before the window ends.
@@ -82,10 +91,29 @@ public:
 
     /// What this conversation put here. Null for nothing.
     BoardPart* PartOf(const App& app, const Conversation& chat);
+    /// It asked the person something here that has no answer yet.
+    bool Waits(const App& app, const Conversation& chat);
     /// The parts whose conversations are open, in the order of their tabs.
     std::vector<BoardPart*> Parts(const App& app);
     /// How many things have no answer yet.
     size_t Waiting(const App& app);
+    /// The conversations that stand still with work left. The conversations keep that, and the board only shows it.
+    static std::vector<Conversation*> Stuck(const App& app);
+
+    // ─── A question with which a conversation rests ──────────────────────
+    /// Puts it here, with "text" and what else one of `waiting` has. The same one again stays as it is. Throws as Change.
+    /// The list of the conversation does not take it away: its answer does, or other words of the person.
+    /// One that the conversation put here itself and that has no answer stands for it: the same options, and the same text too when they are as short as Yes and No. It gets the picture when it has none. Gives the text of that one, else nothing.
+    std::string AskOfWork(const App& app, const Conversation& chat, Json question);
+    void WithdrawOfWork(const App& app, const Conversation& chat);
+
+    // ─── What the editor itself asks ─────────────────────────────────────
+    /// A question of the editor beside this conversation. The same id again asks afresh. Its id begins with "step:".
+    void AskOfEditor(const App& app, const Conversation& chat, BoardItem item);
+    void Withdraw(std::string_view id);
+    /// Id and answer of each question of the editor that the person answered. They leave the board.
+    std::vector<std::pair<std::string, std::string>> TakeAnswersOfEditor();
+    void ShowSteps(const App& app, const Conversation& chat, std::vector<BoardLine> lines);
 
     // ─── Only for the page, where the person clicks ──────────────────────
     /// The answer goes out a moment later, with the others of that moment. Another answer takes the place of the one before.
@@ -94,6 +122,8 @@ public:
     void Changed() { m_hasChanged = true; }
 
 private:
+    /// Makes the part when there is none.
+    BoardPart& PartFor(const App& app, const Conversation& chat);
     void Send(App& app);
     void Save();
 

@@ -1,6 +1,20 @@
 # The assistant "Jarvis"
 
-Not built yet. It is a part of the [host](nexthost.md), which has the messages and says who writes which files.
+Built: the bar (`src/bar/`) with the open windows and what each conversation does, a press that brings one to the front, Esc and the buttons - and + (`assistant.zoom`), the part of the host that keeps it alive (`src/nexthost/assistant/jarvis.cpp`), the typed talk (`talk.cpp`), the words that need no model (`words.cpp`) and the orders that wait on the bar (`orders.cpp`). Both switches are off by default: `host.enabled` and `assistant.enabled`. Not built: `take_order` in the window (so Send says that the window takes no order), questions on the bar, news by itself, the shortcut and the voice.
+
+As it is built now, where the rest of this spec says more:
+
+- The text of the talk is in the memory of the host only: the last 12 lines, none on the disk and none in the log. A host that is replaced loses them, and the orders that wait.
+- Every order waits for Send or its Enter, or "confirma" and the project. The order that goes by itself after 2 seconds comes later (1.6).
+- At most 5 orders wait, and the first is on the bar. The words are those of this talk: a fresh start forgets the numbers of the sentences.
+- `show` opens no folder of a window that is closed. That comes later (1.5).
+- The assistant gets no tool that spends money: `generate_image`, `generate_3d`, `generate_sound`, `generate_speech`, `ask_model`, `judge` and `job` are refused to its role.
+- A talk keeps its account while an open window knows it. With no window open, no account is known and the bar says so. No change of account by itself yet.
+- The notes are not in the settings page yet.
+
+What it costs: nothing until the person writes, and no processor at rest. The bar sleeps until the host answers `bar_state`, which waits until something that is on the bar changes. One sentence is one request to the model of `assistant.model` on the account of the person. An **estimate** from the number of letters (4 for a token), not measured with Claude Code: the system prompt has about 200 tokens and the 8 tools about 600, the lines of the windows at most 250 more, so a first answer reads about 1,000 tokens and writes less than 100. A tool is one more request, and `last_answer` adds at most 500 tokens. Each request reads the talk before it again, which is why it starts afresh after 20 answers or 10 minutes. What Claude Code adds of its own is not counted. `status` has the real numbers in `talk.tokens`. `nexteditor --bar-state <file>` draws the bar from a file, for the checks (`tests/test_assistant.py`).
+
+It is a part of the [host](nexthost.md), which has the messages and says who writes which files.
 
 ## Goal
 
@@ -86,8 +100,8 @@ The program draws them on the bar from the `report` of the window, with the word
 |---|---|
 | Which | `assistant.model`, `haiku` to begin with: today Claude Haiku 5.5, at $0.10 and $0.50 for a million tokens read and written, up to 100 thousand in a request ([prices](https://platform.claude.com/docs/en/about-claude/pricing)) |
 | How | The `claude` program, as every conversation, and only with the tools below: `--tools ""`, `--strict-mcp-config`, a short `--system-prompt`, no settings of a project |
-| Account | `assistant.account`. To begin with, the one with the most room of those that are on |
-| Limit of the account | The next account, when the person turned on the change by itself. If not, or if there is none: the bar says it. Windows, questions and confirmations go on, because they need no model |
+| Account | `assistant.account`, by its name. Empty: the one in use in the window that the person had in front last |
+| Limit of the account, or its login is lost | The bar says it (the change to the next account is not built). Windows, questions and confirmations go on, because they need no model |
 | Later | Another model of the [services](ai-services.md) when no account of Claude has room |
 
 **Small and cheap.** Each request carries one line for each window, made by the program from the reports, at most 1 KB, so most questions need no tool. The talk starts afresh after 10 minutes without a word or 20 exchanges; the process ends with it. Then it knows only its notes: `assistant/notes.md`, at most 4 KB, written with `remember` when the person asks, and shown in the settings, where the person changes them.
@@ -100,10 +114,10 @@ The program draws them on the bar from the `report` of the window, with the word
 |------|------|
 | `windows` | What each window is doing, with agents, tokens, account and open question |
 | `last_answer(project, session)` | The end of the last answer, at most 4000 letters |
-| `news(since)` | Events since a time |
+| `news(minutes)` | What happened in the last minutes, 60 to begin with, at most 20 events |
 | `tell(project, session, sentences, note)` | An order of the person, by the rule above |
-| `show(project, session)` | Brings the window to the front, or opens the folder, only of those that were open before |
-| `show_question(project)` | Puts the question on the bar |
+| `show(project, session)` | Brings the window to the front. Opening the folder of a closed one is not built |
+| `show_question(project)` | Puts the question on the bar (not built) |
 | `remember(text)`, `forget(text)` | Its notes |
 | `services` | Credit and jobs |
 
@@ -143,7 +157,7 @@ microphone ──► name ──► speech ends ──► text ──► host �
 - The library and the models are not in the repository. The person turns the voice on, sees the size and the licences, and the editor downloads them with a known SHA-256 to `voice/` of the user profile.
 - The name is set to be found easily, and the text has to begin with it too. Otherwise what was heard is forgotten and nothing is shown.
 - The model of text is loaded when the name is heard and leaves the memory after 5 minutes. Its page asks for 2 GB of memory at least.
-- The sound is in memory only, at most 30 seconds, and is written over. No file, no log, and no setting to keep it. The **text** of the talk is kept for a day, and can be erased.
+- The sound is in memory only, at most 30 seconds, and is written over. No file, no log, and no setting to keep it. The **text** of the talk stays in the memory of the host, and none of it is written to the disk.
 - While it speaks, only its name stops it, and nothing that it says itself counts as said by the person.
 
 **Not confirmed, to be measured before the voice is on by default:** how often "Jarvis" with an accent of Brazil is missed, and how often it wakes for nothing in a day with games and calls; CPU while it waits (goal: under 1% of all) and time from the end of the sentence to the text (goal: under 1.5 s), also with a build that takes every core; the licence of the keyword model; a build of sherpa-onnx without espeak-ng.

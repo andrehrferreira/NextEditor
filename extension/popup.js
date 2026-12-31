@@ -28,6 +28,6 @@ at("give").onclick = () => change("give", {tab: now.tab.id});
 at("takeBack").onclick = () => change("takeBack", {tab: now.tab.id});
 at("useFiles").onclick = () => change("useFiles");
 at("settings").onclick = () => chrome.runtime.openOptionsPage();
-chrome.storage.onChanged.addListener(changes => ("isStopped" in changes || "offeredFiles" in changes) && show());
+chrome.storage.onChanged.addListener(changes => ["isStopped", "offeredFiles", "isConnected", "problem"].some(name => name in changes) && show());
 await ask("connect");
 show();

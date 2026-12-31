@@ -60,7 +60,10 @@ std::string UnregisterMenu(const std::wstring& classes) {
     return problem ? problem.message() : "";
 }
 
-bool HasMenu(const std::wstring& classes) { return StartsThisProgram(EntryIn(classes)); }
+/// A double click on a .next-workspace opens nothing here yet, and "next <file>" does. So there is nothing to offer.
+std::string RegisterWorkspaces(const fs::path&, const std::wstring&) { return ""; }
+std::string UnregisterWorkspaces(const std::wstring&) { return ""; }
+bool OpensWorkspaces(const std::wstring&) { return true; }
 
 std::string AddToPath(const fs::path& folder, const std::wstring& variables) {
     const fs::path link = LinkIn(variables), command = fs::absolute(folder) / kCommand;
@@ -81,6 +84,20 @@ std::string RemoveFromPath(const fs::path& folder, const std::wstring& variables
     if (!link.empty() && fs::is_symlink(link, problem) && fs::read_symlink(link, problem) == command) fs::remove(link, problem);
     else problem.clear();
     return problem ? problem.message() : "";
+}
+
+std::string Register(const Registration& registration) {
+    const std::string problem = RegisterMenu(registration.icon, registration.classes);
+    return problem.empty() ? AddToPath(registration.commands, registration.variables) : problem;
+}
+
+std::string Unregister(const Registration& registration) {
+    const std::string problem = UnregisterMenu(registration.classes);
+    return problem.empty() ? RemoveFromPath(registration.commands, registration.variables) : problem;
+}
+
+bool IsRegistered(const Registration& registration) {
+    return StartsThisProgram(EntryIn(registration.classes)) && IsOfAnEditor(LinkIn(registration.variables), fs::absolute(registration.commands) / kCommand);
 }
 
 } // namespace next

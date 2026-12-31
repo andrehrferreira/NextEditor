@@ -14,7 +14,7 @@
 - [ ] 1.6 The table, with off, only count and on; one week with only count — built (python/nexteditor_model.py, test_model_table, two real runs); open: the week with only count, which begins with the release that has it
 - [ ] 1.7 Going up to a stronger model after two failures, with the brief and the error
 - [ ] 1.8 Measure of accepted pieces of work, and the page before and after
-- [ ] 1.9 judge for the tasks that fit two lines, after judge exists in phase4_ai-services
+- [ ] 1.9 judge for the tasks that fit two lines, after judge exists in phase4_ai-services — open: judge exists since phase4_ai-services 1.8, so nothing holds this back
 
 ## 2. Tail (docs + tests — check or waive with tailWaiver)
 - [ ] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits)

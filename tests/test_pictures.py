@@ -570,9 +570,10 @@ class DiskTest(PictureTest):
         self.put("two.txt", "two")
         self.open(png(8000, 6000))  # 192 MB of pixels
         self.wait_status("8000 x 6000")
+        opened = self.memory()
         self.editor.close_document(path="one.png")
         self.editor.open(path="two.txt")
-        wait_until(lambda: self.memory() < 192 << 20, 20, "the memory of the picture never went back")
+        wait_until(lambda: self.memory() < opened - (192 << 20), 20, "the memory of the picture never went back")
 
     def memory(self):
         """Memory that only this editor has, in bytes."""

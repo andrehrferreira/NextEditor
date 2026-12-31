@@ -61,6 +61,7 @@ void Remote::Begin(const std::shared_ptr<RemoteRequest>& request) {
         pending->call.parameters = message.value("parameters", Json::object());
         pending->call.client = message.value("client", "Script");
         pending->call.process = request->process;
+        pending->call.conversation = message.value("conversation", "");
         pending->arrived = ImGui::GetTime();
         CheckParameters(*operation, pending->call.parameters);
         if (operation->effect != RemoteEffect::Reads) WriteLog("info", "Remote", pending->call.client + " asks for " + name);

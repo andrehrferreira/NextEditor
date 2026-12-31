@@ -8,6 +8,7 @@
 #include "platform/agent_ceiling.h"
 #include "platform/files.h"
 #include "platform/host.h"
+#include "settings/settings.h"
 #include "terminal/terminal.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
@@ -91,9 +92,9 @@ void DrawRecentMenu(App& app) {
 void DrawMenus(App& app) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(2 * metric::kMargin) - Px(metric::kGap), ImGui::GetStyle().ItemSpacing.y));
     if (BeginBarMenu("File")) {
-        Entries(app, {"file.open", "file.open-folder"});
+        Entries(app, {"file.new", "file.new-window", "", "file.open", "file.open-folder", "file.open-workspace"});
         DrawRecentMenu(app);
-        Entries(app, {"", "file.save", "file.save-all", "", "file.close", "file.reopen", "", "tools.settings", "", "app.restart", "file.exit"});
+        Entries(app, {"", "file.save-workspace", "", "file.save", "file.save-as", "file.save-all", "", "file.close", "file.close-folder", "file.reopen", "", "tools.settings", "", "app.restart", "file.exit"});
         ImGui::EndMenu();
     }
     if (BeginBarMenu("Edit")) {
@@ -168,6 +169,7 @@ void DrawWindowButtons(Host& host, float height) {
     if (ImGui::Button(icon::kMinus, {width, height})) host.Minimize();
     ImGui::SameLine();
     if (ImGui::Button(host.IsMaximized() ? icon::kCopy : icon::kSquare, {width, height})) host.ToggleMaximize();
+    NameItem(host.IsMaximized() ? "Restore" : "Maximize");
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(196, 43, 28, 255));
     if (ImGui::Button(icon::kX, {width, height})) host.RequestClose();
@@ -219,10 +221,32 @@ bool StatusButton(const char* id, const std::string& text, const std::string& to
     return pressed;
 }
 
-size_t CountProblems(const App& app) {
+/// The release that GitHub has, for as long as it is not installed. Not the same as a new build of this computer.
+void DrawUpgrade(App& app) {
+    const Release* release = app.releases.Found();
+    if (!release) return;
+    const bool isDownloading = app.releases.IsDownloading();
+    const std::string text = isDownloading ? std::format("Downloading {}: {:.0f}%", release->version, app.releases.Progress() * 100) : "Upgrade to " + release->version;
+    const std::string news = release->news.empty() ? "" : "\n\nWhat is new in " + release->version + ":\n\n" + release->news;
+    const std::string detail = std::format("Click to download {} MB from GitHub and install it. The windows close and open again with everything in them{}", (release->size >> 20) + 1, news);
+    ImGui::PushStyleColor(ImGuiCol_Button, brand::kBlue);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brand::kViolet);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE);
+    const bool isPressed = ImGui::Button((Labeled(icon::kDownload, text) + "###upgrade").c_str());
+    ImGui::PopStyleColor(3);
+    NameItem(text);
+    // Above the button: where the tip would go by itself it covers the text, and with it how much has come.
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y - Px(6)}, ImGuiCond_Always, {0, 1});
+    Tooltip(detail.c_str());
+    ImGui::SameLine(0, Px(6));
+    if (isPressed && !isDownloading) RunCommand(app, "app.upgrade");
+}
+
+/// Errors, or warnings.
+size_t CountProblems(const App& app, ProblemLevel level) {
     size_t count = 0;
     for (const Document& document : app.documents)
-        if (const CodeEditor* code = dynamic_cast<const CodeEditor*>(document.editor.get())) count += code->Problems().size();
+        if (const CodeEditor* code = dynamic_cast<const CodeEditor*>(document.editor.get())) count += static_cast<size_t>(std::ranges::count(code->Problems(), level, &CodeProblem::level));
     return count;
 }
 
@@ -234,22 +258,46 @@ std::string RoomOf(const Account& account) {
     return fullest ? std::format("{:.0f}% used", fullest->used * 100) : "";
 }
 
+/// Each limit on a line of its own, and when they were read.
+std::string LimitLines(const std::vector<AccountLimit>& limits, int64_t readAt, bool isAsking) {
+    std::string lines;
+    for (const AccountLimit& limit : limits) {
+        const bool isOver = limit.returns && limit.returns <= Now();
+        lines += std::format("\n{}: {:.0f}% used", LimitName(limit.kind), isOver ? 0.0 : std::clamp(limit.used, 0.0, 1.0) * 100);
+        if (limit.returns && !isOver) lines += ", starts again " + ClockText(limit.returns);
+    }
+    if (isAsking) lines += "\nAsking for the limits...";
+    else if (readAt) lines += Now() - readAt < 60 ? "\nRead now" : "\nRead " + AgoText(readAt) + " ago";
+    return lines;
+}
+
 std::string AccountTip(const Account& account) {
     std::string tip = "Account of Claude Code in this project: " + account.name;
     if (!account.detail.empty()) tip += "\n" + account.detail;
-    for (const AccountLimit& limit : account.limits) {
-        const bool isOver = limit.returns && limit.returns <= Now();
-        tip += std::format("\n{}: {:.0f}% used", LimitName(limit.kind), isOver ? 0.0 : std::clamp(limit.used, 0.0, 1.0) * 100);
-        if (limit.returns && !isOver) tip += ", starts again " + ClockText(limit.returns);
-    }
-    if (account.isAskingUsage) tip += "\nAsking for the limits...";
-    else if (account.limitsRead) tip += Now() - account.limitsRead < 60 ? "\nRead now" : "\nRead " + AgoText(account.limitsRead) + " ago";
-    return tip + "\n\nClick to go on with another account";
+    return tip + LimitLines(account.limits, account.limitsRead, account.isAskingUsage) + "\n\nClick to go on with another account";
 }
 
-/// The account of the project of this window, as "Claude: work · Team · 55%", and a menu to change it.
+/// The account of the conversation that is shown, as "Claude: work · Team · 55%", and a menu to change it.
 void DrawAccountStatus(App& app) {
     Assistant& assistant = app.chat;
+    if (const Conversation& shown = assistant.Active(); shown.ProviderId() != "claude") { // an account of Claude has nothing to do with this one
+        const ProviderAccount account = assistant.shared.providerAccounts.Active(shown.ProviderId());
+        std::string text = shown.ProviderName() + (account.id.empty() ? "" : ": " + account.name), tip = "This conversation is with " + shown.ProviderName();
+        bool warns = false;
+        if (const auto usage = assistant.planUse.find(shown.ProviderId() + "/" + account.id); usage != assistant.planUse.end()) {
+            const PlanUsage& plan = usage->second;
+            if (const std::string used = plan.Text(); !used.empty()) text += " \u00b7 " + used;
+            if (!plan.Plan().empty()) tip += "\nPlan: " + plan.Plan();
+            tip += LimitLines(plan.Limits(), plan.ReadAt(), plan.IsAsking());
+            if (!plan.Problem().empty()) tip += "\n" + plan.Problem();
+            warns = plan.IsNearlyFull();
+        }
+        if (warns) ImGui::PushStyleColor(ImGuiCol_Text, color::kGold);
+        const bool opens = StatusButton("account", Labeled(icon::kUser, text), tip + "\n\nClick to see the accounts");
+        if (warns) ImGui::PopStyleColor();
+        if (opens) assistant.ShowAccounts(app);
+        return NameItem("Account in use");
+    }
     if (assistant.shared.program.empty()) return;
     Accounts& accounts = assistant.shared.accounts;
     const Account& used = assistant.Shown();
@@ -280,8 +328,9 @@ void DrawAccountStatus(App& app) {
         if (!account->detail.empty()) Tooltip(account->detail.c_str());
         ImGui::PopID();
     }
-    static std::string typed;
+    static std::string typed, typedOfRouter;
     DrawOtherModels(app, assistant, typed);
+    DrawRouterModels(app, assistant, typedOfRouter);
     ImGui::Separator();
     const bool showsAll = MenuEntry("Accounts and limits...", icon::kUsers);
     ImGui::EndPopup();
@@ -314,6 +363,25 @@ void DrawPluginStatus(App& app, float room) {
     }
 }
 
+/// The one program for all the windows. Nothing while the person does not want it.
+void DrawHostStatus(App& app) {
+    const HostLink::State state = app.link.Now();
+    if (state == HostLink::State::Stopped) {
+        const bool starts = StatusButton("host", Labeled(icon::kTriangleAlert, "Host stopped"), app.link.Problem() + ". The assistant and the AI services wait for it. Click to start it again");
+        NameItem("Host stopped");
+        if (starts) app.link.StartAgain();
+    } else if (state == HostLink::State::Looking) {
+        StatusButton("host", Labeled(icon::kSparkles, "Host starts"), "The host is being started. The assistant and the AI services wait for it");
+        NameItem("Host starts");
+    } else if (state == HostLink::State::On) {
+        const bool hasBar = GetSettings().On("assistant.enabled");
+        const bool isPressed = StatusButton("host", Labeled(icon::kSparkles, hasBar ? "Assistant" : "Host"), hasBar ? "The host runs. Click for the bar of the assistant" : "The host runs, for the AI services of all the windows. The bar of the assistant is off. Click for the settings, which have it under Assistant");
+        NameItem(hasBar ? "Show the assistant" : "Host runs");
+        if (isPressed && hasBar) app.link.ShowBar();
+        else if (isPressed) RunCommand(app, "tools.settings");
+    }
+}
+
 void DrawStatusBar(App& app) {
     const float height = Px(metric::kStatusBar), row = Px(metric::kRow);
     if (BeginBar("##status", ImGuiDir_Down, height, {Px(metric::kMargin), 0})) {
@@ -331,18 +399,16 @@ void DrawStatusBar(App& app) {
         if (const int64_t until = app.ssh.Expires()) {
             if (StatusButton("ssh", Labeled(icon::kLockKeyholeOpen, "SSH " + ClockText(until)), "SSH key unlocked for git until " + ClockText(until) + ". Click to lock it")) RunCommand(app, "ssh.lock");
         } else if (app.ssh.IsOpen() && StatusButton("ssh", icon::kLockKeyhole, "SSH keys locked: git asks for the passphrase. Click to unlock one")) RunCommand(app, "ssh.unlock");
-        if (StatusButton("problems", Labeled(icon::kCircleX, std::to_string(CountProblems(app))), TitleWithKeys("panel.problems"))) RunCommand(app, "panel.problems");
+        std::string counts = Labeled(icon::kCircleX, std::to_string(CountProblems(app, ProblemLevel::Error)));
+        if (const size_t warnings = CountProblems(app, ProblemLevel::Warning)) counts += "  " + Labeled(icon::kTriangleAlert, std::to_string(warnings));
+        if (StatusButton("problems", counts, TitleWithKeys("panel.problems"))) RunCommand(app, "panel.problems");
         DrawAccountStatus(app);
         if (const std::string& used = GetAgentCeiling().Text(); !used.empty()) {
             const bool opens = StatusButton("agent-cpu", used, std::string("What the agents of all the windows use of the processors of this computer, with the programs that they start") + kSystemWords.agentLimit);
             NameItem(used);
             if (opens && *kSystemWords.agentLimit) RunCommand(app, "tools.settings");
         }
-        if (app.link.Now() == HostLink::State::Stopped) {
-            const bool starts = StatusButton("host", Labeled(icon::kTriangleAlert, "Host stopped"), app.link.Problem() + ". The assistant and the AI services wait for it. Click to start it again");
-            NameItem("Host stopped");
-            if (starts) app.link.StartAgain();
-        }
+        DrawHostStatus(app);
         if (const int programs = app.remote.Clients())
             StatusButton("programs", Labeled(icon::kPlug, programs == 1 ? "1 program" : std::format("{} programs", programs)), "Scripts and agents that can control this editor now");
         if (app.updates.HasNew()) {
@@ -350,6 +416,7 @@ void DrawStatusBar(App& app) {
             if (StatusButton("update", Labeled(icon::kRotateCcw, "Restart to update"), "There is a new build of the editor. Everything that is open comes back")) RunCommand(app, "app.restart");
             ImGui::PopStyleColor();
         }
+        DrawUpgrade(app);
         const std::string status = app.CurrentEditor() ? app.CurrentEditor()->Status() : "";
         DrawPluginStatus(app, ImGui::CalcTextSize(status.c_str()).x + Px(6));
         ImGui::AlignTextToFramePadding();
@@ -377,7 +444,7 @@ void DrawStartPage(App& app) {
         ImGui::Image(reinterpret_cast<ImTextureID>(logo->view), {side, side});
         ImGui::Dummy({0, Px(16)});
     }
-    constexpr const char* kCommands[] = {"view.commands", "view.files", "file.open-folder", "panel.terminal", "agent.focus"};
+    constexpr const char* kCommands[] = {"file.new", "file.open", "file.open-folder", "file.new-window", "view.commands", "view.files", "panel.terminal", "agent.focus"};
     for (const char* id : kCommands) {
         const Command* command = FindCommand(id);
         const std::string keys = KeysText(*command);

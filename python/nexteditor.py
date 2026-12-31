@@ -195,6 +195,7 @@ class Editor:
     def __init__(self, process, client="Python"):
         self.process = process
         self._client = client
+        self.conversation = ""  # id of the one whose own server this is, which starts agents
         self.keeps = []  # after status: the conversations whose programs go on without this window
         self._pipe = self._open()
 
@@ -215,7 +216,10 @@ class Editor:
         """Asks for an operation by its name, and returns what it answers."""
         parameters = {name: value for name, value in parameters.items() if value is not None}
         was_asked = False
-        line = json.dumps({"method": operation, "client": self._client, "parameters": parameters}, ensure_ascii=False).encode() + b"\n"
+        asked = {"method": operation, "client": self._client, "parameters": parameters}
+        if self.conversation:
+            asked["conversation"] = self.conversation
+        line = json.dumps(asked, ensure_ascii=False).encode() + b"\n"
         try:
             while line:
                 line = line[self._pipe.write(line):]

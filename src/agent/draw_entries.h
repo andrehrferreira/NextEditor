@@ -95,12 +95,14 @@ private:
     static bool IsTurn(const ChatEntry& entry, EntryShow show) { return show == EntryShow::Work && entry.kind == ChatEntry::Kind::Person; }
     void DrawTurn(const ChatEntry& entry, float width, size_t index);
     /// `isEnd` is that of a message, or of the whole answer to one.
-    bool IsMeasured(const ChatEntry& entry, float width, bool isEnd) const;
-    void KeepHeight(ChatEntry& entry, float width, float height, bool isEnd) const;
+    bool IsMeasured(const ChatEntry& entry, float width, bool isEnd, const std::string& speaker) const;
+    void KeepHeight(ChatEntry& entry, float width, float height, bool isEnd, const std::string& speaker) const;
     float KnownHeight(const ChatEntry& entry) const;
     /// If the entry in this row is the last of what was said to one message.
     static bool IsEnd(const std::vector<EntryRow>& rows, size_t row, bool isWorking);
-    void DrawOne(ChatEntry& entry, float width, size_t index, bool isEnd);
+    /// Who did this step, when it is not who did the one before. Empty for no name over it.
+    std::string SpeakerOf(const std::vector<EntryRow>& rows, size_t row) const;
+    void DrawOne(std::vector<ChatEntry>& entries, const EntryRow& row, float width, bool isEnd, const std::string& speaker);
     void DrawPerson(ChatEntry& entry, float width, size_t index);
     void DrawThinking(ChatEntry& entry, float width);
     /// One line with who sent it, which opens the whole message.
@@ -121,6 +123,10 @@ private:
     void DrawMore(ChatEntry& entry, size_t hidden);
     /// With faces, that of who did the step in place of the dot.
     void DrawDot(const EntryRow& row, bool isFirst, bool isLast, float top, float bottom);
+    /// The button that copies something that was said, in its corner while the mouse is over it.
+    void DrawCopy(const ChatEntry& entry, ImVec2 from, ImVec2 to);
+    /// Under the whole answer to a message: the button that copies all of it, and the time.
+    void DrawAnswerEnd(const std::vector<ChatEntry>& entries, size_t index);
     /// Buttons of a message, while the mouse is over it.
     void DrawPersonTools(const ChatEntry& entry, ImVec2 from, ImVec2 to, size_t index);
     void Prepare(ChatEntry& entry) const;

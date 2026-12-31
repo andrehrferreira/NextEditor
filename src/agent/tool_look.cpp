@@ -193,7 +193,8 @@ void OpenLink(App& app, const std::string& link) {
     if (const size_t mark = path.find("#L"); mark != std::string::npos) line = std::atoi(path.c_str() + mark + 2), path.resize(mark);
     if (const size_t mark = path.rfind(':'); mark != std::string::npos && mark > 1 && mark + 1 < path.size() && std::isdigit(static_cast<unsigned char>(path[mark + 1]))) line = std::atoi(path.c_str() + mark + 1), path.resize(mark);
     std::error_code problem;
-    const fs::path file = Whole(app, path);
+    fs::path file = Whole(app, path);
+    if (const std::string plain = Decoded(path); !fs::exists(file, problem) && IsUtf8(plain)) file = Whole(app, plain);
     if (!fs::exists(file, problem)) return app.Notify(LogLevel::Warning, "Agent", path + " was not found");
     if (fs::is_directory(file, problem)) return app.host.OpenFolder(file);
     app.OpenText(ShortPath(app, PathText(file)), line);

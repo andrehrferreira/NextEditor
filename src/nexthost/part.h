@@ -75,15 +75,27 @@ struct HostConversation {
     std::optional<HostQuestion> question;
 };
 
+/// A login of Claude Code that a window knows. Only its name and its folder: what is in the folder belongs to that program.
+struct HostAccount {
+    std::string name;
+    /// Empty is the one that Claude Code uses by itself.
+    std::string folder;
+    /// The one of the project of that window.
+    bool isUsed = false;
+};
+
 /// A window as it last reported.
 struct HostWindow {
     unsigned long process = 0;
     std::string build = {};
     std::string folder = {};
     std::string project = {};
-    bool isInFront = false;
     std::vector<HostConversation> conversations = {};
-    /// All of what it said, also what is not above.
+    /// Not in `report`, which every agent can read.
+    std::vector<HostAccount> accounts = {};
+    /// When the person last had it in front, by SteadySeconds. 0 is never.
+    double frontAt = 0;
+    /// The rest of what it said, also what is not above.
     Json report = Json::object();
 };
 
@@ -152,8 +164,13 @@ public:
     virtual std::filesystem::path Store(std::string_view part) const = 0;
     /// The editor that this host belongs to, to start its bar. The files that come with it are in the same folder.
     virtual std::filesystem::path Editor() const = 0;
+    /// Arguments for a program of the editor that a part starts for this host: the store, the values given with --set, and in a
+    /// check that nobody sees it and with whom it ends.
+    virtual std::vector<std::string> EditorArguments() const = 0;
     /// This is the host of a check, so nothing that it starts shows itself or uses what the person has.
     virtual bool IsHidden() const = 0;
+    /// Claude Code of this computer, or in a check only the one that the check gave. Empty when there is none.
+    virtual std::filesystem::path Claude() const = 0;
     /// A switch gives 0 or 1. A name that is not in settings/editor-default.json throws.
     virtual double Setting(std::string_view name) const = 0;
     virtual std::string SettingText(std::string_view name) const = 0;

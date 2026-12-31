@@ -61,13 +61,13 @@ public:
     Labelled& operator=(const Labelled&) = delete;
 };
 
-ImU32 ColorOr(const ModArguments& given, size_t index, ImU32 standard) { return IsNone(given[index]) ? standard : ToColor(given[index]); }
+ImU32 TextColorOf(const ModArguments& given, size_t index) { return IsNone(given[index]) ? color::kText : ToColor(given[index]); }
 
 // ─── In a panel ─────────────────────────────────────────────────────────────
 
 PyRef Text(const ModArguments& given) {
     InPanel();
-    ImGui::PushStyleColor(ImGuiCol_Text, ColorOr(given, 1, color::kText));
+    ImGui::PushStyleColor(ImGuiCol_Text, TextColorOf(given, 1));
     ImGui::TextWrapped("%s", given.Text(0).c_str());
     ImGui::PopStyleColor();
     return None();
@@ -224,7 +224,7 @@ float TextSizeOf(const ModArguments& given, size_t index) { return std::clamp(gi
 
 PyRef TextAt(const ModArguments& given) {
     const std::string text = given.Text(2);
-    Canvas()->AddText(nullptr, TextPx(TextSizeOf(given, 4)), ToScreen(given, 0), ColorOr(given, 3, color::kText), text.c_str());
+    Canvas()->AddText(nullptr, TextPx(TextSizeOf(given, 4)), ToScreen(given, 0), TextColorOf(given, 3), text.c_str());
     return None();
 }
 

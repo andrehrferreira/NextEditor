@@ -3,6 +3,7 @@
 #include "settings/settings.h"
 #include "ui/emoji_font.h"
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 
 namespace next {
@@ -18,19 +19,21 @@ float g_scale = 1;
 int g_version = -1;
 ImFont* g_faces[2] = {};
 
-/// Puts the icons into the face that was loaded last.
-void MergeIcons(const char* iconFont) {
-    if (!std::filesystem::exists(iconFont)) return;
-    ImFontConfig icons;
-    icons.MergeMode = true;
-    icons.ExtraSizeScale = metric::kIcon / metric::kLine;
-    icons.GlyphOffset = {0, kIconDrop};
-    icons.GlyphMinAdvanceX = metric::kIcon;
-    ImGui::GetIO().Fonts->AddFontFromFileTTF(iconFont, metric::kLine, &icons);
+/// Puts the icons of these files into the face that was loaded last.
+void MergeIcons(std::initializer_list<const char*> iconFonts) {
+    for (const char* iconFont : iconFonts) {
+        if (!std::filesystem::exists(iconFont)) continue;
+        ImFontConfig icons;
+        icons.MergeMode = true;
+        icons.ExtraSizeScale = metric::kIcon / metric::kLine;
+        icons.GlyphOffset = {0, kIconDrop};
+        icons.GlyphMinAdvanceX = metric::kIcon;
+        ImGui::GetIO().Fonts->AddFontFromFileTTF(iconFont, metric::kLine, &icons);
+    }
 }
 
 /// Loads a font of the system and merges the icons into it. Returns nullptr when the computer does not have it.
-ImFont* LoadFace(Face face, const char* iconFont) {
+ImFont* LoadFace(Face face, std::initializer_list<const char*> iconFonts) {
     const FontFile file = FindFont(face);
     if (!std::filesystem::exists(file.path)) return nullptr;
     ImFontConfig letters;
@@ -39,7 +42,7 @@ ImFont* LoadFace(Face face, const char* iconFont) {
     letters.GlyphExcludeRanges = kJoiner;
     ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(file.path.u8string().c_str()), metric::kLine, &letters);
     if (font) MergeSigns(font, file);
-    if (font) MergeIcons(iconFont);
+    if (font) MergeIcons(iconFonts);
     if (font) MergeEmoji(font);
     return font;
 }
@@ -112,11 +115,11 @@ void MergeSigns(ImFont* face, const FontFile& file) {
     face->OwnerAtlas->AddFontFromFileTTF(reinterpret_cast<const char*>(file.signs.u8string().c_str()), metric::kLine, &signs);
 }
 
-void LoadFonts(const char* iconFont) {
-    ImFont* fallback = LoadFace(Face::Text, iconFont);
-    if (!fallback) fallback = ImGui::GetIO().Fonts->AddFontDefault(), MergeIcons(iconFont); // a computer without any of them
+void LoadFonts(const char* iconFont, const char* logoFont) {
+    ImFont* fallback = LoadFace(Face::Text, {iconFont, logoFont});
+    if (!fallback) fallback = ImGui::GetIO().Fonts->AddFontDefault(), MergeIcons({iconFont, logoFont}); // a computer without any of them
     const auto load = [&](Face face) {
-        ImFont* font = LoadFace(face, iconFont);
+        ImFont* font = LoadFace(face, {iconFont, logoFont});
         return font ? font : fallback;
     };
     g_faces[0] = fallback;

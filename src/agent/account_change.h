@@ -5,7 +5,7 @@ namespace next {
 class App;
 class Assistant;
 
-/// Goes on with another account when Claude Code refuses a message for the limit of its own. Only for a person who
+/// Goes on with another account when Claude Code refuses a message for the limit of its own, or because its login is lost. Only for a person who
 /// turned it on, only with the accounts of their list, and once for each refusal, so it never goes around in circles.
 class AccountChange {
 public:

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -13,6 +14,7 @@ std::string MoveOnDisk(const std::filesystem::path& from, const std::filesystem:
 struct CopyWork {
     std::atomic<bool> isStopped = false;
     std::atomic<int> files = 0;
+    std::atomic<uint64_t> bytes = 0;
     /// Links to other folders are left out: what is behind them can be large, or the folder itself again.
     std::atomic<int> links = 0;
 };

@@ -5,9 +5,10 @@ Build first (zig build), then: python -m unittest test_session.py
 import json
 import os
 import signal
+import time
 import unittest
 
-from editor import FolderTest, wait_until
+from editor import FolderTest, nexteditor, wait_until
 
 CODE = "".join(f"line {number}\n" for number in range(1, 301))
 
@@ -35,6 +36,11 @@ class SessionTest(FolderTest):
         state = self.play_remembering("wait 5", "state", "run file.save", "wait 5")[0]
         self.assertEqual((state["lineText"], state["unsaved"]), ("new two", ["two.txt"]))
         self.assertEqual((self.folder / "two.txt").read_text(), "new two\n")
+
+    def test_text_without_a_file_comes_back_and_an_empty_one_does_not(self):
+        self.play_remembering("run file.new", "wait 5", "type new text", "wait 5", "run file.new", "wait 5")
+        state, = self.play_remembering("wait 5", "state")
+        self.assertEqual((state["documents"], state["unsaved"], state["lineText"]), (["untitled:Untitled-1"], ["untitled:Untitled-1"], "new text"))
 
     def test_text_that_was_not_saved_comes_back_behind_another_tab(self):
         self.play_remembering("open two.txt", "wait 5", "type new ", "wait 5", "open src/one.txt", "wait 5")
@@ -102,6 +108,118 @@ class SessionTest(FolderTest):
     def test_the_folder_goes_to_the_list_of_recent_ones(self):
         self.play_remembering()
         self.assertEqual(json.loads((self.store / "recent.json").read_text(encoding="utf-8")), [self.folder.as_posix()])
+
+
+LARGE = "".join(f"line {number} of a text that is too large to be written with the session each second\n" for number in range(1, 40_001))
+
+
+class LargeTextTest(FolderTest):
+    """A text over 1 MB that is not saved has a file of its own beside the session."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("large.txt", LARGE)
+        self.write("two.txt", "two\n")
+
+    def begin(self):
+        """An editor that ends at once with kill, as in a crash."""
+        editor = self.start()
+        self.kill = lambda: (os.kill(editor.process, signal.SIGTERM), wait_until(lambda: editor.process not in nexteditor.processes(), 10, "the editor did not end"))
+        return editor
+
+    def change(self, editor, words, path="large.txt"):
+        """Puts these words in the place of the first line."""
+        editor.change_code(path=path, changes=[{"old": editor.code(path=path, to=1)["text"].rstrip("\n"), "new": words}], show=True)
+
+    def text(self, editor, path="large.txt"):
+        return editor.read(path).removesuffix("\n")  # each line that comes has an end, also the last one
+
+    def texts(self):
+        return sorted((self.store / "sessions").glob("*.text"))
+
+    def session(self):
+        try:
+            return json.loads(next((self.store / "sessions").glob("*.json")).read_text(encoding="utf-8"))
+        except (StopIteration, PermissionError):
+            return {"tabs": []}  # none yet, or the editor puts the new one in its place at this moment
+
+    def named(self):
+        """The text in the file that the session names."""
+        for tab in self.session()["tabs"]:
+            if "unsavedFile" in tab:
+                return (self.store / "sessions" / tab["unsavedFile"]).read_text(encoding="utf-8")
+        return ""
+
+    def wait_named(self, words):
+        wait_until(lambda: self.named().startswith(words + "\n"), 10, f"no file has the text: {words}")
+
+    def test_the_whole_text_comes_back_after_a_crash_and_its_file_goes_away_with_saving(self):
+        editor = self.begin()
+        self.change(editor, "not saved")
+        self.wait_named("not saved")
+        self.assertNotIn("too large to be written", next((self.store / "sessions").glob("*.json")).read_text(encoding="utf-8"))
+        self.kill()
+        expected = LARGE.replace("line 1 of a text that is too large to be written with the session each second", "not saved", 1)
+        self.assertEqual((self.folder / "large.txt").read_text(encoding="utf-8"), LARGE)
+        editor = self.begin()
+        self.assertEqual(self.text(editor), expected)
+        self.kill()  # before or after the new window wrote a copy of its own
+        editor = self.begin()
+        self.assertEqual(self.text(editor), expected)
+        editor.save()
+        self.assertEqual((self.folder / "large.txt").read_text(encoding="utf-8"), expected)
+        wait_until(lambda: not self.texts(), 10, "the file of a text that was saved is still there")
+
+    def test_a_crash_in_the_middle_of_a_copy_leaves_a_whole_text(self):
+        for wait in (0, 0.3, 0.35):
+            editor = self.begin()
+            self.change(editor, f"first {wait}")
+            self.wait_named(f"first {wait}")
+            self.change(editor, f"second {wait}")
+            time.sleep(wait)
+            self.kill()
+            first, rest = self.text(self.begin()).split("\n", 1)
+            self.assertIn(first, (f"first {wait}", f"second {wait}"))
+            self.assertEqual(rest, LARGE.split("\n", 1)[1])
+            self.kill()
+
+    def test_a_window_that_closes_at_once_loses_nothing(self):
+        self.play_remembering("open large.txt", "wait 5", "type new ")
+        state = self.play_remembering("wait 5", "state")[0]
+        self.assertEqual((state["lineText"].split(" of ")[0], state["unsaved"]), ("new line 1", ["large.txt"]))
+
+    def test_the_file_goes_away_with_its_tab(self):
+        editor = self.begin()
+        self.change(editor, "not saved")
+        self.wait_named("not saved")
+        editor.close_document(path="large.txt", discard=True)
+        wait_until(lambda: not self.texts(), 10, "the file of a text that was closed is still there")
+
+    def test_a_write_that_is_refused_leaves_the_older_copy_and_says_so(self):
+        editor = self.begin()
+        self.change(editor, "older")
+        self.wait_named("older")
+        start, number = self.texts()[0].stem.rsplit("-", 1)
+        for i in range(int(number) + 1, int(number) + 40):
+            (self.store / "sessions" / f"{start}-{i}.text").mkdir()  # no file can take this name
+        self.change(editor, "newer")
+        self.change(editor, "small", path="two.txt")
+        wait_until(lambda: "A text that is not saved was not written" in str(editor.log(limit=500)), 20, "nobody says it")
+        wait_until(lambda: any(tab.get("unsaved") == "small\n" for tab in self.session()["tabs"]), 10, "the other text was not written")
+        self.wait_named("older")
+        self.kill()
+        editor = self.begin()
+        self.assertEqual((self.text(editor).split("\n", 1)[0], self.text(editor, "two.txt")), ("older", "small\n"))
+
+    def test_a_file_that_no_session_names_stays_for_some_days(self):
+        self.play_remembering()
+        start = next((self.store / "sessions").glob("*.json")).stem
+        fresh, old = (self.store / "sessions" / f"{start}.1-{birth}-1.text" for birth in ("8", "9"))
+        for each in (fresh, old):
+            each.write_text("the only copy", encoding="utf-8")
+        os.utime(old, (time.time() - 15 * 24 * 3600,) * 2)
+        self.play_remembering()
+        self.assertEqual(self.texts(), [fresh])
 
 
 if __name__ == "__main__":

@@ -43,7 +43,6 @@ SettingsEditor::SettingsEditor(App&) : m_reloads(GetSettings().Reloads()) { m_hi
 void SettingsEditor::BeginFrame(App&, float) {
     // The steps hold whole copies, so after another program changed a file they would undo that change too.
     if (m_reloads != GetSettings().Reloads()) m_history.emplace(GetSettings().layers), m_reloads = GetSettings().Reloads();
-    m_history->BeginFrame();
 }
 
 std::string SettingsEditor::State() const {
@@ -148,6 +147,7 @@ void SettingsEditor::DrawList(App& app) {
         ImGui::Spacing();
     }
     ImGui::EndDisabled();
+    if (!isSearching && sections[m_section].title == "Storage") app.storagePage.Draw(app);
     if (m_shown == 0) EmptyState(icon::kSearch, "No setting found", m_onlyChanged ? "Nothing was changed here" : "Try another word");
 }
 
@@ -163,6 +163,7 @@ void SettingsEditor::DrawSetting(App& app, const Setting& setting) {
     ImGui::TextUnformatted(setting.title.c_str());
     Tooltip(setting.id.c_str());
     if (!setting.detail.empty()) Muted(setting.detail.c_str());
+    if (setting.id == "updates.look" && !app.releases.WhyOff().empty()) ImGui::TextUnformatted(app.releases.WhyOff().c_str());
     DrawOrigin(setting);
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
@@ -177,8 +178,9 @@ void SettingsEditor::DrawSetting(App& app, const Setting& setting) {
     DrawControl(app, setting);
     if (IsChanged(setting)) {
         ImGui::SetCursorPos({from.x + width - Px(metric::kAction), from.y + Px(2)});
-        const std::string below = TextOf(setting, GetSettings().ValueIn(m_layer == SettingLayer::Project ? SettingLayer::Editor : SettingLayer::Default, setting));
-        if (IconButton("reset", icon::kRotateCcw, std::format("Go back to {}: {}", m_layer == SettingLayer::Project ? "the user" : "the default", below).c_str())) Reset(setting);
+        const SettingValue* shared = m_layer == SettingLayer::Project ? GetSettings().InWorkspace(setting) : nullptr;
+        const std::string below = TextOf(setting, shared ? *shared : GetSettings().ValueIn(m_layer == SettingLayer::Project ? SettingLayer::Editor : SettingLayer::Default, setting));
+        if (IconButton("reset", icon::kRotateCcw, std::format("Go back to {}: {}", shared ? "the workspace file" : m_layer == SettingLayer::Project ? "the user" : "the default", below).c_str())) Reset(setting);
     }
     ImGui::SetCursorPos({from.x, from.y + height});
     ImGui::Dummy({1, 0});
@@ -189,6 +191,7 @@ void SettingsEditor::DrawSetting(App& app, const Setting& setting) {
 void SettingsEditor::DrawOrigin(const Setting& setting) {
     if (m_layer == SettingLayer::Editor && GetSettings().Origin(setting.id) == SettingLayer::Project)
         Tinted(("This folder uses " + TextOf(setting, GetSettings().ValueIn(SettingLayer::Project, setting))).c_str(), color::kGold);
+    if (m_layer == SettingLayer::Project && !IsChanged(setting) && GetSettings().InWorkspace(setting)) Muted("From the workspace file");
     if (setting.type != SettingType::Keys) return;
     const std::string others = SameKeys(setting, GetSettings().Text(setting.id));
     if (!others.empty()) Tinted(("Same keys as " + others).c_str(), color::kGold);

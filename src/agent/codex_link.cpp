@@ -329,7 +329,10 @@ void CodexLink::OpenThread(const LinkStart& start, SessionCallback onSession, Mo
     SendRpc(method, std::move(params),
             [this, onSession = std::move(onSession), onModels = std::move(onModels), fallbackStart = start](const Json& msg) mutable {
                 if (msg.contains("error")) {
-                    if (fallbackStart.goesOn && !fallbackStart.session.empty()) {
+                    const bool wasOld = fallbackStart.goesOn && !fallbackStart.session.empty();
+                    // Nothing waits for a new one, so the old one stays the one of this conversation, and the next start or message tries it again.
+                    if (wasOld && m_waitingPrompts.empty()) return Fail("This conversation could not be opened again: " + TextOf(PartOf(msg, "error"), "message"));
+                    if (wasOld) {
                         fallbackStart.goesOn = false;
                         fallbackStart.session.clear();
                         OpenThread(fallbackStart, std::move(onSession), std::move(onModels));

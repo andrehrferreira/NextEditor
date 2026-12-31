@@ -58,8 +58,8 @@ ProgramResult Run(const ForgePrograms& programs, bool isGitLab, std::vector<std:
     if (program.empty()) return {};
     if (programs.isOff) return {1, "", isGitLab ? "glab is off in this window" : "gh is off in this window", false, false};
     if (!programs.script.empty()) arguments.insert(arguments.begin(), {"-X", "utf8", PathText(programs.script), isGitLab ? "glab" : "gh"});
-    static const std::wstring variables = VariablesWith({L"GH_HOST", L"GH_REPO", L"GH_DEBUG", L"DEBUG", L"GH_FORCE_TTY", L"GITLAB_HOST", L"GL_HOST", L"GITLAB_REPO", L"GITLAB_GROUP", L"GLAB_DEBUG_HTTP"},
-                                                        {L"GH_PROMPT_DISABLED=1", L"GH_NO_UPDATE_NOTIFIER=1", L"NO_PROMPT=1", L"GLAB_CHECK_UPDATE=false", L"NO_COLOR=1"});
+    const std::wstring variables = VariablesWith({L"GH_HOST", L"GH_REPO", L"GH_DEBUG", L"DEBUG", L"GH_FORCE_TTY", L"GITLAB_HOST", L"GL_HOST", L"GITLAB_REPO", L"GITLAB_GROUP", L"GLAB_DEBUG_HTTP"},
+                                                 {L"GH_PROMPT_DISABLED=1", L"GH_NO_UPDATE_NOTIFIER=1", L"NO_PROMPT=1", L"GLAB_CHECK_UPDATE=false", L"NO_COLOR=1"});
     return RunProgram(program, arguments, program.parent_path(), input, variables, mostOutput);
 }
 

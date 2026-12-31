@@ -22,10 +22,10 @@ std::vector<std::filesystem::path> In(const std::filesystem::path& folder);
 
 /// The reports that are there, the newest first.
 std::vector<CrashSummary> ListReports(const std::filesystem::path& reports);
-/// Deletes the oldest reports, so that at most this many stay, and at most this many bytes. The newest always stays. It deletes
+/// Deletes the oldest reports, so that at most kMostReports stay, and at most kMostBytes. The newest always stays. It deletes
 /// only a folder that is named as the editor names a report and has nothing but the files that the editor writes there. A link,
 /// or anything else that lies there, stays and does not count.
-void KeepNewestReports(const std::filesystem::path& reports, std::size_t count = kMostReports, unsigned long long bytes = kMostBytes);
+void KeepNewestReports(const std::filesystem::path& reports);
 
 /// The process of a file recorder/window_<date>_<process>.txt, 0 for any other file.
 unsigned long ProcessOfRecorder(const std::filesystem::path& file);

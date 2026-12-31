@@ -27,7 +27,7 @@ private:
         Json rules;
     };
     /// Reads the question again when it is another one.
-    void Prepare(const App& app, const Question& question);
+    void Prepare(const App& app, const Conversation& tab);
     void DrawTitle(App& app, const Conversation& tab, float width);
     void DrawDetail(float width);
     /// Rows with a number, chosen by mouse, number or arrows. Returns the one that was pressed, or -1.

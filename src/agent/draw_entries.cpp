@@ -115,16 +115,31 @@ ImTextureID TextureOf(const LiveTexture& picture) { return reinterpret_cast<ImTe
 std::vector<std::string> PicturesNamed(const App& app, const std::string& text) {
     constexpr std::string_view kApart = " \t\r\n()[]<>`\"'|*";
     std::vector<std::string> files;
+    const auto add = [&](std::string name) {
+        if (name.starts_with("file:///")) name.erase(0, 8);
+        for (const std::string& each : {name, Decoded(name)}) {
+            if (each.empty() || !IsUtf8(each) || !CanSeeFile(PathFrom(each))) continue;
+            std::error_code problem;
+            const std::filesystem::path file = app.chat.Folder() / PathFrom(each);
+            if (!std::filesystem::is_regular_file(file, problem)) continue;
+            if (const std::string whole = PathText(file); std::ranges::find(files, whole) == files.end()) files.push_back(whole);
+            return true;
+        }
+        return false;
+    };
     for (size_t at = text.find_first_not_of(kApart); at < text.size(); at = text.find_first_not_of(kApart, at)) {
+        // A path between marks can have spaces.
+        const char mark = at ? text[at - 1] : ' ';
+        const char* const closing = mark == '(' ? ")\n" : mark == '<' ? ">\n" : mark == '`' ? "`\n" : mark == '"' ? "\"\n" : nullptr;
+        if (const size_t close = closing ? text.find_first_of(closing, at) : std::string::npos; close != std::string::npos && add(text.substr(at, close - at))) {
+            at = close;
+            continue;
+        }
         const size_t end = std::min(text.find_first_of(kApart, at), text.size());
         std::string word = text.substr(at, end - at);
         at = end;
         while (!word.empty() && std::string_view(".,:;!?").find(word.back()) != std::string_view::npos) word.pop_back();
-        if (word.starts_with("file:///")) word.erase(0, kFileStart.size());
-        if (word.empty() || !CanSeeFile(PathFrom(word))) continue;
-        std::error_code problem;
-        const std::filesystem::path file = app.chat.Folder() / PathFrom(word);
-        if (const std::string whole = PathText(file); std::filesystem::is_regular_file(file, problem) && std::ranges::find(files, whole) == files.end()) files.push_back(whole);
+        add(std::move(word));
     }
     return files;
 }
@@ -550,7 +565,7 @@ void EntryView::DrawRelayed(ChatEntry& entry, float width) {
     Tooltip(isOpen ? "Hide the message" : "Show the whole message");
     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImGui::SetCursorPos({left, below});
-    if (isOpen) m_page.Draw({{.text = entry.text, .tint = color::kMuted, .size = metric::kSmallText}}, width);
+    if (isOpen) Link(DrawMarkdown(m_page, BlocksOf(entry, ReportText(entry.text)), width));
 }
 
 // ─── What the person wrote ──────────────────────────────────────────────────
@@ -593,14 +608,42 @@ int DrawAttachments(App& app, PictureShelf& pictures, const std::vector<Attachme
     return removed;
 }
 
+void EntryView::DrawCopy(const ChatEntry& entry, ImVec2 from, ImVec2 to) {
+    if (!IsOver(from, to)) return;
+    const float side = Px(metric::kAction);
+    // A box of code at the start has a button of its own in the same corner.
+    const bool startsWithCode = !entry.drawn.blocks.empty() && entry.drawn.blocks.front().kind == MarkBlock::Kind::Code;
+    const ImVec2 back = ImGui::GetCursorPos(), corner{to.x - side - (startsWithCode ? side + Px(2 * metric::kGap) : 0), from.y + (startsWithCode ? Px(6) : 0)};
+    ImGui::SetCursorScreenPos(corner);
+    ImGui::GetWindowDrawList()->AddRectFilled(corner, {corner.x + side, corner.y + side}, color::kSurface, Px(metric::kSmallCorner));
+    if (CopyButton("copy", "Copy this message")) ImGui::SetClipboardText(ReportText(entry.text).c_str());
+    ImGui::SetCursorPos(back);
+}
+
+void EntryView::DrawAnswerEnd(const std::vector<ChatEntry>& entries, size_t index) {
+    if (CopyButton("copy-answer", "Copy the whole answer")) {
+        size_t first = index;
+        while (first > 0 && entries[first - 1].kind != Kind::Person) --first;
+        std::string answer;
+        for (size_t i = first; i <= index; ++i)
+            if (entries[i].kind == Kind::Text) answer += (answer.empty() ? "" : "\n\n") + entries[i].text;
+        ImGui::SetClipboardText(answer.c_str());
+    }
+    if (!entries[index].time || !GetSettings().On("agent.timestamps")) return;
+    ImGui::SameLine(0, Px(metric::kGap));
+    PushText(nullptr, metric::kTinyText);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImFloor((Px(metric::kAction) - ImGui::GetFontSize()) / 2));
+    Tinted(ClockText(entries[index].time).c_str(), color::kFaint);
+    ImGui::PopFont();
+}
+
 void EntryView::DrawPersonTools(const ChatEntry& entry, ImVec2 from, ImVec2 to, size_t index) {
     using Do = EntryAction::Kind;
-    const bool isOver = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(from, to);
-    if (isOver || ImGui::IsPopupOpen("##back")) {
+    if (IsOver(from, to) || ImGui::IsPopupOpen("##back")) {
         const ImVec2 corner{to.x - Px((canGoBack ? 2 : 1) * metric::kAction + 6), from.y + Px(metric::kGap)};
         ImGui::SetCursorScreenPos(corner);
         ImGui::GetWindowDrawList()->AddRectFilled(corner, {to.x - Px(metric::kGap), corner.y + Px(metric::kAction)}, kPersonBox);
-        if (IconButton("copy", icon::kCopy, "Copy this message")) ImGui::SetClipboardText(entry.text.c_str());
+        if (CopyButton("copy", "Copy this message")) ImGui::SetClipboardText(entry.text.c_str());
         if (canGoBack) ImGui::SameLine(0, Px(2));
         if (canGoBack && IconButton("back", icon::kUndo2, "Go back to this message")) ImGui::OpenPopup("##back");
     }
@@ -706,10 +749,29 @@ void EntryView::DrawDot(const EntryRow& row, bool isFirst, bool isLast, float to
     Tooltip((row.agent ? name + "\n" + doing : doing).c_str());
 }
 
-void EntryView::DrawOne(ChatEntry& entry, float width, size_t index, bool isEnd) {
-    const float left = ImGui::GetCursorPosX(), inner = width - Px(kGutter);
+std::string EntryView::SpeakerOf(const std::vector<EntryRow>& rows, size_t row) const {
+    const ChatEntry *agent = rows[row].agent, *before = row ? rows[row - 1].agent : nullptr;
+    if (show != EntryShow::Work || owner || agent == before) return "";
+    const std::string name = agent ? AgentNameOf(agent->tool) : "Main";
+    return before && AgentNameOf(before->tool) == name ? "" : name;
+}
+
+void EntryView::DrawOne(std::vector<ChatEntry>& entries, const EntryRow& row, float width, bool isEnd, const std::string& speaker) {
+    ChatEntry& entry = *row.entry;
+    const size_t index = row.index;
+    const float left = ImGui::GetCursorPosX(), inner = width - Px(kGutter), side = ImGui::GetCursorScreenPos().x + Px(kGutter);
     Prepare(entry);
     ImGui::Dummy({0, Px(kStepPadding)});
+    if (!speaker.empty()) { // as high as a line, so that the face stands beside it
+        const float below = ImGui::GetCursorPosY() + ReadingLine();
+        ImGui::SetCursorPos({left + Px(kGutter), ImGui::GetCursorPosY() + Px(1)});
+        PushText(GetFonts().bold, metric::kSmallText);
+        Tinted(speaker.c_str(), row.agent ? FaceOf(speaker).tint : color::kMuted);
+        NameItem("Steps of " + speaker);
+        ImGui::PopFont();
+        ImGui::SetCursorPos({left, below});
+    }
+    const ImVec2 from{side, ImGui::GetCursorScreenPos().y};
     ImGui::SetCursorPosX(left + (IsStep(entry) ? Px(kGutter) : 0));
     ImGui::BeginGroup();
     switch (entry.kind) {
@@ -725,13 +787,18 @@ void EntryView::DrawOne(ChatEntry& entry, float width, size_t index, bool isEnd)
     case Kind::Notice: m_page.Draw({{.text = entry.text, .tint = color::kMuted, .size = metric::kSmallText}}, inner, ReadingLine()); break;
     case Kind::Problem: m_page.Draw({{.text = entry.text, .tint = color::kRed}}, inner); break;
     }
-    if (entry.time && isEnd && GetSettings().On("agent.timestamps") && (entry.kind == Kind::Person || entry.kind == Kind::Text)) {
+    if ((entry.kind == Kind::Text && !entry.isLive) || entry.kind == Kind::Relayed) DrawCopy(entry, from, {from.x + inner, ImGui::GetCursorScreenPos().y});
+    if (show != EntryShow::Work && !row.agent && isEnd && entry.kind == Kind::Text) {
+        ImGui::SetCursorPosX(left + Px(kGutter));
+        DrawAnswerEnd(entries, index);
+    } else if (entry.time && isEnd && GetSettings().On("agent.timestamps") && (entry.kind == Kind::Person || entry.kind == Kind::Text)) {
         PushText(nullptr, metric::kTinyText);
         Tinted(ClockText(entry.time).c_str(), color::kFaint);
         ImGui::PopFont();
     }
     ImGui::Dummy({0, 0});
     ImGui::EndGroup();
+    if (entry.kind == Kind::Person || entry.kind == Kind::Text) NameItem(entry.kind == Kind::Person ? "Said by you" : "Answer");
     ImGui::Dummy({0, Px(kStepPadding)});
 }
 
@@ -785,14 +852,14 @@ size_t EntryView::WorkOf(const std::vector<ChatEntry>& entries, size_t index) {
     return work;
 }
 
-bool EntryView::IsMeasured(const ChatEntry& entry, float width, bool isEnd) const {
+bool EntryView::IsMeasured(const ChatEntry& entry, float width, bool isEnd, const std::string& speaker) const {
     const ChatEntry::Drawn& drawn = entry.drawn;
-    return drawn.measured == entry.revision && drawn.width == width && drawn.fold == entry.fold && drawn.view == static_cast<int>(show) && drawn.isEnd == isEnd;
+    return drawn.measured == entry.revision && drawn.width == width && drawn.fold == entry.fold && drawn.view == static_cast<int>(show) && drawn.isEnd == isEnd && drawn.speaker == speaker;
 }
 
-void EntryView::KeepHeight(ChatEntry& entry, float width, float height, bool isEnd) const {
+void EntryView::KeepHeight(ChatEntry& entry, float width, float height, bool isEnd, const std::string& speaker) const {
     ChatEntry::Drawn& drawn = entry.drawn;
-    drawn.height = height, drawn.width = width, drawn.measured = entry.revision, drawn.fold = entry.fold, drawn.view = static_cast<int>(show), drawn.isEnd = isEnd;
+    drawn.height = height, drawn.width = width, drawn.measured = entry.revision, drawn.fold = entry.fold, drawn.view = static_cast<int>(show), drawn.isEnd = isEnd, drawn.speaker = speaker;
 }
 
 float EntryView::KnownHeight(const ChatEntry& entry) const { return IsTurn(entry, show) ? Px(kTurn) : entry.drawn.height > 0 ? entry.drawn.height : Px(kBeforeMeasured); }
@@ -812,7 +879,8 @@ EntryView::Heights EntryView::Measure(std::vector<ChatEntry>& entries, float wid
     for (size_t r = rows.size(); r-- > 0 && budget > 0;) {
         ChatEntry& entry = *rows[r].entry;
         const bool isEnd = IsEnd(rows, r, isWorking);
-        if (IsTurn(entry, show) || IsMeasured(entry, width, isEnd)) continue;
+        const std::string speaker = SpeakerOf(rows, r);
+        if (IsTurn(entry, show) || IsMeasured(entry, width, isEnd, speaker)) continue;
         if (!isOpen) { // a window where nothing is seen and nothing hears the mouse
             isOpen = true;
             ImGui::BeginChild("##measure", {width, 1}, 0, ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
@@ -824,9 +892,9 @@ EntryView::Heights EntryView::Measure(std::vector<ChatEntry>& entries, float wid
         heights.isFolded |= entry.drawn.view == static_cast<int>(show) && entry.drawn.fold != entry.fold;
         ImGui::SetCursorPos({0, 0});
         ImGui::PushID(static_cast<int>(r));
-        DrawOne(entry, width, rows[r].index, isEnd);
+        DrawOne(entries, rows[r], width, isEnd, speaker);
         ImGui::PopID();
-        KeepHeight(entry, width, ImGui::GetCursorPosY(), isEnd);
+        KeepHeight(entry, width, ImGui::GetCursorPosY(), isEnd, speaker);
     }
     if (isOpen) {
         ImGui::PopStyleVar();
@@ -856,7 +924,7 @@ EntryAction EntryView::Draw(std::vector<ChatEntry>& entries, float width, bool i
     std::vector<bool> measures(rows.size(), false);
     size_t budget = show == EntryShow::Work ? 0 : kMeasuredPerFrame;
     for (size_t r = rows.size(); r-- > 0 && budget > 0;)
-        if (const ChatEntry& entry = *rows[r].entry; !IsTurn(entry, show) && !IsMeasured(entry, width, IsEnd(rows, r, isWorking))) measures[r] = true, --budget;
+        if (const ChatEntry& entry = *rows[r].entry; !IsTurn(entry, show) && !IsMeasured(entry, width, IsEnd(rows, r, isWorking), SpeakerOf(rows, r))) measures[r] = true, --budget;
 
     float y = 0, moved = 0;
     for (size_t r = 0; r < rows.size(); ++r) {
@@ -888,10 +956,11 @@ EntryAction EntryView::Draw(std::vector<ChatEntry>& entries, float width, bool i
                     for (const std::string& picture : entries[back - 1].tool.pictures | std::views::reverse)
                         if (m_toolPictures.size() < kChatPictures) m_toolPictures.insert(m_toolPictures.begin(), &picture);
             const bool isEnd = IsEnd(rows, r, isWorking);
-            DrawOne(entry, width, i, isEnd);
+            const std::string speaker = SpeakerOf(rows, r);
+            DrawOne(entries, rows[r], width, isEnd, speaker);
             const float height = ImGui::GetCursorPosY() - origin.y - y;
             if (top + known < clip.Min.y) moved += height - known; // what grows above must not push what is being read
-            if (fold == entry.fold) KeepHeight(entry, width, height, isEnd); // one that was just opened is measured in the next frame
+            if (fold == entry.fold) KeepHeight(entry, width, height, isEnd, speaker); // one that was just opened is measured in the next frame
             if (IsStep(entry)) {
                 const bool isLast = after == rows.size() ? !isWorking : !IsStep(*rows[after].entry);
                 ImGui::SetCursorScreenPos({screen.x, top});

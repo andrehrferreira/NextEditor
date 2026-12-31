@@ -78,6 +78,8 @@ rulebook init --yes --lean --no-typesafe        in the folder, started with node
 
 **Permissions.** Without an answer of its own, `init --yes` allows every command and every edit to the agents of the folder (`permissions.autoApprove`). Opening a folder must not do that, so the editor writes `{"permissions": {"autoApprove": false}}` to `rulebook.json` first, and `init` keeps it. Whoever wants it changes that line and runs `rulebook update`. Even then it allows `Read`, `Glob`, `Grep`, `Agent`, `WebFetch`, `WebSearch` and `TodoWrite`, and turns on the agent teams of Claude Code (`env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`). Nobody asked for those either, so after `init` the editor puts the `permissions` and that variable of `.claude/settings.json` back as they were (or removes them, when there were none); only the `deny` rules that it adds stay. Its MCP server stays: `init` adds it to `.mcp.json` whenever the computer has a `~/.claude` folder, beside the servers that are there already.
 
+**Cut off.** `init` ends together with the editor, also when that is killed. So a note in `rulebook-installs` of the store has the folder and its `.claude/settings.json` of before, until the permissions are back. An editor that starts, in any folder, finishes the notes that no window holds, before its agents start: it takes out the rules for a whole tool (`Read(*)`, `WebSearch`) in `permissions.allow`, `acceptEdits` and the agent teams when they were not there before, leaves every other change of the person, and moves `rulebook.json` to `rulebook.json.cut-off`, so that the folder counts as not installed. A rule for a whole tool that the person added in between looks the same and goes too. The question about trust does not protect here: it is about a folder, once, and not about what its settings say.
+
 **Never** in: the home folder of the person or one above it, a whole drive, a folder that cannot be written, a folder inside a repository whose root has it already. The program is never taken from the open folder.
 
 What 8.0.0 writes:
@@ -113,7 +115,7 @@ Claude Code reads `CLAUDE.md` and runs the hooks by itself. For the others, `Age
 | First | `AGENTS.md` and `AGENTS.override.md` (left out for an AI that reads them), the rules of the person, the techniques of the project, the name of the conversation in the journal |
 | Every one | The lessons of the techniques that it names, once per conversation, and what is open or was not written down |
 
-It runs the hook of the rulebook (`hook-main.js session`) with the events `SessionStart` and `UserPromptSubmit`, as Claude Code does. So the choice of lessons and the journal are the same for every AI, and a conversation that moves from one provider to another keeps its name there. The directives are read from the files, because the program has no command that prints them.
+It runs the hook of the rulebook (`hook-main.js session`) with the events `SessionStart` and `UserPromptSubmit`, as Claude Code does. So the choice of lessons and the journal are the same for every AI, and a conversation that moves from one provider to another keeps its name there. The directives are read from the files, because the program has no command that prints them. `Conversation` runs `AgentBrief` asynchronously before sending the message and wraps any non-empty result in `<system-reminder>`, while `ProviderSpec::readsAgentsFile` marks providers (`codex`, `opencode`) that read `AGENTS.md` themselves.
 
 ## The notes of Claude Code
 

@@ -8,6 +8,7 @@
 #include "agent/pictures.h"
 #include "agent/question_box.h"
 #include "agent/servers_page.h"
+#include "agent/steps_page.h"
 #include "agent/text_page.h"
 #include <cstddef>
 #include <map>
@@ -47,7 +48,7 @@ public:
     bool TypesSecret() const { return m_servers.TypesSecret(); }
 
 private:
-    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending, Task };
+    enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending, Task, Steps };
     /// What the screen remembers of each conversation.
     struct Place {
         TextPage page;
@@ -100,15 +101,16 @@ private:
     void DrawLimitCard(App& app, Assistant& assistant);
     void DrawLoginCard(Assistant& assistant);
     void DrawTrustCard(Assistant& assistant);
+    /// Red: only the person moves it now.
+    void DrawStuckCard(Conversation& tab);
     void DrawAgainCard(App& app, Conversation& tab);
-    void DrawLongCard(Assistant& assistant);
     void DrawTodos(const Conversation& tab, Place& place, float width);
     /// The agents and the commands that work now: what each one does, for how long, and a button to stop it.
     /// `rows` is the height of the list, 0 for a few rows.
     /// With a place, a click on an agent shows only its steps in the work, and a button opens its conversation.
     void DrawAgents(App& app, Conversation& tab, float width, float rows = 0, Place* place = nullptr);
-    void DrawAgentRow(App& app, Conversation& tab, const RunningAgent& agent, float width, Place* place);
-    void DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height);
+    void DrawAgentRow(App& app, Conversation& tab, const RunningAgent& agent, float width, Place* place, const EndedAgent* ended = nullptr, Conversation* own = nullptr);
+    void DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height, bool isInColumn);
 
     void DrawPageTitle(const char* title);
     void DrawContext(App& app, Assistant& assistant);
@@ -130,6 +132,7 @@ private:
     AccountsPage m_accounts;
     SpendingPage m_spending;
     ServersPage m_servers;
+    StepsPage m_steps;
     HistoryList m_history;
     PictureShelf m_pictures;
     Page m_page = Page::Chat;
@@ -143,6 +146,8 @@ private:
     float m_agentsShare = 0.5f;
     /// The name of a model of OpenRouter that the person types.
     std::string m_otherModel;
+    /// And of one of the router.
+    std::string m_routerModel;
     /// The use of the tool that started the agent whose conversation is open.
     std::string m_agent;
     /// What is in it, for the checks of the editor.

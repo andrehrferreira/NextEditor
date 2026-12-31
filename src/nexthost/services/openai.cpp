@@ -53,7 +53,7 @@ std::string PriceOfImage(const Work& work) {
 } // namespace
 
 Service OpenAi() {
-    return {.id = "openai", .name = "GPT", .kinds = {Kind::Image}, .ready = {Kind::Image}, .addresses = {"https://api.openai.com/"}, .models = {{Kind::Image, "gpt-image-2.6-sunburst"}}, .isPaidByUse = true, .price = PriceOfImage, .mostPictures = 16,
+    return {.id = "openai", .name = "GPT", .kinds = {Kind::Image}, .ready = {Kind::Image}, .addresses = {"https://api.openai.com/"}, .variables = {"OPENAI_API_KEY"}, .models = {{Kind::Image, "gpt-image-2.6-sunburst"}}, .isPaidByUse = true, .price = PriceOfImage, .mostPictures = 16,
             .begin = BeginImage, .read = ReadImage};
 }
 

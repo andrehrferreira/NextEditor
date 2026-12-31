@@ -2,6 +2,7 @@
 #include "agent/claude_link.h"
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,7 +27,7 @@ struct Account {
     /// Folder for CLAUDE_CONFIG_DIR. Empty is the one that Claude Code uses by itself.
     std::filesystem::path folder;
     std::string name;
-    /// Empty for a login of Claude, or kOpenRouterAccount. Such an account has no login and no limits, and nothing changes to it or away
+    /// Empty for a login of Claude, or kOpenRouterAccount or kRouterAccount. Such an account has no login and no limits, and nothing changes to it or away
     /// from it by itself.
     std::string service;
     /// The model of a service that a new conversation begins with.
@@ -35,6 +36,10 @@ struct Account {
     bool isOn = true;
     /// The person made it here and never logged in with it.
     bool isNew = false;
+    /// Another window took it out of the list, and it is here only until nothing uses it.
+    bool isTakenOut = false;
+    /// When a login or a logout of the editor last ended, in seconds since 1970, so that the other windows ask who it is.
+    int64_t loginEnded = 0;
 
     State state = State::Unknown;
     /// Who it is and with which plan, or what went wrong.
@@ -50,6 +55,8 @@ struct Account {
     bool isSpent = false;
     /// When it returns, 0 while nobody said.
     int64_t spentUntil = 0;
+    /// Claude Code refused a message because this login is not good any more, whatever its status says.
+    bool isLoginLost = false;
 
     ChildProcess status;
     ChildProcess login;
@@ -77,6 +84,11 @@ public:
     void Open(const std::filesystem::path& home, bool isOwnHome, const Json& saved);
     /// The list and its switch, which are the same for every project. The one in use belongs to the project.
     Json Saved() const;
+    /// Takes the list and its switch as another window saved them. The accounts that stay are the same objects. One that is not in it
+    /// any more stays until Drop, and one that is used here keeps its model.
+    void Follow(const Json& saved, const std::function<bool(const Account&)>& isUsed);
+    /// Lets go of those that another window took out and that nothing uses.
+    void Drop(const std::function<bool(const Account&)>& isUsed);
     /// Reads what the processes said. `program` is Claude Code.
     void Update(const std::filesystem::path& program);
     bool IsBusy() const;
@@ -84,6 +96,8 @@ public:
     const std::vector<std::unique_ptr<Account>>& All() const { return m_all; }
     Account& InUse() { return *m_all[m_inUse]; }
     const Account& InUse() const { return *m_all[m_inUse]; }
+    /// The login of Claude in use, or the last one that was before a service. Null when the list has none.
+    const Account* OfClaude() const;
     Account* Find(const std::string& id) const;
     /// Changes each time that the person uses another one.
     void Use(const Account& account);
@@ -103,6 +117,8 @@ public:
 
     void AskStatus(Account& account);
     void AskUsage(Account& account);
+    /// The same when what is known is some minutes old. It starts a program, so not after each answer.
+    void Freshen(Account& account);
     /// Opens the login or the logout of Claude Code. One that still waits ends first, so this opens its page again too.
     void Login(Account& account, bool isLogin);
     /// Ends a login that waits. A new account leaves the list, and any other stays as it was.
@@ -114,7 +130,9 @@ public:
 
     /// Claude Code did not answer a message because a limit of this account ended.
     void TakeRefusal(Account& account);
-    /// How many times that happened since the editor started.
+    /// Claude Code did not answer a message because the login of this account is not good any more.
+    void TakeLostLogin(Account& account);
+    /// How many times one of the two happened since the editor started.
     int Refusals() const { return m_refusals; }
 
     /// The others that are on and are not full, in order.
@@ -125,10 +143,16 @@ public:
     /// When the first of all can be used again, 0 when one can now.
     int64_t FirstReturn() const;
 
-    /// The person wants the conversations to go on with another account by themselves when a limit ends.
+    /// The person wants the conversations to go on with another account by themselves when a limit ends or a login is lost.
     bool isAutomatic = false;
 
 private:
+    /// What the file says of this account.
+    static void Take(Account& account, const Json& saved);
+    /// What was known of its limits and its login is of before.
+    void AskAfterLogin(Account& account);
+    /// Folder of an account as the list has it.
+    std::filesystem::path InList(const std::filesystem::path& folder) const;
     void ReadStatus(Account& account);
 
     std::filesystem::path m_home;
@@ -136,6 +160,8 @@ private:
     std::filesystem::path m_program;
     std::vector<std::unique_ptr<Account>> m_all;
     size_t m_inUse = 0;
+    /// The login of Claude that was in use before the one of now.
+    std::string m_lastOfClaude;
     int m_refusals = 0;
 };
 

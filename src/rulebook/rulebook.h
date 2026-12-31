@@ -26,6 +26,8 @@ public:
         Failed,
     };
 
+    /// Ends what installs that were cut off left, so before the agents. `store` is the folder of what the editor remembers, empty for none.
+    void Open(App& app, const std::filesystem::path& store);
     /// Looks at the folder when it opens, and installs the rulebook as the setting says. To call in every frame.
     void Update(App& app);
     /// The question whether to install it, over the window, while there is one.
@@ -46,6 +48,7 @@ private:
     void Take(App& app, Found found);
     void Take(App& app, const RulebookInstall& install);
 
+    std::filesystem::path m_store;
     Later<Found> m_looking;
     Later<RulebookInstall> m_installing;
     RulebookProgram m_program;

@@ -64,16 +64,19 @@ std::string LayoutOf(const GroupNode& node, const std::vector<int>& groups) {
     return (node.isRow ? "row[" : "column[") + text + "]";
 }
 
-/// The groups: their tree, the tabs of each one from the left and the top, and which one is active, counted from 0.
+/// The groups of all windows: the tree of each window, the tabs of each group from the left and the top, and which one is active,
+/// counted from 0.
 std::string GroupState(const App& app) {
-    const std::vector<int> groups = GroupsOf(app.groups);
-    std::string tabs;
+    const std::vector<int> groups = app.AllGroups();
+    std::string tabs, windows;
     for (const int group : groups) {
         std::vector<std::string> names;
         for (const size_t tab : app.TabsOf(group)) names.push_back(app.documents[tab].Name());
         tabs += (tabs.empty() ? "" : ",") + ListOf(names, [](const std::string& name) { return name; });
     }
-    return std::format("\"layout\":{},\"groups\":[{}],\"activeGroup\":{}", Quoted(LayoutOf(app.groups, groups)), tabs, std::ranges::find(groups, app.activeGroup) - groups.begin());
+    for (const TabWindow& each : app.windows)
+        windows += std::format("{}{{\"layout\":{},\"place\":[{:.0f},{:.0f},{:.0f},{:.0f}],\"maximized\":{},\"isReal\":{}}}", windows.empty() ? "" : ",", Quoted(LayoutOf(each.groups, groups)), each.left, each.top, each.width, each.height, each.isMaximized, each.handle != nullptr);
+    return std::format("\"layout\":{},\"groups\":[{}],\"tabWindows\":[{}],\"activeGroup\":{}", Quoted(LayoutOf(app.groups, groups)), tabs, windows, std::ranges::find(groups, app.activeGroup) - groups.begin());
 }
 
 /// The settings that differ from the default, with the value in use.
@@ -111,8 +114,10 @@ std::string StateOf(App& app) {
     text += std::format(",\"log\":{},\"lines\":{}", Quoted(app.log.empty() ? "" : app.log.back().text), ListOf(std::vector(app.log.begin() + static_cast<std::ptrdiff_t>(first), app.log.end()), [](const LogLine& line) { return line.text; }));
     text += std::format(",\"emoji\":{{\"open\":{},\"drawn\":{},\"coloured\":{}}}", CountEmoji().isOpen, CountEmoji().drawn, CountEmoji().coloured);
     if (const auto place = app.host.Place()) text += std::format(",\"window\":[{},{},{},{}],\"maximized\":{}", place->left, place->top, place->right, place->bottom, place->isMaximized);
-    if (const std::string agent = app.chat.State(); !agent.empty()) text += "," + agent;
+    if (const std::string agent = app.chat.State(app); !agent.empty()) text += "," + agent;
     if (IsInFront(app, BottomTab::Terminal)) text += "," + ShellState();
+    if (const std::string storage = app.storagePage.State(); !storage.empty()) text += "," + storage;
+    text += ",\"servers\":" + app.servers.State() + ",\"rename\":" + app.servers.rename.State();
     if (const std::string own = editor ? editor->State() : ""; !own.empty()) text += "," + own;
     return text + "}";
 }
@@ -133,6 +138,7 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "break") CrashOnPurpose(rest);
     else if (verb == "hang") HangOnPurpose(std::atoi(rest.c_str()));
     else if (verb == "shot") app.host.CaptureTo(rest);
+    else if (verb == "place") app.host.AnswerPlace(rest.empty() ? std::filesystem::path() : app.Resolve(rest)); // without one the person gives up
     else if (verb == "lose-card") app.host.LoseCard();
     else if (verb == "keyboard") problem = app.host.UseKeyboard(std::strtoul(rest.c_str(), nullptr, 16)) ? "" : "there is no keyboard " + rest;
     else if (verb == "scan") app.host.PressWithCtrl(std::strtoul(rest.c_str(), nullptr, 16));
@@ -144,10 +150,19 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "watch") m_watched = rest, m_hasSeenIt = false;
     else if (verb == "see") m_see = rest, m_changed = ImGui::GetTime(), m_giveUp = m_changed + kLongestWait;
     else if (verb == "state") std::printf("%s\n", StateOf(app).c_str());
+    else if (verb == "frames") PrintFrames();
     else if (verb == "names") std::printf("{\"names\":%s}\n", ItemNames().c_str());
     else problem = "unknown step: " + step;
     if (!problem.empty()) PrintError(problem);
     std::fflush(stdout);
+}
+
+void Driver::PrintFrames() {
+    std::ranges::sort(m_took);
+    const double now = ImGui::GetTime();
+    std::printf("{\"frames\":%zu,\"seconds\":%.2f,\"longest\":%.1f,\"middle\":%.2f}\n", m_took.size(), now - m_tookSince, m_took.empty() ? 0 : m_took.back(), m_took.empty() ? 0 : m_took[m_took.size() / 2]);
+    m_took.clear();
+    m_tookSince = now;
 }
 
 void Driver::Advance(App& app) {

@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-30T23-33-41-a-picture-script-without-nexteditor-program-opens-the-old-build",
+  "title": "A picture script without NEXTEDITOR_PROGRAM opens the old build",
+  "content": "Cause: tests/editor.py takes zig-out/bin/nexteditor.exe when NEXTEDITOR_PROGRAM is not set, and that build can be hours old; the new feature then looks broken (the question was not on the Board). Fix: run scripts outside of build_test.py with NEXTEDITOR_PROGRAM=F:/NextEditor/zig-out/gate/bin/nexteditor.exe. Also: clang-tidy proposes json.empty() for json != \"\", but empty() of a JSON text is always false; ask TextOf(json, name).empty().",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-30T23:33:41.644Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-30T23:33:41.644Z",
+  "technique": "testing",
+  "check": "Before a red picture is called a defect, compare the time of the exe it opened with the time of the last build."
+}

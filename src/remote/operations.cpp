@@ -1,15 +1,29 @@
 #include "remote/operations.h"
+#include "agent/conversation.h"
 #include "app/app.h"
 #include <algorithm>
 #include <cctype>
 #include <format>
 
 namespace next {
+namespace {
+
+bool IsAsking(const std::vector<ChatEntry>& entries, std::string_view name, const nlohmann::json& parameters) {
+    return std::ranges::any_of(entries, [&](const ChatEntry& entry) {
+        if (entry.kind != ChatEntry::Kind::Tool) return false;
+        const ToolUse& tool = entry.tool;
+        const bool isAtWork = tool.state != ToolUse::State::Done && tool.state != ToolUse::State::Failed && tool.state != ToolUse::State::Refused;
+        // Compared as values: the order of the names is not the same on each way.
+        return (isAtWork && tool.name == name && nlohmann::json(tool.input) == parameters) || IsAsking(tool.steps, name, parameters);
+    });
+}
+
+} // namespace
 
 const std::vector<RemoteOperation>& RemoteOperations() {
     static const std::vector<RemoteOperation> operations = [] {
         std::vector<RemoteOperation> all;
-        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PushOperations(), ReportOperations(), BoardOperations()}) std::ranges::move(group, std::back_inserter(all));
+        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PushOperations(), ReportOperations(), BoardOperations(), StepsOperations(), WorkOperations(), AgentOperations()}) std::ranges::move(group, std::back_inserter(all));
         return all;
     }();
     return operations;
@@ -25,6 +39,13 @@ Json DescribeOperations() {
 }
 
 // ─── Shared by the groups ───────────────────────────────────────────────────
+
+Conversation* AskerOf(App& app, std::string_view tool, const Json& parameters) {
+    const nlohmann::json asked = parameters;
+    for (const auto& tab : app.chat.Tabs())
+        if (IsAsking(tab->Lines().Entries(), tool, asked)) return tab.get();
+    return nullptr;
+}
 
 Json MessagesSince(const App& app, long long number, LogLevel lowest, size_t limit) {
     constexpr const char* kLevels[] = {"", "WARNING ", "ERROR "};

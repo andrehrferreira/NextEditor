@@ -171,7 +171,7 @@ class UploadTest(BrowserTest):
         self.assertEqual(mine(), [])
         press = {"do": "click", "ref": self.ref("Press me")}
         self.do(press)
-        wait_until(lambda: mine() == [True, False], 10, "the window is held back for good")
+        wait_until(lambda: mine() == [True, False], 30, "the window is held back for good")  # about 6 s, and more on a busy computer
         self.do(press)
         self.chrome.run(worker, f"chrome.tabs.update({self.tab}, {{url: '{self.address('/pay', 'pay.exemplo.b.br')}'}}).then(() => 1)")
         time.sleep(6.5)

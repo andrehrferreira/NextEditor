@@ -13,7 +13,8 @@ struct ToolUse;
 
 /// A command that Claude started and did not wait for, such as a long check. It goes on after the answer ends.
 struct BackgroundTask {
-    enum class State { Working, Done, Failed, Stopped };
+    /// Ended: it is gone, and nobody told how.
+    enum class State { Working, Done, Failed, Stopped, Ended };
     std::string id;
     /// The use of the tool that started it.
     std::string tool;
@@ -34,6 +35,8 @@ struct BackgroundTask {
     /// False for a command that the answer waits for, which is not in the list.
     bool isBackground = false;
     bool isStopping = false;
+    /// False for one of Kimi, which has no way to stop it and does not tell what it writes.
+    bool canStop = true;
 };
 
 /// The commands behind the answer of one conversation. It only reads what Claude Code tells: nothing goes to the conversation.

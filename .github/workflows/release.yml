@@ -37,6 +37,7 @@ jobs:
           if (-not $version) { throw "build.zig.zon has no version such as 0.1.0" }
           if ($env:TAG -and $env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw "The tag $env:TAG is no version. It has to be v and three numbers, and for this commit it is v$version" }
           if ($env:TAG -and $env:TAG -cne "v$version") { throw "The tag is $env:TAG, and the version in build.zig.zon is $version. They have to be the same" }
+          if ($env:TAG -and (Get-Content -Raw CHANGELOG.md) -notmatch "(?m)^## \[$([regex]::Escape($version))\]") { throw "CHANGELOG.md has no part ## [$version], which the release and the button Upgrade show as what is new" }
           "version=$version" >> $env:GITHUB_OUTPUT
 
   checks:
@@ -65,8 +66,23 @@ jobs:
         with:
           version: 0.15.2
           use-cache: false
-      - run: zig build release -Dtarget=x86_64-windows-gnu --summary failures
+      # Only here -Dofficial=true: with it the editor looks for newer releases on GitHub.
+      - run: zig build release -Dtarget=x86_64-windows-gnu -Dofficial=true --summary failures
+
+      # Off until there is a certificate: without the secret SIGN_LOGIN both steps change nothing. Only they get it.
+      - name: Sign the programs, when there is a certificate
+        shell: pwsh
+        env:
+          SIGN_LOGIN: ${{ secrets.SIGN_LOGIN }}
+          SIGN_COMMAND: ${{ vars.SIGN_COMMAND }}
+        run: ./tools/installer/sign.ps1 zig-out/release
       - run: dotnet build tools/installer/NextEditor.wixproj -c Release
+      - name: Sign the installer, when there is a certificate
+        shell: pwsh
+        env:
+          SIGN_LOGIN: ${{ secrets.SIGN_LOGIN }}
+          SIGN_COMMAND: ${{ vars.SIGN_COMMAND }}
+        run: ./tools/installer/sign.ps1 "zig-out/installer/$env:NAME.msi"
 
       # The same files as an older version, which the installer of the release has to replace.
       - run: dotnet build tools/installer/NextEditor.wixproj -c Release -p:ProductVersion=0.0.1 "-p:InstallerOut=$PWD\zig-out\installer-old\"
@@ -107,6 +123,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = (Get-Content -Raw .github/release-notes.md).Replace('{{TAG}}', $env:TAG).Replace('{{NAME}}', $env:NAME).Replace('{{VERSION}}', $env:VERSION)
+          $news = [regex]::Match((Get-Content -Raw CHANGELOG.md), "(?ms)^## \[$([regex]::Escape($env:VERSION))\][^\n]*\n(.*?)(?=^## \[|\z)").Groups[1].Value.Trim()
+          # GitHub takes 125000 letters at most. The editor shows the first 4000.
+          if ($news.Length -gt 60000) { $news = $news.Substring(0, $news.LastIndexOf("`n", 60000)) + "`n`n..." }
+          $notes = (Get-Content -Raw .github/release-notes.md).Replace('{{TAG}}', $env:TAG).Replace('{{NAME}}', $env:NAME).Replace('{{VERSION}}', $env:VERSION).Replace('{{NEWS}}', $news)
           [IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $notes)
           gh release create $env:TAG (Get-ChildItem dist).FullName --draft --verify-tag --title "NextEditor $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"

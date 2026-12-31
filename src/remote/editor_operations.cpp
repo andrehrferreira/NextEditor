@@ -27,6 +27,7 @@ Json Status(App& app) {
     status["undo"] = undo ? Json(*undo) : Json();
     status["hidden"] = app.host.IsHidden();
     if (app.leaving) status["asksThePerson"] = app.leaving->Question();
+    if (const Release* release = app.releases.Found()) status["newRelease"] = {{"version", release->version}, {"news", release->news}};
     if (app.updates.HasNew()) status["newBuild"] = "The command app.restart opens it, with everything as it is now";
     if (Json tokens = app.chat.Tokens(); !tokens.empty()) status["agentTokens"] = std::move(tokens);
     if (Json keeps = app.chat.Keeps(); !keeps.empty()) status["keeps"] = std::move(keeps);
@@ -42,9 +43,15 @@ std::optional<Json> Open(App& app, RemoteCall& call) {
 }
 
 std::optional<Json> Save(App& app, RemoteCall&) {
-    RunCommand(app, "file.save-all");
-    if (const std::vector<std::string> left = app.Unsaved(); !left.empty()) throw std::runtime_error(std::format("{} not saved: {}", Listed(left), app.log.empty() ? "" : app.log.back().text));
-    return Status(app);
+    for (size_t i = 0; i < app.documents.size(); ++i) // no dialog opens for a program: only the person says where a text without a file goes
+        if (const std::shared_ptr<Editor> editor = app.documents[i].editor; editor && editor->IsDirty() && editor->CanSave() && !IsUntitled(app.documents[i].path)) editor->Save(app);
+    std::vector<std::string> left = app.Unsaved(), withoutFile;
+    std::ranges::copy_if(left, std::back_inserter(withoutFile), IsUntitled);
+    std::erase_if(left, IsUntitled);
+    if (!left.empty()) throw std::runtime_error(std::format("{} not saved: {}", Listed(left), app.log.empty() ? "" : app.log.back().text));
+    Json status = Status(app);
+    if (!withoutFile.empty()) status["withoutFile"] = std::move(withoutFile);
+    return status;
 }
 
 std::optional<Json> ListCommands(App& app, RemoteCall&) {
@@ -116,6 +123,7 @@ std::optional<Json> ManagePlugin(App& app, RemoteCall& call) {
 std::optional<Json> Run(App& app, RemoteCall& call) {
     const std::string id = call.Get<std::string>("id", "");
     if (!call.frames) {
+        if (id == "app.upgrade") throw std::runtime_error("Only the person upgrades the editor, with the button Upgrade or the command in the palette");
         if (id == "git.push-all") throw std::runtime_error("The person runs this command. Use the tool push_all, which has its own permission");
         if (id == "agent.trust") throw std::runtime_error("Only the person says which folder they trust. They have this command in the palette");
         call.notes["log"] = app.NextMessage();
@@ -164,7 +172,7 @@ std::vector<RemoteOperation> EditorOperations() {
                    "agentTokens has what each conversation (main) and each of its agents used: in is new input with what went to the cache, cache is what was read again from it, out is what was written.", "{}", {}, RemoteEffect::Reads,
          [](App& app, RemoteCall&) -> std::optional<Json> { return Status(app); }},
         {"open", "Shows a file in the editor, at a line.", R"({"path": {"type": "string", "description": "From the open folder, such as src/main.cpp"}, "line": {"type": "integer"}})", {"path"}, RemoteEffect::Changes, Open},
-        {"save", "Saves every unsaved file.", "{}", {}, RemoteEffect::Changes, Save},
+        {"save", "Saves every unsaved file. A text without a file stays as it is, named in withoutFile: the person chooses its place.", "{}", {}, RemoteEffect::Changes, Save},
         {"close", "Closes the editor. Refuses when something is not saved.", R"({"discard": {"type": "boolean", "description": "Close also with files that are not saved"}})", {}, RemoteEffect::Changes, Close},
         {"commands", "Every command of the menus and shortcuts, with its id, the tools in Python and the commands of the plugins.", "{}", {}, RemoteEffect::Reads, ListCommands},
         {"command", "Runs one command by its id, such as edit.undo, side.search or app.restart, which opens a newer build of the editor with everything as it is now. Returns the state and the new messages of the log.",

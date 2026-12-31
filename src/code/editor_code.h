@@ -4,6 +4,7 @@
 #include "platform/disk_text.h"
 #include "platform/later.h"
 #include "platform/process.h"
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -41,7 +42,10 @@ public:
     /// A file that is not shown as text has nothing to save.
     bool CanSave() const override { return m_refusal.empty(); }
     bool IsDirty() const override { return m_buffer.IsDirty(); }
+    /// Asks for a place first when it has no file yet.
     void Save(App& app) override;
+    /// The text as it goes to a file, with the mark, the tabs and the ends of line of the one that it came from.
+    std::string TextForDisk() const;
     /// Saving loses nothing that another program wrote.
     bool CanSaveAlone() const { return CanSave() && m_disk.IsAsRead(); }
     /// Another text for the whole file, with the tabs and ends of line that it has on the disk. It is saved at once and is one step
@@ -50,7 +54,12 @@ public:
     std::string Status() const override;
     std::string State() const override;
 
-    CodeState Keep() const;
+    /// Without the text it is quick for a file of any size.
+    CodeState Keep(bool withText = true) const;
+    /// Its own among all the editors that this window ever had.
+    uint64_t Number() const { return m_number; }
+    /// The text of the file that this one was written over.
+    std::shared_ptr<const std::string> OnDisk() const { return m_disk.Shared(); }
     /// Takes a state of before. A place that is no longer in the file goes to the nearest one. `unsaved` becomes the text, not
     /// saved yet.
     void Restore(const CodeState& state);
@@ -65,12 +74,21 @@ public:
     /// Closes or opens the block around the cursor, or all of them. Nothing of it is in the file.
     void Fold(bool isClosed) { m_view.Fold(isClosed); }
     void FoldAll(bool isClosed) { m_view.FoldAll(isClosed); }
+    void AddCursors(int direction) { m_view.AddCursors(direction); }
+    void SelectNext() { m_view.SelectNext(); }
+    bool SelectAllSame() { return m_view.SelectAllSame(); }
     /// Takes the keyboard.
     void Focus() { m_view.Focus(); }
     bool HasKeys() const { return m_view.HasKeys(); }
     TextBuffer& Buffer() { return m_buffer; }
+    CodeView& View() { return m_view; }
+    const CodeView& View() const { return m_view; }
     const TextBuffer& Buffer() const { return m_buffer; }
     const std::vector<CodeProblem>& Problems() const { return m_problems; }
+    /// What the language server found in the text as it is now, in the place of what it found before.
+    void SetServerProblems(std::vector<CodeProblem> problems);
+    /// Keeps them with their lines after so many lines came at the cursor, or went. The server says the exact places soon.
+    void MoveServerProblems(int lines);
     /// Functions and types of the file, looked for when somebody asks.
     const std::vector<Symbol>& Symbols() const;
     const std::string& Path() const { return m_path; }
@@ -92,6 +110,7 @@ private:
     void DrawGoToLine(ImVec2 top);
 
     std::string m_path;
+    uint64_t m_number;
     const Language& m_language;
     DiskText m_disk;
     TextBuffer m_buffer{""};
@@ -109,6 +128,10 @@ private:
 
     std::vector<CodeProblem> m_problems;
     std::vector<CodeProblem> m_checked;
+    /// What the editor, plugins and mods found, and what the language server did. m_problems is both.
+    std::vector<CodeProblem> m_found;
+    std::vector<CodeProblem> m_served;
+    void JoinProblems();
     mutable std::vector<Symbol> m_symbols;
     mutable int m_symbolsRevision = -1;
     int m_checkedRevision = -1;
@@ -125,10 +148,9 @@ private:
     double m_comparisonTook = 0;
     int m_typedRevision = -1;
     double m_typedAt = 0;
-    /// Letters in the selection, counted when it changes.
+    /// Letters in the selections, counted when it changes.
     long long m_selected = 0;
-    Position m_seenCursor;
-    Position m_seenAnchor;
+    std::vector<Caret> m_seenCarets;
     /// Last frame in which this document was the active one.
     int m_lastFrame = -10;
     float m_quietSeconds = 0;

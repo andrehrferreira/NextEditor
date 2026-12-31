@@ -46,8 +46,8 @@ std::string PanelOf(const ImGuiWindow* window) {
     const ImGuiWindow* root = window->RootWindow ? window->RootWindow : window;
     while (window != root && window->ParentWindow != root) window = window->ParentWindow;
     const std::string_view name = window->Name, start = "##workbench/##";
+    if (const auto block = g_blocks.find(window->ID); window != root && block != g_blocks.end()) return block->second;
     if (window == root || !name.starts_with(start)) return std::string(ReadName(root->Name));
-    if (const auto block = g_blocks.find(window->ID); block != g_blocks.end()) return block->second;
     return std::string(name.substr(start.size(), name.rfind('_') - start.size()));
 }
 

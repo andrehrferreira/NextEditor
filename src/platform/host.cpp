@@ -39,6 +39,13 @@ constexpr int kResizeBorder = 6;
 constexpr int kMinimumWidth = 960;
 constexpr int kMinimumHeight = 600;
 constexpr DWORD kUnseenFrame = 15; // milliseconds: a window that is not on the screen does not wait for the monitor
+/// The least that a frame of a hidden window with steps takes, in parts of 100 nanoseconds. The steps count frames, and one that
+/// is not drawn is over in a tenth of a millisecond, before the programs and threads that they wait for did anything.
+constexpr LONGLONG kHurriedFrame = 20'000;
+/// Milliseconds between two pictures that a hidden window gives without drawing them: only then the card gives memory back, such as
+/// that of a large picture which was closed.
+constexpr ULONGLONG kUnseenPicture = 250;
+constexpr ULONGLONG kLongestRest = 600000; // the clock of a wait can stand still while the computer sleeps
 constexpr ULONGLONG kAwake = 1000;  // milliseconds
 constexpr ULONGLONG kTryCardAgain = 250; // milliseconds
 /// After this the processor draws the window, as on a computer without a card.
@@ -50,6 +57,24 @@ template <typename T>
 void Release(T*& object) {
     if (object) object->Release();
     object = nullptr;
+}
+
+/// A window that ImGui made is on the screen. In a check none ever is, and one that was made counts.
+bool HasOtherWindow(bool isCheck) {
+    const ImVector<ImGuiViewport*>& all = ImGui::GetPlatformIO().Viewports;
+    return std::any_of(all.begin() + std::min(all.Size, 1), all.end(), [&](const ImGuiViewport* each) {
+        const HWND window = static_cast<HWND>(each->PlatformHandleRaw);
+        return window && (isCheck || IsWindowVisible(window)) && !IsIconic(window);
+    });
+}
+
+/// The window that has the keyboard in a check, where Windows gives it to none.
+ImGuiID g_checkedFocus = 0;
+
+/// The window in front is one that ImGui made.
+bool IsOtherInFront() {
+    const ImGuiViewport* front = ImGui::FindViewportByPlatformHandle(GetForegroundWindow());
+    return front && front != ImGui::GetMainViewport();
 }
 
 } // namespace
@@ -75,6 +100,7 @@ struct Host::State {
     bool hidden = false;
     bool isPaced = false;
     /// Until when a minimized window draws.
+    ULONGLONG wakesAt = 0; // 0 for never
     std::atomic<ULONGLONG> awakeUntil = 0;
     /// The window is on the screen, and what was asked for.
     bool isShown = false;
@@ -82,13 +108,19 @@ struct Host::State {
     /// How it appears the first time.
     bool opensMaximized = false;
     bool drawing = false;
+    /// The window got another size while it was drawn, as when a button in it does that.
+    bool isSizeLate = false;
     /// The card was taken away since then, and when to ask for it again. 0 while the window has one.
     ULONGLONG lostSince = 0;
     ULONGLONG nextTry = 0;
+    /// When a hidden window gives a picture again.
+    ULONGLONG nextUnseen = 0;
     bool isLossAsked = false;
     bool closing = false;
     /// Files that came from the Explorer and nobody took yet.
     std::vector<std::filesystem::path> dropped;
+    /// What a check answers to the next question for a place.
+    std::optional<std::filesystem::path> place;
 
     static LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wide, LPARAM low);
     LRESULT Handle(UINT message, WPARAM wide, LPARAM low);
@@ -103,7 +135,9 @@ struct Host::State {
     void Resize(UINT width, UINT height);
     void Frame();
     void FollowShow();
+    void FollowTextures();
     void SaveCapture();
+    void BeginImGui();
 };
 
 // ─── Window ─────────────────────────────────────────────────────────────────
@@ -274,6 +308,40 @@ void Host::State::ReleaseDevice() {
     Release(device);
 }
 
+/// Windows that ImGui makes with a title bar get the icon of the main one and its colour.
+void Host::State::BeginImGui() {
+    ImGui_ImplWin32_Init(window);
+    ImGui_ImplDX11_Init(device, context);
+    ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+    static void (*create)(ImGuiViewport*) = nullptr;
+    create = platform.Platform_CreateWindow;
+    if (!create) return;
+    platform.Platform_CreateWindow = [](ImGuiViewport* viewport) {
+        create(viewport);
+        if (viewport->Flags & ImGuiViewportFlags_NoDecoration) return;
+        const HWND made = static_cast<HWND>(viewport->PlatformHandleRaw), main = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+        SendMessageW(made, WM_SETICON, ICON_BIG, static_cast<LPARAM>(GetClassLongPtrW(main, GCLP_HICON)));
+        SendMessageW(made, WM_SETICON, ICON_SMALL, static_cast<LPARAM>(GetClassLongPtrW(main, GCLP_HICONSM)));
+        const BOOL isDark = TRUE;
+        const COLORREF caption = RGB(kBackground[0] * 255, kBackground[1] * 255, kBackground[2] * 255);
+        DwmSetWindowAttribute(made, DWMWA_USE_IMMERSIVE_DARK_MODE, &isDark, sizeof isDark);
+        DwmSetWindowAttribute(made, DWMWA_CAPTION_COLOR, &caption, sizeof caption); // Windows 10 does not know it and stays dark
+    };
+    static void (*focus)(ImGuiViewport*) = nullptr;
+    focus = platform.Platform_SetWindowFocus;
+    platform.Platform_SetWindowFocus = [](ImGuiViewport* viewport) {
+        if (const HWND window = static_cast<HWND>(viewport->PlatformHandleRaw); IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        focus(viewport);
+    };
+    if (!hidden) return;
+    // A check has the windows, and nobody sees them. They take no keyboard from the person, and do not ask where the mouse of the person is.
+    if (!g_checkedFocus) g_checkedFocus = ImGui::GetMainViewport()->ID;
+    platform.Platform_ShowWindow = [](ImGuiViewport*) {};
+    platform.Platform_SetWindowFocus = [](ImGuiViewport* viewport) { g_checkedFocus = viewport->ID; };
+    platform.Platform_GetWindowFocus = [](ImGuiViewport* viewport) { return viewport->ID == g_checkedFocus; };
+    ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasMouseHoveredViewport;
+}
+
 /// Windows resets the card when any program hangs it, and all that was made on it is lost.
 bool Host::State::HoldDevice() {
     const ULONGLONG now = GetTickCount64();
@@ -288,21 +356,27 @@ bool Host::State::HoldDevice() {
     if (now < nextTry) return false;
     nextTry = now + kTryCardAgain;
     if (!CreateDevice(now - lostSince > kWaitForCard)) return ReleaseDevice(), false;
-    ImGui_ImplWin32_Init(window);
-    ImGui_ImplDX11_Init(device, context);
+    BeginImGui();
     lostSince = 0;
     return true;
 }
 
 void Host::State::Resize(UINT width, UINT height) {
-    if (drawing || !width || !height) return;
+    if (!width || !height) return;
+    if (drawing) return void(isSizeLate = true);
     Release(target);
     swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
     CreateTarget();
 }
 
 void Host::State::Frame() {
-    if (drawing || !drawFrame || !HoldDevice() || !target) return;
+    if (drawing || !drawFrame || !HoldDevice()) return;
+    if (std::exchange(isSizeLate, false)) { // without this, Windows stretches the picture of before over the whole window
+        RECT area;
+        GetClientRect(window, &area);
+        Resize(static_cast<UINT>(area.right), static_cast<UINT>(area.bottom));
+    }
+    if (!target) return;
     drawing = true;
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -310,17 +384,29 @@ void Host::State::Frame() {
     ImGui::NewFrame();
     drawFrame();
     ImGui::Render();
+    if (hidden && (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) ImGui::UpdatePlatformWindows();
+    if (hidden && !capture) return FollowTextures(), void(drawing = false);
     context->OMSetRenderTargets(1, &target, nullptr);
     context->ClearRenderTargetView(target, kBackground);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     if (capture) SaveCapture();
-    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+    if (!hidden && (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) {
         ImGui::UpdatePlatformWindows();
         ImGui::RenderPlatformWindowsDefault();
     }
     swapChain->Present(hidden || hasBeat ? 0 : 1, 0);
     hasBeat = !hidden && isShown && beat.Wait(window); // after the picture is given, so the next one starts with the screen
     drawing = false;
+}
+
+/// Of a frame that nobody sees, only what the next ones need goes to the card. Without a graphics card the processors draw, and
+/// two hidden windows took all four of a computer, also those that their programs waited for.
+void Host::State::FollowTextures() {
+    for (ImTextureData* texture : ImGui::GetPlatformIO().Textures)
+        if (texture->Status != ImTextureStatus_OK) ImGui_ImplDX11_UpdateTexture(texture);
+    if (const ULONGLONG now = GetTickCount64(); now < nextUnseen) return context->Flush(); // Present does it too
+    else nextUnseen = now + kUnseenPicture;
+    swapChain->Present(0, 0);
 }
 
 void Host::State::SaveCapture() {
@@ -373,7 +459,7 @@ bool Host::Open(const Options& options, const std::filesystem::path& icon) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    if (!options.hidden) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (!options.hidden || options.hasWindows) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     if (options.hidden) { // a check copies too, and what the person copied stays as it is
         static std::string copied;
@@ -381,8 +467,7 @@ bool Host::Open(const Options& options, const std::filesystem::path& icon) {
         ImGui::GetPlatformIO().Platform_GetClipboardTextFn = [](ImGuiContext*) { return copied.c_str(); };
         KeepClipboardApart();
     }
-    ImGui_ImplWin32_Init(state.window);
-    ImGui_ImplDX11_Init(state.device, state.context);
+    state.BeginImGui();
     return true;
 }
 
@@ -436,6 +521,7 @@ void Host::Run(const std::function<void()>& drawFrame) {
     State& state = *m_state;
     state.drawFrame = drawFrame;
     state.awakeUntil = GetTickCount64() + kAwake; // a window that starts minimized opens its folder too
+    const HANDLE timer = state.hidden ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) : nullptr;
     while (!state.closing) {
         MSG message;
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -443,15 +529,22 @@ void Host::Run(const std::function<void()>& drawFrame) {
             DispatchMessageW(&message);
         }
         state.FollowShow();
-        const bool isMinimized = !state.hidden && IsIconic(state.window);
-        if (isMinimized && GetTickCount64() > state.awakeUntil) {
-            WaitMessage();
+        const bool isMinimized = IsIconic(state.window); // a check can make a hidden one so too
+        const ULONGLONG now = GetTickCount64();
+        if (state.wakesAt && now >= state.wakesAt) state.wakesAt = 0, state.awakeUntil = now + kAwake;
+        if (isMinimized && !HasOtherWindow(state.hidden) && now > state.awakeUntil) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, state.wakesAt ? static_cast<DWORD>(std::min(state.wakesAt - now, kLongestRest)) : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
+        LARGE_INTEGER least{};
+        least.QuadPart = -kHurriedFrame;
+        const bool isTimed = timer && SetWaitableTimer(timer, &least, 0, nullptr, nullptr, FALSE);
         state.Frame();
         if (state.target && state.hidden && state.isPaced) MsgWaitForMultipleObjectsEx(0, nullptr, kUnseenFrame, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         else if (!state.target || (!state.hidden && (!state.isShown || isMinimized))) Sleep(kUnseenFrame);
+        else if (isTimed) WaitForSingleObject(timer, INFINITE);
     }
+    if (timer) CloseHandle(timer);
     state.drawFrame = nullptr;
 }
 
@@ -549,6 +642,11 @@ void Host::Wake() const {
     PostMessageW(m_state->window, WM_NULL, 0, 0);
 }
 
+void Host::WakeIn(double seconds) const {
+    const ULONGLONG at = GetTickCount64() + static_cast<ULONGLONG>(seconds * 1000);
+    if (!m_state->wakesAt || at < m_state->wakesAt) m_state->wakesAt = at;
+}
+
 void Host::SetPaced(bool on) { m_state->isPaced = on; }
 
 void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
@@ -557,13 +655,21 @@ void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
 }
 
 void Host::Minimize() { ShowWindow(m_state->window, SW_MINIMIZE); }
-void Host::ToggleMaximize() { ShowWindow(m_state->window, IsMaximized() ? SW_RESTORE : SW_MAXIMIZE); }
+void Host::ToggleMaximize() {
+    // After this frame, which still has the size of before.
+    if (!m_state->hidden) return void(PostMessageW(m_state->window, WM_SYSCOMMAND, IsMaximized() ? SC_RESTORE : SC_MAXIMIZE, 0));
+    RECT screen; // to maximize a hidden window would show it
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &screen, 0);
+    SetWindowPos(m_state->window, nullptr, 0, 0, screen.right - screen.left, screen.bottom - screen.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+void Host::Maximize(void* window) const { if (!m_state->hidden) ShowWindow(static_cast<HWND>(window), SW_MAXIMIZE); }
+bool Host::IsMaximized(void* window) const { return IsZoomed(static_cast<HWND>(window)); }
 bool Host::IsMaximized() const { return IsZoomed(m_state->window); }
 
 namespace {
 
-/// One path from the dialog of Windows that opens or saves a file.
-std::filesystem::path AskForPath(HWND owner, const std::wstring& filter, bool saves) {
+/// One path from the dialog of Windows that opens a file.
+std::filesystem::path AskForPath(HWND owner, const std::wstring& filter) {
     wchar_t file[32768] = {};
     OPENFILENAMEW request{};
     request.lStructSize = sizeof(request);
@@ -571,8 +677,8 @@ std::filesystem::path AskForPath(HWND owner, const std::wstring& filter, bool sa
     request.lpstrFilter = filter.c_str();
     request.lpstrFile = file;
     request.nMaxFile = ARRAYSIZE(file);
-    request.Flags = (saves ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST) | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-    return (saves ? GetSaveFileNameW(&request) : GetOpenFileNameW(&request)) ? file : L"";
+    request.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    return GetOpenFileNameW(&request) ? file : L"";
 }
 
 std::wstring FilterOf(const wchar_t* name, const wchar_t* pattern) { return std::wstring(name) + L'\0' + pattern + L'\0'; }
@@ -600,14 +706,41 @@ std::vector<std::filesystem::path> AskForItems(HWND owner, FILEOPENDIALOGOPTIONS
     return chosen;
 }
 
-} // namespace
-
-void Host::PickFile(Later<std::filesystem::path>& result, const wchar_t* name, const wchar_t* pattern) const {
-    result.Start([owner = m_state->window, filter = FilterOf(name, pattern)] { return AskForPath(owner, filter, false); });
+/// The same for a file that does not have to be there. A name without an ending gets the one of `proposed`, unless every kind of file is fine.
+std::filesystem::path AskForPlace(HWND owner, const std::filesystem::path& proposed, const COMDLG_FILTERSPEC& kind) {
+    std::filesystem::path chosen;
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return chosen;
+    IFileSaveDialog* dialog = nullptr;
+    IShellItem *folder = nullptr, *item = nullptr;
+    wchar_t* name = nullptr;
+    const std::wstring ending = proposed.extension().wstring();
+    const bool hasEnding = ending.size() > 1 && std::wstring_view(kind.pszSpec) != L"*.*";
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) && SUCCEEDED(dialog->SetOptions(FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM)) &&
+        SUCCEEDED(dialog->SetFileTypes(1, &kind)) && (!hasEnding || SUCCEEDED(dialog->SetDefaultExtension(ending.c_str() + 1))) && SUCCEEDED(dialog->SetFileName(proposed.filename().c_str()))) {
+        if (SUCCEEDED(SHCreateItemFromParsingName(std::filesystem::path(proposed.parent_path()).make_preferred().c_str(), nullptr, IID_PPV_ARGS(&folder)))) dialog->SetFolder(folder);
+        if (SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) chosen = name;
+    }
+    CoTaskMemFree(name);
+    Release(item), Release(folder), Release(dialog);
+    CoUninitialize();
+    return chosen;
 }
 
-void Host::PickSaveFile(Later<std::filesystem::path>& result, const wchar_t* name, const wchar_t* pattern) const {
-    result.Start([owner = m_state->window, filter = FilterOf(name, pattern)] { return AskForPath(owner, filter, true); });
+} // namespace
+
+void Host::PickPlace(Later<std::filesystem::path>& result, const std::filesystem::path& proposed, const wchar_t* name, const wchar_t* pattern) const {
+    result.Start([owner = m_state->window, isHidden = m_state->hidden, answer = std::exchange(m_state->place, {}), proposed, name = std::wstring(name), pattern = std::wstring(pattern)] {
+        std::error_code problem;
+        if (isHidden && answer) return *answer;
+        if (isHidden) return std::filesystem::exists(proposed, problem) ? std::filesystem::path() : proposed;
+        return AskForPlace(owner, proposed, {name.c_str(), pattern.c_str()});
+    });
+}
+
+void Host::AnswerPlace(std::filesystem::path place) { m_state->place = std::move(place); }
+
+void Host::PickFile(Later<std::filesystem::path>& result, const wchar_t* name, const wchar_t* pattern) const {
+    result.Start([owner = m_state->window, filter = FilterOf(name, pattern)] { return AskForPath(owner, filter); });
 }
 
 void Host::PickFolder(Later<std::filesystem::path>& result) const {
@@ -666,7 +799,7 @@ void Host::CallPerson() const {
     FlashWindowEx(&call);
 }
 
-bool Host::IsFocused() const { return m_state->hidden || !m_state->isShown || GetForegroundWindow() == m_state->window; }
+bool Host::IsFocused() const { return m_state->hidden || !m_state->isShown || GetForegroundWindow() == m_state->window || IsOtherInFront(); }
 
 float Host::Scale() const { return m_state->scale; }
 

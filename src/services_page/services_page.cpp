@@ -1,6 +1,7 @@
 #include "services_page/services_page.h"
 #include "agent/accounts.h"
 #include "app/app.h"
+#include "app/hands.h"
 #include "platform/host.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
@@ -57,6 +58,12 @@ void Wrapped(const std::string& text, ImU32 tint) {
     ImGui::PopStyleColor();
 }
 
+/// Beside what asks for a key of Kimi or of the router.
+void DrawWayOfPlans(App& app) {
+    Wrapped("With a plan of Kimi or Grok, a conversation needs no key: log in on the page Accounts.", color::kMuted);
+    if (TextButton(icon::kUsers, "Log in with a plan")) app.chat.ShowAccounts(app);
+}
+
 } // namespace
 
 void ServicesPage::Refresh(App& app) {
@@ -102,14 +109,21 @@ void ServicesPage::Draw(App& app) {
         if (TextButton(icon::kRefreshCw, "Start it again", true)) app.link.StartAgain();
     } else if (!m_board->now.contains("kinds")) {
         Muted(state == HostLink::State::Off ? "This window has no store, so it has no services" : "Asking the host...");
+    } else if (app.keyImport.IsOpen()) {
+        app.keyImport.Draw(app);
     } else {
         if (!m_board->problem.empty()) Wrapped(m_board->problem, color::kGold);
+        ImGui::BeginDisabled(IsAgentInput());
+        if (TextButton(icon::kDownload, "Bring keys from .env files")) app.keyImport.Open(app);
+        ImGui::EndDisabled();
+        ImGui::Spacing();
         const Json board = m_board->now; // an answer may come while it is drawn
         for (const Json& kind : board["kinds"]) DrawKind(app, kind);
         DrawJobs();
     }
     ImGui::EndChild();
     ImGui::EndChild();
+    m_import = app.keyImport.State();
 }
 
 void ServicesPage::DrawOpenRouter(App& app) {
@@ -120,7 +134,7 @@ void ServicesPage::DrawOpenRouter(App& app) {
     PushText(GetFonts().bold, metric::kText);
     ImGui::TextUnformatted("Conversations with other models");
     ImGui::PopFont();
-    Wrapped("With a key of OpenRouter, a conversation can go on with MiniMax and other models: choose one in the account of the conversation. It is an experiment, because Claude Code is made for the models of Anthropic, and each answer is paid from your credit at OpenRouter.", color::kMuted);
+    Wrapped("With a key of OpenRouter, a conversation can go on with MiniMax and other models: choose one in the list of models below the message box, or in the account of the conversation. It is an experiment, because Claude Code is made for the models of Anthropic, and each answer is paid from your credit at OpenRouter.", color::kMuted);
     if (!others.Problem().empty()) Wrapped(others.Problem(), color::kGold);
     else Wrapped(others.IsStarting() ? "Looking for the key..." : others.HasKey() ? "The key of OpenRouter is kept" : "There is no key of OpenRouter yet", others.HasKey() ? color::kText : color::kGold);
     // Always there, so that what is below does not move under the mouse when the answer comes.
@@ -128,6 +142,9 @@ void ServicesPage::DrawOpenRouter(App& app) {
     ImGui::BeginDisabled(isStarting || !others.Problem().empty());
     if (TextButton(icon::kKey, isStarting ? "One moment..." : others.HasKey() ? "Change the key of OpenRouter" : "Type the key of OpenRouter", !isStarting && !others.HasKey())) app.serviceKey.Ask(kOpenRouterAccount, "OpenRouter");
     ImGui::EndDisabled();
+    others.LookAtRouter();
+    if (others.IsRouterThere()) Wrapped(others.HasKey(kRouterAccount) ? "Grok and Kimi of your router are in the same list, by your plans there" : "Your router has Grok and Kimi for the same list, when its key is typed below, at Local router", color::kMuted);
+    DrawWayOfPlans(app);
     ImGui::Spacing();
 }
 
@@ -140,6 +157,7 @@ void ServicesPage::DrawKind(App& app, const Json& kind) {
     ImGui::TextUnformatted(title.c_str());
     ImGui::PopFont();
     for (size_t i = 0; i < services.size(); ++i) DrawService(app, id, services, i);
+    if (id == "chat") DrawWayOfPlans(app); // Kimi and the router are there
     ImGui::PopID();
 }
 
@@ -210,7 +228,7 @@ void ServicesPage::DrawService(App& app, const std::string& kind, const Json& se
             place(button, button);
             if (IconButton("forget", icon::kTrash2, "Forget the key")) Tell(app, "services.key", {{"service", id}});
         }
-        const char* text = hasKey ? "Change the key" : more["isKeyOptional"] ? "Add a key" : "Type the key";
+        const char* text = hasKey ? "Change the key" : state != "no key" && more["isKeyOptional"] ? "Add a key" : "Type the key";
         if (pressed(icon::kKey, text, state == "no key" || state == "key refused")) app.serviceKey.Ask(id, name);
         if (isMarked && pressed(icon::kRotateCcw, "Try again", false)) Tell(app, "services.retry", {{"service", id}});
     }
@@ -234,6 +252,14 @@ void ServicesPage::DrawModel(App& app, const std::string& kind, const std::strin
     if (ImGui::IsItemActive()) m_edited = place, m_model = text;
     if ((isEntered || ImGui::IsItemDeactivatedAfterEdit()) && text != model) Tell(app, "services.set", {{"service", service}, {"models", {{kind, text}}}});
     if (ImGui::IsItemDeactivated()) m_edited.clear();
+    if (service != kRouterAccount || kind != "chat") return;
+    const std::vector<RouterModel>& models = app.chat.shared.others.RouterModels();
+    ImGui::SameLine();
+    if (IconButton("models", icon::kChevronDown, models.empty() ? "Your router does not say now which models it has" : "The models of Grok and Kimi that your router has", false, !models.empty())) ImGui::OpenPopup("##models");
+    if (!BeginMenuPopup("##models")) return;
+    for (const RouterModel& each : models)
+        if (MenuEntry(each.id.c_str(), each.id == model ? icon::kCheck : icon::kSparkles) && each.id != model) Tell(app, "services.set", {{"service", service}, {"models", {{kind, each.id}}}});
+    ImGui::EndPopup();
 }
 
 void ServicesPage::DrawJobs() {
@@ -263,7 +289,8 @@ void ServicesPage::DrawJobs() {
 
 std::string ServicesPage::State() const {
     // A check reads what is on the page, and nothing here has a key.
-    return "\"aiServices\":" + m_board->now.dump(-1, ' ', false, Json::error_handler_t::replace) + ",\"aiServicesProblem\":" + Quoted(m_board->problem);
+    const auto text = [](const Json& json) { return json.dump(-1, ' ', false, Json::error_handler_t::replace); };
+    return "\"aiServices\":" + text(m_board->now) + ",\"aiServicesProblem\":" + Quoted(m_board->problem) + ",\"keyImport\":" + text(m_import);
 }
 
 } // namespace next

@@ -27,6 +27,8 @@ public:
         bool isHidden = false;
         /// More arguments for the host that it starts, from a check.
         std::vector<std::string> options;
+        /// Called on another thread when a reply is there or the state is another one. For the bar, which sleeps until then.
+        std::function<void()> wakes = {};
     };
     enum class State {
         /// The person does not want one, or this window has none.
@@ -43,8 +45,11 @@ public:
     HostLink(const HostLink&) = delete;
     HostLink& operator=(const HostLink&) = delete;
 
-    void Open(const App& app, Places places);
-    /// Tells the host what changed in this window. Call once per frame.
+    /// `project` is the name that the host has for this window. The bar gives no folder and no name.
+    void Open(const std::filesystem::path& folder, const std::string& project, Places places);
+    /// Follows the setting and runs the replies. The bar calls only this one.
+    void Follow();
+    /// Follow, and tells the host what changed in this window. Call once per frame.
     void Update(App& app);
     /// Tells the host that this window closes. Waits only for a moment.
     void Close();
@@ -62,6 +67,8 @@ public:
     /// Asks the host on another thread. `reply` runs in an Update, with an empty `problem` when it worked. An operation that waits,
     /// such as `events`, holds nobody up.
     void Ask(std::string method, Json parameters, std::function<void(Json answer, std::string problem)> reply);
+    /// The person pressed something for the bar of the assistant. It takes the keyboard, which Windows lets it do only after such a press.
+    void ShowBar();
 
 private:
     struct Shared;

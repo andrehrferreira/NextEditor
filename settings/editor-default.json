@@ -25,7 +25,10 @@
                 {"id": "code.auto-close", "title": "Close brackets and quotes", "detail": "Typing one puts the other after it, or both around the selection", "type": "switch", "default": true},
                 {"id": "code.suggestions", "title": "Suggest words while typing", "detail": "", "type": "switch", "default": true},
                 {"id": "code.check", "title": "Look for errors while typing", "detail": "In Python. Off checks only when the file opens", "type": "switch", "default": true},
-                {"id": "code.check-delay", "title": "Wait before looking for errors", "detail": "After the last key", "type": "number", "default": 250, "minimum": 50, "maximum": 3000, "step": 50, "unit": "ms"}
+                {"id": "code.check-delay", "title": "Wait before looking for errors", "detail": "After the last key", "type": "number", "default": 250, "minimum": 50, "maximum": 3000, "step": 50, "unit": "ms"},
+                {"id": "code.language-servers", "title": "Language servers", "detail": "Programs that find errors in C++, C and Python, such as clangd. Only in folders that you trust, for files up to 1 MB. The editor uses the ones that are installed and downloads none", "type": "switch", "default": true},
+                {"id": "code.cpp-server", "userOnly": true, "title": "Language server for C++", "detail": "The program with its arguments. Empty: clangd, when it is in PATH. The word off: none for this language", "type": "text", "default": ""},
+                {"id": "code.python-server", "userOnly": true, "title": "Language server for Python", "detail": "The program with its arguments. Empty: basedpyright, pyright or pylsp, the first that is in PATH. The word off: none for this language", "type": "text", "default": ""}
             ]
         },
         {
@@ -41,6 +44,14 @@
             "settings": [
                 {"id": "ssh.unlock-hours", "userOnly": true, "title": "Keep SSH passphrases", "detail": "How long a passphrase typed once opens the SSH key for git push, pull and fetch, here and for the agents. For every window, also after a restart, in a file that Windows encrypts for you", "type": "number", "default": 24, "minimum": 0.001, "maximum": 24, "step": 1, "unit": "h", "linux": {"isHidden": true}},
                 {"id": "git.pull-minutes", "title": "Longest pull", "detail": "A pull that takes longer is ended, so that a remote that does not answer holds nothing. Counts for the download and then for the merge", "type": "number", "default": 10, "minimum": 0.001, "maximum": 600, "step": 1, "unit": "min"}
+            ]
+        },
+        {
+            "title": "Storage",
+            "settings": [
+                {"id": "storage.temp-folder", "userOnly": true, "title": "Temporary files", "detail": "Folder for what the programs that the editor starts write as temporary: terminals, agents and commands. Each project gets a folder of its own inside, such as L:/NextCache/Game-1a2b/temp. Empty: where Windows puts them. Counts for what starts from now on", "type": "text", "default": ""},
+                {"id": "storage.build-folder", "userOnly": true, "title": "Caches of builds", "detail": "Folder for the caches of Zig, Python, pip and npm. A fast disk is better: a build reads thousands of small files. Empty: where each program puts them. Counts for what starts from now on", "type": "text", "default": ""},
+                {"id": "storage.folders", "title": "More folders", "detail": "Other folders of a project that the list below shows, from the folder of the project and with a comma between them, such as renders, tools/old. Those with a known name are there without this", "type": "text", "default": ""}
             ]
         },
         {
@@ -74,13 +85,23 @@
             ]
         },
         {
+            "title": "Assistant",
+            "settings": [
+                {"id": "assistant.enabled", "userOnly": true, "title": "Show the bar of the assistant", "detail": "A small bar over any program, with the open windows and what each conversation does. It needs the host above, and uses no tokens by itself", "type": "switch", "default": false, "linux": {"isHidden": true}},
+                {"id": "assistant.zoom", "userOnly": true, "title": "Size of the bar", "detail": "Times the size of the editor. The buttons - and + of the bar change it too", "type": "number", "default": 1.25, "minimum": 1, "maximum": 3, "step": 0.25, "unit": "x", "linux": {"isHidden": true}},
+                {"id": "assistant.model", "userOnly": true, "title": "Model of the assistant", "detail": "For the talk on the bar. A small one is enough and costs the least. Each answer uses tokens of the account below", "type": "text", "default": "haiku", "linux": {"isHidden": true}},
+                {"id": "assistant.account", "userOnly": true, "title": "Account of the assistant", "detail": "The name of one of your accounts of Claude. Empty is the one of the window that you had in front last", "type": "text", "default": "", "linux": {"isHidden": true}}
+            ]
+        },
+        {
             "title": "Agent",
             "settings": [
-                {"id": "agent.provider", "userOnly": true, "title": "Provider", "detail": "In a new conversation. You can switch at any time from the chat header or model menu", "type": "choice", "default": "Claude Code", "options": ["Claude Code", "Antigravity", "OpenCode", "Gemini", "Kimi", "Codex"]},
+                {"id": "agent.provider", "userOnly": true, "title": "Provider", "detail": "In a new conversation. You can switch at any time from the chat header or model menu", "type": "choice", "default": "Claude Code", "options": ["Claude Code", "Antigravity", "OpenCode", "Gemini", "Kimi", "Codex", "Grok"]},
                 {"id": "agent.acp-agents", "userOnly": true, "title": "Custom ACP agents", "detail": "Extra Agent Client Protocol agents, one per line as Name=command args, or a JSON array of {name, command, args}", "type": "text", "default": ""},
                 {"id": "agent.permission", "userOnly": true, "title": "What it can do by itself", "detail": "In a new conversation. The box of the message changes it at any time, and Shift+Tab too", "type": "choice", "default": "Ask before edits", "options": ["Ask before edits", "Edit automatically", "Plan mode", "Auto mode"]},
                 {"id": "agent.bypass", "userOnly": true, "title": "Offer the mode that never asks", "detail": "With it the agent runs any command and changes any file without a question. Only for a folder that you can lose", "type": "switch", "default": false},
-                {"id": "agent.cpu-limit", "userOnly": true, "title": "Most of the processor that they use", "detail": "All the agents of all the windows together, with the programs that they start, such as a build. Of the whole computer, and 0 is no limit", "type": "number", "default": 40, "minimum": 0, "maximum": 100, "step": 5, "unit": "%", "linux": {"default": 0, "isHidden": true}},
+                {"id": "agent.cpu-limit", "userOnly": true, "title": "Most of the processor that they use", "detail": "All the agents of all the windows together, with the programs that they start, such as a build. Of the whole computer, also while you use it, and 0 is no limit. The first two cores always stay free for you, so on a small computer they reach less", "type": "number", "default": 40, "minimum": 0, "maximum": 100, "step": 5, "unit": "%", "linux": {"default": 0, "isHidden": true}},
+                {"id": "agent.cpu-away", "userOnly": true, "title": "Your half of the processor is theirs after", "detail": "Only with a limit of 1 to 50% above. While you use the mouse or the keyboard, half of the processor stays free for you, and a build of theirs takes longer. After this long without both, the agents may use that half too, up to the limit. 0 is never to keep the half free. With a higher limit, or none, they get what it says at all times", "type": "number", "default": 10, "minimum": 0, "maximum": 240, "step": 5, "unit": "minutes", "linux": {"default": 0, "isHidden": true}},
                 {"id": "agent.memory-limit", "userOnly": true, "title": "Most of the memory that they use", "detail": "All the agents of all the windows together, with the programs that they start. Of the memory of the computer, and 0 is no limit. A program that asks for more is told that there is none, and ends with an error", "type": "number", "default": 75, "minimum": 0, "maximum": 90, "step": 5, "unit": "%", "linux": {"default": 0, "isHidden": true}},
                 {"id": "agent.program-limit", "userOnly": true, "title": "Most programs that they have open", "detail": "All the agents of all the windows together. It stops a program that starts itself again and again, and a big build stays far below. 0 is no limit", "type": "number", "default": 800, "minimum": 0, "maximum": 5000, "step": 50, "unit": "programs", "linux": {"default": 0, "isHidden": true}},
                 {"id": "agent.guard", "userOnly": true, "title": "End a program of theirs when the computer cannot go on", "detail": "When there is no memory left, or Windows does not answer any more, their programs work slower. When that is not enough, the one that took most ends, and a notice says which and why. Never a program of yours, the editor or Claude Code", "type": "switch", "default": true, "linux": {"default": false, "isHidden": true}},
@@ -101,12 +122,17 @@
                 {"id": "agent.join-messages", "title": "Wait for more messages of other windows", "detail": "A message of another window waits this long, so that those that come one after the other go in together: each one alone makes the conversation read all of itself again. What waits goes in at once when you write. 0 sends each one at once", "type": "number", "default": 30, "minimum": 0, "maximum": 600, "step": 10, "unit": "s"},
                 {"id": "agent.focus-view", "title": "Focus view", "detail": "Hides the thinking and the tools that ended", "type": "switch", "default": false},
                 {"id": "agent.board", "title": "Board", "detail": "A tab with what waits for you, the agents at work and the queue. Claude is given one small tool to fill it, and your answers go to it as your messages", "type": "switch", "default": true},
+                {"id": "agent.keep-going", "userOnly": true, "title": "Keep the work going", "detail": "The editor keeps what each conversation has open. When a turn ends with work left, it tells the model to go on, whichever model it is. A question and its answer cost nothing. Each such message is one turn of that model, about 120 new tokens and the conversation read again from the cache, and after 3 that move nothing there are no more: the Board and the tab show in red that it stands still", "type": "switch", "default": true},
+                {"id": "agent.keep-going-still", "userOnly": true, "title": "Agent stands still", "detail": "After this long without a sign of an agent, its conversation is told so. A command that is silent has six times as long, as a build has nothing to say. The wait doubles each time", "type": "number", "default": 5, "minimum": 0.01, "maximum": 120, "step": 1, "unit": "min"},
+                {"id": "agent.most-agents", "userOnly": true, "title": "Agents at the same time", "detail": "Agents that the editor runs for Kimi, Grok and the models of other companies, in each window. More of them wait for their turn. Each reads the rules of the project and its files again, so it costs as much as a conversation of its own", "type": "number", "default": 4, "minimum": 1, "maximum": 8, "step": 1, "unit": "agents"},
+                {"id": "agent.other-models", "userOnly": true, "title": "Other models for agents", "detail": "An agent uses the model and the plan of the conversation that starts it. Only what is written here can be used besides, such as claude, or kimi/k3, with commas between them. An agent with another one uses up that plan", "type": "text", "default": ""},
+                {"id": "agent.supervisor", "userOnly": true, "title": "Check the steps of a smaller model", "detail": "Only in a project with .nexteditor/steps.json, and only for a conversation with a model of another company. A larger model looks at each step, and the next one stays shut until it is good. It is asked once too when a conversation stands still with work left. It uses your Claude plan: about 15 thousand tokens for each check", "type": "choice", "default": "On", "options": ["Off", "Only advise", "On"]},
+                {"id": "agent.supervisor-model", "userOnly": true, "title": "Model that checks", "detail": "Opus sees a little more and costs twice as much", "type": "text", "default": "claude-sonnet-5-6"},
+                {"id": "agent.supervisor-most", "userOnly": true, "title": "Most checks in a day", "detail": "For all windows together. After that a step waits until the next day", "type": "number", "default": 40, "minimum": 1, "maximum": 200, "step": 5, "unit": "checks"},
                 {"id": "agent.save-tokens", "title": "Ask for short answers and small reads", "detail": "Claude is told in a few lines to answer with results, to read only the lines that it needs and to brief its agents well. It costs about 135 tokens in each conversation. From the next start of Claude Code", "type": "switch", "default": true},
                 {"id": "agent.longest-wait", "title": "Longest wait of an agent for a command", "detail": "After this, a long command goes on in the background and the agent goes on too. An agent that waits 5 minutes pays for its whole conversation again. 0 is no limit", "type": "number", "default": 4, "minimum": 0, "maximum": 10, "step": 0.5, "unit": "min"},
                 {"id": "agent.hand-over-at", "title": "An agent hands over at", "detail": "From this many thousand tokens it is asked to write its state into a file and to hand back, so that a new agent goes on for less. Work shows it in gold. 0 is never", "type": "number", "default": 150, "minimum": 0, "maximum": 1000, "step": 10, "unit": "k"},
-                {"id": "agent.compact-at", "title": "Sum a conversation up at", "detail": "Claude Code sums a conversation up a little before this many thousand tokens, also when the model has room for more: each step reads all of it again. What is open in the journal of Rulebook stays. 0 leaves it to Claude Code, and it takes nothing under 100. From the next start of Claude Code", "type": "number", "default": 200, "minimum": 0, "maximum": 1000, "step": 10, "unit": "k"},
-                {"id": "agent.warn-at", "title": "Say that a conversation is long at", "detail": "From this many thousand tokens on, a card over the box of the message offers to begin afresh, and again when it grew by a third. It writes nothing to the model. 0 is never", "type": "number", "default": 120, "minimum": 0, "maximum": 1000, "step": 10, "unit": "k"},
-                {"id": "agent.fresh-at", "title": "Offer to begin afresh at", "detail": "From this many thousand tokens on, the same card also comes after a pause of more than an hour, when all of the conversation is paid as new, and when what was asked is done. The new conversation gets a short note that you read before it goes. 0 is never", "type": "number", "default": 100, "minimum": 0, "maximum": 1000, "step": 10, "unit": "k"},
+                {"id": "agent.compact-at", "title": "Sum a conversation up at", "detail": "In thousand tokens. The summary comes 33 thousand before it, so with 530 at about 497 thousand, and the conversation goes on by itself. A model with less room sums up before its own room is full. A smaller number costs less, as each step reads all of the conversation again. What is open in the journal of Rulebook stays. 0 leaves it to Claude Code, and it takes nothing under 100. From the next start of Claude Code", "type": "number", "default": 530, "minimum": 0, "maximum": 1000, "step": 10, "unit": "k"},
                 {"id": "agent.longest-output", "title": "Longest output of a command", "detail": "In thousand letters. A longer one goes to a file, and the model gets its beginning and the place of the file. 0 leaves it to Claude Code, which gives up to 30. From the next start of Claude Code", "type": "number", "default": 12, "minimum": 0, "maximum": 128, "step": 1, "unit": "k"},
                 {"id": "agent.share-memory", "title": "One memory for all accounts", "detail": "The notes that Claude keeps about a project are the same with each of your accounts of Claude. The first time those of each account are copied together, and nothing of the accounts is changed. Their index is in each conversation, as before, now with the lines of all accounts: at most about 6 thousand tokens from the copy. A folder for the notes in your own settings of Claude Code wins. From the next start of Claude Code", "type": "switch", "default": true},
                 {"id": "agent.hour-cache", "title": "Keep the memory of agents for 1 hour", "detail": "For a project whose agents wait much. Where they do not, it costs a little more. The page Spending says if it is worth it. From the next start of Claude Code", "type": "switch", "default": false},
@@ -122,6 +148,18 @@
             "title": "Rulebook",
             "settings": [
                 {"id": "rulebook.install", "title": "Install it in a folder that has none", "detail": "The rules that every AI follows in the folder, and what it learned there. It adds files to the folder", "type": "choice", "default": "Always", "options": ["Always", "Ask", "Never"]}
+            ]
+        },
+        {
+            "title": "Windows",
+            "settings": [
+                {"id": "windows.register", "userOnly": true, "title": "When it does not have the command \"next\"", "detail": "It opens a folder from any terminal, and comes with \"Open with NextEditor\" in the menu of the Explorer. Ask offers both when the editor opens", "type": "choice", "default": "Ask", "options": ["Ask", "Never"], "linux": {"isHidden": true}}
+            ]
+        },
+        {
+            "title": "Updates",
+            "settings": [
+                {"id": "updates.look", "userOnly": true, "title": "Look for a new release", "detail": "At most once a day, on GitHub. It sends nothing about you or your files. A button at the bottom offers a newer one, and nothing is downloaded before you click it", "type": "switch", "default": true, "linux": {"default": false, "isHidden": true}}
             ]
         },
         {

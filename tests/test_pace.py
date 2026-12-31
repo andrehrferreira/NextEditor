@@ -1,5 +1,5 @@
-"""An editor whose steps only wait leaves the processors to the others. On a computer without a graphics card they draw, and a
-few editors that waited without a rest took all of them, also those of what they waited for."""
+"""A hidden editor that waits leaves the processors to the others. On a computer without a graphics card they draw, and a few
+editors that drew what nobody sees, or waited without a rest, took all of them, also those of what they waited for."""
 import ctypes
 from ctypes import wintypes
 import os
@@ -35,6 +35,7 @@ class PaceTest(unittest.TestCase):
 
     def test_steps_that_wait_take_about_as_little_as_no_steps(self):
         quiet = self.work()
+        self.assertLess(quiet, 0.5, "it draws what nobody sees")
         for step in ("until never there", "see never there", "wait 1000000"):
             with self.subTest(step):
                 self.assertLess(self.work(step), 3 * quiet + 0.3)

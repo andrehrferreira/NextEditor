@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import unittest
 
-from editor import PROGRAM, on_windows
+from editor import PROGRAM, FolderTest, on_windows, wait_until
 
 if os.name == "nt":
     import winreg
@@ -57,6 +57,52 @@ class PathTest(unittest.TestCase):
     def test_a_user_without_a_path_gets_one(self):
         self.run_action("--register")
         self.assertEqual(self.path()[0], str(COMMANDS))
+
+
+@on_windows
+class OfferTest(FolderTest):
+    """The editor offers both when it opens and Windows has neither."""
+    TITLE = "Open NextEditor from a terminal"
+    HERE = ["--classes", KEY]
+
+    def setUp(self):
+        super().setUp()
+        delete(KEY)
+        self.addCleanup(delete, KEY)
+
+    def asks(self, *steps):
+        state = self.play_remembering(*steps, "wait 200", "names", extra=self.HERE)[-1]
+        return any(where == self.TITLE for where, *_ in state["names"])
+
+    def is_registered(self):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, VARIABLES) as key:
+                path = winreg.QueryValueEx(key, "Path")[0]
+            menu = winreg.QueryValue(winreg.HKEY_CURRENT_USER, KEY + "\\Directory\\shell\\NextEditor\\command")
+            return path.lower() == str(COMMANDS).lower() and menu.lower().startswith(f'"{PROGRAM}"'.lower())
+        except FileNotFoundError:
+            return False
+
+    def test_a_yes_registers_and_ends_the_question(self):
+        self.assertTrue(self.asks())
+        self.assertFalse(self.is_registered(), "it wrote before the person said yes")
+        self.assertFalse(self.asks(f"see {self.TITLE}/Register", f'click "{self.TITLE}/Register"', "wait 300"))
+        wait_until(self.is_registered, 5, "nothing was registered")
+        self.assertFalse(self.asks())
+
+    def test_not_now_asks_again_the_next_time_and_never_does_not(self):
+        self.assertFalse(self.asks(f"see {self.TITLE}/Not now", f'click "{self.TITLE}/Not now"'))
+        self.assertFalse(self.asks(f"see {self.TITLE}/Do not ask again", f'click "{self.TITLE}/Do not ask again"'))
+        self.assertFalse(self.asks())
+        self.assertFalse(self.is_registered())
+
+    def test_what_opens_a_program_that_is_gone_does_not_count(self):
+        subprocess.run([str(PROGRAM), "--register", *self.HERE], check=True, capture_output=True, timeout=30)
+        self.assertFalse(self.asks())
+        for kind in ("*", "Directory", "Directory\\Background"):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{KEY}\\{kind}\\shell\\NextEditor\\command", 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f'"{self.place / "gone.exe"}" "%1"')
+        self.assertTrue(self.asks())
 
 
 class CommandTest(unittest.TestCase):

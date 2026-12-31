@@ -70,33 +70,6 @@ struct Outcome {
 
 fs::path Environment(const char* name) { return PathFrom(Variable(name)); }
 
-/// The text without the comments, and without a comma right before } or ], as VS Code writes its files.
-std::string WithoutComments(std::string_view text) {
-    std::string plain;
-    plain.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '"') {
-            const size_t start = i;
-            for (++i; i < text.size() && text[i] != '"'; ++i)
-                if (text[i] == '\\') ++i;
-            plain.append(text.substr(start, i - start + 1));
-        } else if (text.substr(i, 2) == "//") {
-            const size_t end = text.find('\n', i);
-            if (end == std::string_view::npos) break;
-            i = end - 1;
-        } else if (text.substr(i, 2) == "/*") {
-            const size_t end = text.find("*/", i + 2);
-            if (end == std::string_view::npos) break;
-            i = end + 1;
-        } else {
-            if (text[i] == '}' || text[i] == ']')
-                if (const size_t last = plain.find_last_not_of(" \t\r\n"); last != std::string::npos && plain[last] == ',') plain.erase(last, 1);
-            plain += text[i];
-        }
-    }
-    return plain;
-}
-
 /// Discarded when the file is missing or is not JSON.
 Json ReadJson(const fs::path& file) { return Json::parse(WithoutComments(ReadFile(file)), nullptr, false); }
 
@@ -145,28 +118,38 @@ std::optional<std::string> ShellOf(const Json& code) {
     return std::nullopt;
 }
 
-/// What VS Code shows when a setting is not in its file counts too, so that both editors end the same.
-void ImportSettings(const Json& code, Outcome& outcome) {
+using Values = std::vector<std::pair<const char*, SettingValue>>;
+
+/// The values here for those of VS Code. With `isWhole`, what VS Code shows when a setting is not in its file counts too, so that
+/// both editors end the same.
+Values Translate(const Json& code, bool isWhole) {
+    Values values;
+    const auto has = [&](const char* key) { return isWhole || code.contains(key); };
     const auto number = [&](const char* key, double standard) {
         const auto found = code.find(key);
         return found != code.end() && found->is_number() ? found->get<double>() : standard;
     };
-    const auto found = code.find("editor.minimap.enabled");
-    Give("appearance.scale", std::round(100 * std::pow(kZoomStep, number("window.zoomLevel", 0)) / 5) * 5, outcome);
-    const double size = std::round(number("editor.fontSize", 14));
-    Give("code.text-size", size, outcome);
+    const auto map = code.find("editor.minimap.enabled");
+    if (has("window.zoomLevel")) values.emplace_back("appearance.scale", std::round(100 * std::pow(kZoomStep, number("window.zoomLevel", 0)) / 5) * 5);
+    const double size = std::max(std::round(number("editor.fontSize", 14)), 1.0);
+    if (has("editor.fontSize")) values.emplace_back("code.text-size", size);
     const double asked = number("editor.lineHeight", 0);
     const double line = std::round(asked <= 0 ? size * kGoldenLine : asked < kLeastLinePixels ? asked * size : asked);
     // A line here is the whole pixels below the text times the percent, so the percent is the least that reaches the line.
-    Give("code.line-height", std::ceil(line * 100 / size), outcome);
-    Give("code.indent", std::round(number("editor.tabSize", 4)), outcome);
-    Give("code.minimap", found == code.end() || !found->is_boolean() || found->get<bool>(), outcome);
-    Give("code.suggestions", Suggests(code), outcome);
-    Give("terminal.text-size", std::round(number("terminal.integrated.fontSize", 14)), outcome);
-    Give("terminal.kept-lines", std::round(number("terminal.integrated.scrollback", 1000)), outcome);
-    if (code.contains("workbench.hover.delay")) Give("appearance.tooltip-delay", number("workbench.hover.delay", 500), outcome);
-    if (const std::optional<std::string> shell = ShellOf(code)) Give("terminal.shell", *shell, outcome);
-    else if (code.contains("terminal.integrated.defaultProfile.windows")) outcome.missing.push_back("terminal.integrated.defaultProfile.windows");
+    if (has("editor.lineHeight")) values.emplace_back("code.line-height", std::ceil(line * 100 / size));
+    if (has("editor.tabSize")) values.emplace_back("code.indent", std::round(number("editor.tabSize", 4)));
+    if (has("editor.minimap.enabled")) values.emplace_back("code.minimap", map == code.end() || !map->is_boolean() || map->get<bool>());
+    if (has("editor.quickSuggestions")) values.emplace_back("code.suggestions", Suggests(code));
+    if (has("terminal.integrated.fontSize")) values.emplace_back("terminal.text-size", std::round(number("terminal.integrated.fontSize", 14)));
+    if (has("terminal.integrated.scrollback")) values.emplace_back("terminal.kept-lines", std::round(number("terminal.integrated.scrollback", 1000)));
+    if (code.contains("workbench.hover.delay")) values.emplace_back("appearance.tooltip-delay", number("workbench.hover.delay", 500));
+    if (const std::optional<std::string> shell = ShellOf(code)) values.emplace_back("terminal.shell", *shell);
+    return values;
+}
+
+void ImportSettings(const Json& code, Outcome& outcome) {
+    for (auto& [id, value] : Translate(code, true)) Give(id, std::move(value), outcome);
+    if (code.contains("terminal.integrated.defaultProfile.windows") && !ShellOf(code)) outcome.missing.push_back("terminal.integrated.defaultProfile.windows");
     for (const auto& [key, value] : code.items())
         if (!kRead.contains(key)) outcome.missing.push_back(key);
 }
@@ -300,6 +283,40 @@ std::string ImportTheme(App& app, const Json& code, Outcome& outcome) {
 }
 
 } // namespace
+
+std::string WithoutComments(std::string_view text) {
+    std::string plain;
+    plain.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '"') {
+            const size_t start = i;
+            for (++i; i < text.size() && text[i] != '"'; ++i)
+                if (text[i] == '\\') ++i;
+            plain.append(text.substr(start, i - start + 1));
+        } else if (text.substr(i, 2) == "//") {
+            const size_t end = text.find('\n', i);
+            if (end == std::string_view::npos) break;
+            i = end - 1;
+        } else if (text.substr(i, 2) == "/*") {
+            const size_t end = text.find("*/", i + 2);
+            if (end == std::string_view::npos) break;
+            i = end + 1;
+        } else {
+            if (text[i] == '}' || text[i] == ']')
+                if (const size_t last = plain.find_last_not_of(" \t\r\n"); last != std::string::npos && plain[last] == ',') plain.erase(last, 1);
+            plain += text[i];
+        }
+    }
+    return plain;
+}
+
+std::string SettingsFromVsCode(std::string_view settings) {
+    const Json code = Json::parse(settings, nullptr, false);
+    Json own = Json::object();
+    if (code.is_object())
+        for (const auto& [id, value] : Translate(code, false)) own[id] = std::visit([](const auto& any) { return Json(any); }, value);
+    return own.dump();
+}
 
 void ImportFromVsCode(App& app) {
     const fs::path file = SettingsFolder() / "Code/User/settings.json";

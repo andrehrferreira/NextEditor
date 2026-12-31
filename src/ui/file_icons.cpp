@@ -21,6 +21,7 @@ constexpr Kind kKinds[] = {
     {".gitignore", {icon::kGitBranch, kOrange}}, {".gitattributes", {icon::kGitBranch, kOrange}}, {".gitmodules", {icon::kGitBranch, kOrange}},
     {"license", {icon::kFileText, kYellow}},     {"cmakelists.txt", {icon::kHammer, kBlue}},      {"dockerfile", {icon::kPackage, kBlue}},
     {"readme.md", {icon::kInfo, kBlue}},         {".md", {icon::kFileText, kBlue}},               {".txt", {icon::kFileText, kGrey}},
+    {"-workspace", {icon::kFolderOpen, kBlue}},
     {".json", {icon::kBraces, kYellow}},         {".jsonc", {icon::kBraces, kYellow}},            {".yml", {icon::kSlidersHorizontal, kPurple}},
     {".yaml", {icon::kSlidersHorizontal, kPurple}}, {".toml", {icon::kSlidersHorizontal, kGrey}}, {".ini", {icon::kSlidersHorizontal, kGrey}},
     {".cpp", {icon::kFileCode, kBlue}},          {".cc", {icon::kFileCode, kBlue}},               {".c", {icon::kFileCode, kBlue}},

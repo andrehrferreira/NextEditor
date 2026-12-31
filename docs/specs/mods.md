@@ -80,7 +80,7 @@ The controls of a panel raise `Error` outside of a panel. A picture is a path fr
 | Of a conversation | Is |
 |-------------------|----|
 | `title`, `session` | Its name, and the id of its session, empty before the first answer |
-| `state` | `working`, `idle`, `1 running in the background` (instead of `idle`, with their number, while commands work behind the answer), `waits for the person`, `interrupted` or `stopped at the limit of the account` |
+| `state` | `working`, `idle`, `1 running in the background` (instead of `idle`, with their number, while commands or agents work behind the answer), `waits for the person`, `interrupted` or `stopped at the limit of the account` |
 | `active` | True for the one in which the person writes |
 | `agents` | Those that work, the first one first, and then the ones that ended since the conversation opened in this window, the last one first |
 

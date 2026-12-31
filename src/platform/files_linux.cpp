@@ -1,7 +1,10 @@
 #include "platform/files.h"
 #include <cerrno>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <fcntl.h>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <langinfo.h>
@@ -119,6 +122,17 @@ bool IsUtf8(std::string_view bytes) {
     return true;
 }
 
+std::string Decoded(std::string_view text) {
+    std::string plain;
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned int letter = 0;
+        const char* const digits = text.data() + i + 1;
+        if (text[i] == '%' && i + 2 < text.size() && std::from_chars(digits, digits + 2, letter, 16).ptr == digits + 2) plain += static_cast<char>(letter), i += 2;
+        else plain += text[i];
+    }
+    return plain;
+}
+
 std::string SortKey(std::string_view text) {
     static const locale_t order = OrderOfPerson();
     if (!order) return KeyWithoutOrder(text);
@@ -217,5 +231,11 @@ std::u16string PathUnits(const fs::path& path) {
 }
 
 fs::path LongPath(const fs::path& path) { return path; }
+
+std::string NameOfFolder(const fs::path& folder) {
+    uint64_t number = 14695981039346656037ull; // FNV-1a, the same on every run
+    for (const char letter : PathText(folder.lexically_normal())) number = (number ^ static_cast<unsigned char>(letter)) * 1099511628211ull;
+    return std::format("{}-{:016x}", folder.has_filename() ? PathText(folder.filename()) : "root", number);
+}
 
 } // namespace next

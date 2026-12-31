@@ -31,6 +31,7 @@ constexpr double kStart = 5, kOnlyStart = 20;
 constexpr int kMostSilent = 3;
 constexpr size_t kMostFalls = 3;
 constexpr int64_t kFallsCount = 300; // seconds
+constexpr const char* kFellOften = "The host fell 3 times in 5 minutes";
 constexpr size_t kKeptBroken = 10;
 constexpr DWORD kLookAgain = 5000, kTryAgain = 100, kTurn = 1000; // milliseconds
 
@@ -77,6 +78,7 @@ struct HostLink::Shared {
     std::vector<std::string> arguments;
     Json hello;
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::function<void()> wakes;
 
     std::mutex mutex;
     State state = State::Off;
@@ -106,9 +108,14 @@ struct HostLink::Shared {
     fs::path ProgramOfBuild(const std::string& build) const { return folder / build / nexthost::kProgram; }
 
     void Say(State now, const std::string& why = {}) {
-        const std::scoped_lock lock(mutex);
-        state = now, problem = why;
-        if (now != State::On) process = 0;
+        {
+            const std::scoped_lock lock(mutex);
+            const bool isSame = state == now && problem == why;
+            state = now, problem = why;
+            if (now != State::On) process = 0;
+            if (isSame) return;
+        }
+        if (wakes) wakes();
     }
 
     Json Request(const char* method, Json parameters) const { return {{"method", method}, {"client", "Window"}, {"from", {{"folder", hello["folder"]}}}, {"parameters", std::move(parameters)}}; }
@@ -170,8 +177,11 @@ struct HostLink::Shared {
         if (!host) return Greeting::Nobody;
         isOlder = answer["result"].value("isOlder", false);
         silent = 0;
-        const std::scoped_lock lock(mutex);
-        state = State::On, problem.clear(), process = said.process;
+        {
+            const std::scoped_lock lock(mutex);
+            state = State::On, problem.clear(), process = said.process;
+        }
+        if (wakes) wakes();
         return Greeting::Known;
     }
 
@@ -224,25 +234,36 @@ struct HostLink::Shared {
         if (isAsked) life = {};
         const fs::path running = folder / nexthost::kRunning;
         std::error_code failed;
-        if (const unsigned long before = ReadJson(running).value("process", 0UL)) {
-            if (IsHostProgram(before)) return Say(State::Looking), rest = kTryAgain, false; // it is about to end
+        const auto countFall = [&] {
             life.falls.push_back(Seconds());
             fs::remove(running, failed);
             WriteLog("warning", "Host", "The host fell");
+        };
+        if (const unsigned long before = ReadJson(running).value("process", 0UL)) {
+            if (IsHostProgram(before)) return Say(State::Looking), rest = kTryAgain, false; // it is about to end
+            countFall();
         }
         std::erase_if(life.falls, [](int64_t time) { return time < Seconds() - kFallsCount; });
         CopyOfHost(folder.parent_path());
         std::vector<std::string> builds = Builds(life);
         const std::string newest = builds.empty() ? "" : builds.front();
-        if (life.falls.size() >= kMostFalls && life.stopped.empty()) life.stopped = "The host fell 3 times in 5 minutes", life.stoppedBuild = newest;
+        if (life.falls.size() >= kMostFalls && life.stopped.empty()) life.stopped = kFellOften, life.stoppedBuild = newest;
         if (!life.stopped.empty() && newest > life.stoppedBuild) life.stopped.clear(), life.falls.clear();
         if (!life.stopped.empty()) return life.Write(LifeFile()), Say(State::Stopped, life.stopped), false;
         Say(State::Looking);
         for (size_t i = 0; i < builds.size(); ++i) {
-            if (StartBuild(builds[i], i + 1 < builds.size() ? kStart : kOnlyStart)) {
+            const bool isLast = i + 1 == builds.size();
+            Begun begun = Begun::Fell;
+            while (begun == Begun::Fell && life.falls.size() < kMostFalls)
+                if (begun = StartBuild(builds[i], isLast ? kOnlyStart : kStart); begun == Begun::Fell) countFall();
+            if (begun == Begun::Known) {
                 life.Write(LifeFile());
                 Clean(builds, i);
                 return true;
+            }
+            if (begun == Begun::Fell) {
+                if (isLast) return life.stopped = kFellOften, life.stoppedBuild = newest, life.Write(LifeFile()), Say(State::Stopped, life.stopped), false;
+                life.falls.clear(); // they are of this build, and not of the one before it
             }
             WriteLog("error", "Host", "The host of the build " + builds[i] + " did not start");
             life.broken.push_back(builds[i]);
@@ -254,18 +275,23 @@ struct HostLink::Shared {
         return false;
     }
 
-    bool StartBuild(const std::string& build, double patience) {
+    /// How the start of a build ended. One that fell had its place already and ended before it answered, so the build works.
+    enum class Begun { Known, Fell, Failed };
+
+    Begun StartBuild(const std::string& build, double patience) {
         const HANDLE started = OpenApart(ProgramOfBuild(build), arguments, folder);
-        if (!started) return false;
+        if (!started) return Begun::Failed;
+        bool hasEnded = false;
         Greeting greeting = Greeting::Nobody;
         for (const ULONGLONG giveUp = GetTickCount64() + static_cast<ULONGLONG>(patience * 1000); greeting != Greeting::Known && GetTickCount64() < giveUp;) {
-            const bool isRunning = WaitForSingleObject(started, 20) == WAIT_TIMEOUT;
+            hasEnded = WaitForSingleObject(started, 20) != WAIT_TIMEOUT;
             greeting = Greet();
-            if (!isRunning && greeting != Greeting::Known) break;
+            if (hasEnded && greeting != Greeting::Known) break;
         }
+        const bool hasFallen = hasEnded && ReadJson(folder / nexthost::kRunning).value("process", 0UL) == GetProcessId(started);
         if (greeting != Greeting::Known) TerminateProcess(started, EXIT_FAILURE);
         CloseHandle(started);
-        return greeting == Greeting::Known;
+        return greeting == Greeting::Known ? Begun::Known : hasFallen ? Begun::Fell : Begun::Failed;
     }
 
     /// Leaves the build that runs, the one before it, and those that a keeper runs from.
@@ -298,7 +324,7 @@ struct HostLink::Shared {
 HostLink::HostLink() = default;
 HostLink::~HostLink() = default;
 
-void HostLink::Open(const App& app, Places places) {
+void HostLink::Open(const fs::path& folder, const std::string& project, Places places) {
     // The programs that this window starts ask the same host, or none.
     const std::string id = HostIdOf(places.store);
     SetEnvironmentVariableW(L"NEXTHOST", PathFrom(id.empty() ? "none" : id).c_str());
@@ -306,7 +332,8 @@ void HostLink::Open(const App& app, Places places) {
     m_shared = std::make_shared<Shared>();
     m_shared->folder = fs::absolute(places.store) / nexthost::kFolder;
     m_shared->pipe = HostPipe(id);
-    m_shared->hello = {{"build", nexthost::BuildOf(Shared::OwnHost())}, {"protocol", nexthost::kProtocol}, {"folder", PathText(app.folder)}, {"project", app.ProjectName()}};
+    m_shared->hello = {{"build", nexthost::BuildOf(Shared::OwnHost())}, {"protocol", nexthost::kProtocol}, {"folder", PathText(folder)}, {"project", project}};
+    m_shared->wakes = std::move(places.wakes);
     std::vector<std::string>& arguments = m_shared->arguments;
     arguments = {"--store", PathText(fs::absolute(places.store)), "--editor", PathText(OwnProgram())};
     for (const std::string& value : places.forced) arguments.insert(arguments.end(), {"--set", value});
@@ -315,7 +342,7 @@ void HostLink::Open(const App& app, Places places) {
     std::thread([shared = m_shared] { shared->Run(); }).detach();
 }
 
-void HostLink::Update(App& app) {
+void HostLink::Follow() {
     if (!m_shared) return;
     std::vector<std::function<void()>> replies;
     {
@@ -324,6 +351,11 @@ void HostLink::Update(App& app) {
         if (const bool wants = GetSettings().On("host.enabled"); std::exchange(m_shared->isWanted, wants) != wants) SetEvent(m_shared->wake);
     }
     for (const std::function<void()>& reply : replies) reply();
+}
+
+void HostLink::Update(App& app) {
+    if (!m_shared) return;
+    Follow();
     const double now = ImGui::GetTime();
     if (now < m_nextLook || !GetSettings().On("host.enabled")) return;
     m_nextLook = now + kLookEvery;
@@ -388,9 +420,19 @@ void HostLink::Ask(std::string method, Json parameters, std::function<void(Json 
         if (!answer.is_object()) problem = "The host ended before it answered";
         else if (!answer.contains("result")) problem = answer.value("error", "The host gave no reason");
         else result = answer["result"];
-        const std::scoped_lock lock(shared->mutex);
-        shared->replies.emplace_back([reply, result = std::move(result), problem = std::move(problem)] { reply(result, problem); });
+        {
+            const std::scoped_lock lock(shared->mutex);
+            shared->replies.emplace_back([reply, result = std::move(result), problem = std::move(problem)] { reply(result, problem); });
+        }
+        if (shared->wakes) shared->wakes();
     }).detach();
+}
+
+void HostLink::ShowBar() {
+    AllowSetForegroundWindow(ASFW_ANY); // the bar may not run yet, so its process is not known
+    Ask("show_bar", Json::object(), [](const Json&, const std::string& problem) {
+        if (!problem.empty()) WriteLog("warning", "Host", "The bar of the assistant was not shown: " + problem);
+    });
 }
 
 } // namespace next

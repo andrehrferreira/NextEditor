@@ -517,8 +517,8 @@ class StopTest(BrowserTest):
             self.chrome.call("Input.dispatchMouseEvent", page, type=kind, x=width / 2, y=height - 35, button="left", clickCount=1)
         self.assertIn("pressed Stop", str(end(5)))
 
-class SafetyTest(BrowserTest):
-    """Ways around the limits that a review found, one test for each."""
+class GuardedTest(BrowserTest):
+    """What the two classes for the ways around the limits share."""
 
     def title(self, page):
         return self.chrome.run(self.chrome.page(page), "document.title")
@@ -535,6 +535,10 @@ class SafetyTest(BrowserTest):
         """What an expression gives with the functions of guard.js and kinds.js as g."""
         self.chrome.ask_page("state")
         return self.chrome.run(self.chrome.page("settings.html"), f"Promise.all(['guard.js', 'kinds.js'].map(name => import(chrome.runtime.getURL(name)))).then(all => Object.assign({{}}, ...all)).then(g => {code})")
+
+
+class SafetyTest(GuardedTest):
+    """Ways around the limits that a review found, one test for each."""
 
     def test_what_a_page_shows_right_before_the_click(self):
         self.go("/later")
@@ -839,6 +843,10 @@ class SafetyTest(BrowserTest):
         self.assertIn("closed for good", str(end()))
         self.assertEqual(self.chrome.run(self.chrome.worker, "sent"), [])
 
+
+class QuestionTest(GuardedTest):
+    """What asks the person and what does not, and what goes on around a question. Apart from SafetyTest, so that both run at once."""
+
     def test_only_what_buys_or_deletes_asks(self):
         """The rule against names of every day, in a file of their own."""
         cases = (ROOT / "tests/names_that_ask.js").read_text(encoding="utf-8")
@@ -1012,6 +1020,30 @@ class RestartTest(BrowserTest):
         self.refuses("pressed Stop", self.use, "browser_tabs")
         self.chrome.ask_page("goOn")
         self.use("browser_tabs")
+
+    def test_without_the_bridge_the_window_of_the_extension_says_so(self):
+        self.chrome.restart(is_connected=False)
+        self.addCleanup(self.connect_again)
+        popup = self.chrome.attach_new(chrome.ORIGIN + "popup.html")
+
+        def says(text):
+            wait_until(lambda: self.chrome.run(popup, "document.getElementById('state').textContent") == text, 10, f"the window does not say {text}")
+        says("Not connected to the editor.")
+        # Why, in the words of Chrome, and what to do. The words are others on a computer where a person connected their Chrome.
+        wait_until(lambda: re.match(r"\S.*host.* Run “Browser: Connect Chrome” in the editor", self.chrome.run(popup, "document.getElementById('problem').innerText")), 10, "the window does not say why")
+        self.chrome.ask_page("connect")  # Chrome gives a port at once, also when nothing is behind it
+        self.assertFalse(self.chrome.ask_page("state")["isConnected"])
+        self.connect_again()
+        says("Connected. Agents can work in the tabs of the group NextEditor.")  # the open window, by itself
+        self.assertEqual(self.chrome.run(popup, "document.getElementById('problem').textContent"), "")
+        self.chrome.lose_bridge()
+        says("Not connected to the editor.")
+
+    def connect_again(self):
+        if self.chrome.bridge.poll() is None:
+            return
+        self.chrome.connect()
+        os.environ["NEXTBROWSER"] = self.chrome.pipe
 
     def test_other_files_of_the_extension_wait_for_the_person(self):
         self.go("/plain")

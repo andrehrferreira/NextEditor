@@ -6,7 +6,9 @@
 #include "remote/host_copy.h"
 #include "settings/settings.h"
 #include <algorithm>
+#include <set>
 #include <vector>
+#include <windows.h>
 
 namespace next {
 namespace {
@@ -31,5 +33,15 @@ const std::string& OwnBirth() {
 }
 
 bool IsAnotherWindow(unsigned long process, const std::string& born) { return !born.empty() && born != OwnBirth() && BornAt(process) == born; }
+
+bool IsWithAnother(unsigned long process, const std::string& born, const std::string& keeper) {
+    if (IsAnotherWindow(process, born)) return true;
+    static std::set<std::string> own; // Windows gives them back when this process ends, however it does
+    if (keeper.empty() || own.contains(keeper)) return false;
+    const HANDLE sign = CreateMutexW(nullptr, FALSE, (L"Local\\NextEditor-has-" + std::wstring(keeper.begin(), keeper.end())).c_str());
+    if (sign && GetLastError() == ERROR_ALREADY_EXISTS) return CloseHandle(sign), true;
+    if (sign) own.insert(keeper);
+    return false;
+}
 
 } // namespace next

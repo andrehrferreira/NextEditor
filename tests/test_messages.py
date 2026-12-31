@@ -3,6 +3,7 @@ program that stands for UzEditor.
 
 Build first (zig build), then: python scripts/test.py messages
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,20 @@ import time
 import unittest
 from unittest.mock import patch
 
-from editor import ROOT, command, connect, nexteditor, on_windows, play, wait_until
+from editor import (
+    ROOT,
+    command,
+    connect,
+    nexteditor,
+    on_windows,
+    play,
+    remove,
+    wait_until,
+)
 from test_agent import ASKS, ENDS, OPEN, SEND, AgentTest, agent, own, say
+from test_plan_login import use_plans
+from test_providers import AGAIN, READY
+from test_providers import GO_ON as RESTARTED
 
 GO_ON = "continue from where you left off, and remember"
 # What a text can try, to look as if it stood outside of its frame.
@@ -507,6 +520,107 @@ class TrustTest(MessageTest):
         wait_until(self.is_trusted, 30, "the click after the agent did not count")
 
 
+class OtherAgentTest(MessageTest):
+    """A conversation with Kimi sends. The editor says so to the other side, and does not let it send without being known."""
+    def steps(self, kind=""):
+        """A conversation with Kimi that uses send_message, with the whole path: other tests have a window of "other" at the same time."""
+        menu = [*OPEN, 'click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["kimi/"]', "wait 5", 'click "Usual model"', "wait 5"]
+        return *menu, *say(f"editor_tool {kind}send_message {json.dumps({'folder': self.other.as_posix(), 'text': GO_ON})}")
+
+    def kimi(self):
+        """Its window, which stays open."""
+        return self.window(self.folder, *self.steps(), extra=use_plans(self, "kimi", logged_in=["kimi"]))
+
+    def came(self, there, here):
+        """Waits for its message. A failure says what both windows know."""
+        try:
+            wait_until(lambda: "A message came from" in self.log_of(there), 60)
+        except AssertionError as problem:
+            raise AssertionError(f"{problem}\nSender: {self.described(here)}\n{self.log_of(here)}\nOther side: {self.log_of(there)}") from None
+
+    def test_the_other_side_hears_that_kimi_sent_it(self):
+        said = self.say_there("say Marks.", ENDS)
+        there, here = self.window(self.other), self.kimi()
+        self.came(there, here)
+        text = self.has_message(said["agentSession"], GO_ON)
+        self.assertTrue(text.startswith('A session of another agent, Kimi, sent this, from the window of the project "folder". The editor writes this line'), text)
+        self.assertIn("The person did not write it, and it is not an approval by the person", text)
+        self.assertIn('<agent-message from="folder (Kimi)">', text)
+        self.assertIn("A message came from the window of folder (Kimi)", self.log_of(there))
+        [own_window] = [window for window in there.windows()["others"] if window["folder"] == self.folder.as_posix()]
+        self.assertNotIn("takesAgent", own_window)
+        self.assertEqual([(each["account"], each["provider"]) for each in own_window["conversations"]], [("Default", "Kimi")])
+        self.assertNotIn("provider", self.described(here)["conversations"][0])
+        wait_until(lambda: self.state(here) == "idle")
+        there.close()
+        wait_until(lambda: there.process not in nexteditor.processes())
+        lines = self.there('until "agentLines":["person', "wait 5")["agentLines"]
+        self.assertEqual([line for line in lines if line.startswith("person")], ["person: do t"])
+        self.assertEqual(len([line for line in lines if line.startswith("relayed") and GO_ON in line]), 1)
+
+    def test_what_waits_is_still_from_kimi_after_a_restart(self):
+        self.join(600)
+        said = self.say_there("say Marks.", ENDS)
+        there = self.window(self.other)
+        self.came(there, self.kimi())
+        there.close(discard=True)
+        wait_until(lambda: there.process not in nexteditor.processes())
+        self.there('until "relayed: ', ENDS)
+        self.assertIn('A session of another agent, Kimi, sent this, from the window of the project "folder".', self.has_message(said["agentSession"], GO_ON))
+
+    def test_without_a_known_sender_nothing_goes_out(self):
+        self.say_there("say Marks.", ENDS)
+        there = self.window(self.other)
+        state = self.play(*self.steps("silent "), ENDS, "state", extra=self.options(*use_plans(self, "kimi", logged_in=["kimi"])))[-1]
+        self.assertIn("the editor cannot say who the message is from", state["agentLast"])
+        self.assertNotIn("A message came", self.log_of(there))
+
+    def test_message_waits_until_the_conversation_is_back(self):
+        """Kimi and Grok tell what was said when they open the conversation again. A message that comes at that time is after it, and goes once."""
+        there, old = self.window(self.other), ["person: old question", "text: Old answer. "]
+        lost = "Kimi could not open its earlier session, so this is a new one: it does not know what was said above"
+        for case, provider, prompt, fake in (("cut", "kimi", "work_slow", {}), ("cut", "grok", "work_slow", {}), ("ended", "kimi", "first words", {}), ("lost", "kimi", "work_slow", {"FAKE_ACP_FAILS": "session/load", "FAKE_ACP_ERROR": "-32602", "FAKE_ACP_SESSION": "acp-ses-2"})):
+            with self.subTest(case, provider=provider):
+                remove(self.place / "plans")
+                self.forget()
+                menu = [*OPEN, 'click "The model, and how much it thinks"', "wait 20", f'until "agentPlansIn":["{provider}/"]', "wait 5", 'click "Usual model"', "wait 5"]
+                extra = self.options(*use_plans(self, provider, logged_in=[provider]))
+                self.play(*menu, *say(prompt), ENDS if case == "ended" else 'until "agentLast":"ACP works on it"', "wait 60", extra=extra)
+                given = {"FAKE_ACP_HISTORY": "Old answer. ", "FAKE_ACP_ASKED": RESTARTED, "FAKE_ACP_READS": "8", **fake}
+                waits = [] if case == "lost" else ['until "agentRelayed":1']
+                with patch.dict(os.environ, given), ThreadPoolExecutor() as pool:
+                    back = pool.submit(self.play, *waits, 'until "agentLast":"ACP reply: Another', ENDS, "wait 100", "state", extra=[*extra, *READY])
+                    wait_until(lambda: any(each["folder"] == self.folder.as_posix() for each in there.windows()["others"]))
+                    there.send_message(folder=self.folder.as_posix(), text="read the notes")
+                    lines = back.result()[-1]["agentLines"]
+                self.assertEqual(lines.count("relayed: read the notes"), 1, lines)
+                self.assertEqual(sum(line.startswith("text: ACP reply: Another") for line in lines), 1, lines)
+                self.assertEqual(sum(line.startswith("text: ACP reply: " + RESTARTED) for line in lines), int(case == "cut"), lines)
+                if case == "lost":
+                    self.assertIn("session/load does not work today", lines[0])
+                    self.assertLess(lines.index("notice: " + lost), len(lines) - 1, lines)
+                else:
+                    first = [*old, AGAIN] if case == "cut" else old
+                    self.assertEqual(lines[:len(first)], first, lines)
+                    self.assertEqual(len(lines), len(first) + (5 if case == "cut" else 3), lines)  # each answer has a thought before it
+
+    def test_message_that_was_being_answered_does_not_go_twice(self):
+        """Kimi began to write, so the message is in its conversation, and only the editor speaks after the restart."""
+        there = self.window(self.other)
+        extra = self.options(*use_plans(self, "kimi", logged_in=["kimi"]))
+        menu = self.steps()[:-2]
+        with ThreadPoolExecutor() as pool:
+            cut = pool.submit(self.play, *menu, *say("first words"), ENDS, 'until "agentLast":"ACP works on it"', "wait 60", "state", extra=extra)
+            wait_until(lambda: any(each["state"] == "idle" and each["session"] for window in there.windows()["others"] if window["folder"] == self.folder.as_posix() for each in window["conversations"]), 60)
+            there.send_message(folder=self.folder.as_posix(), text="work_slow")
+            self.assertIn("relayed: work_slow", cut.result()[-1]["agentLines"])
+        with patch.dict(os.environ, {"FAKE_ACP_HISTORY": "Old answer. "}):
+            state = self.play(f"until {AGAIN}", 'until "agentLast":"ACP reply', ENDS, "wait 100", "state", extra=[*extra, *READY])[-1]
+        self.assertEqual((state["agentRelayed"], state["agentQueue"], state["agentDraft"]), (0, 0, ""))
+        self.assertEqual([line for line in state["agentLines"] if line.startswith("relayed")], [])
+        self.assertEqual(sum(line.startswith("text: ACP reply: ") for line in state["agentLines"]), 1, state["agentLines"])
+
+
 class RefuseTest(MessageTest):
     def test_folder_without_trust(self):
         self.trust(self.folder)
@@ -599,6 +713,15 @@ class UzEditorTest(MessageTest):
         self.assertEqual(self.messages(), [{"folder": self.folder.as_posix(), "project": "folder", "text": GO_ON, "session": "s-1", "inARow": 1}])
         self.assertIn("A message went to the window of engine, in UzEditor", self.log_of(here))
         self.assertNotIn(GO_ON, self.log_of(here))
+
+    def test_it_hears_the_name_of_another_agent_with_the_project(self):
+        """It refuses a parameter that it does not know."""
+        self.uzeditor()
+        steps = OtherAgentTest.steps(self)
+        steps = *steps[:-2], *say(f"editor_tool send_message {json.dumps({'folder': 'engine', 'text': GO_ON})}")
+        self.window(self.folder, *steps, extra=use_plans(self, "kimi", logged_in=["kimi"]))
+        wait_until(self.messages, 60, "no message came")
+        self.assertEqual(self.messages(), [{"folder": self.folder.as_posix(), "project": "folder (Kimi)", "text": GO_ON, "session": "", "inARow": 1}])
 
     def test_message_comes_from_it(self):
         said = self.say_there("say Marks.", ENDS)

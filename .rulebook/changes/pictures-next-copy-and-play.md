@@ -1,4 +1,0 @@
----
-type: added
----
-- **Go through the pictures of a folder, copy one, and see a GIF or WebP move:** `Left` and `Right` show the picture before and the next one of the folder in the same tab, in the order of the explorer and round the end. `Ctrl+C` copies the picture in its own size, for any program that takes a picture, with what is transparent in it. A GIF or WebP that moves plays with its own times, and `Space` stops it. The same is in the buttons over the picture while the mouse is there. A long one plays too: only its next few pictures are in memory. Nothing is worked on while its tab is not in sight. One larger than about 16 million pixels is shown still, and the status bar says so. A picture that is pasted in a message is read outside of the window, so a large one, or a program that is slow to give it, does not hold the editor; a message sent meanwhile waits for it.

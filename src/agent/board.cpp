@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <format>
 #include <imgui.h>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +16,10 @@ namespace {
 
 /// The person answers several things one after the other, and each message to a conversation that rests costs a turn.
 constexpr double kSendsAfter = 4;
+/// What the ids of the questions of the editor begin with.
+constexpr std::string_view kOfEditor = "step:";
+/// The same for a question with which a conversation rests.
+constexpr std::string_view kOfWork = "work:";
 constexpr double kSavesAfter = 0.5;
 constexpr size_t kMostParts = 20, kMostRows = 50, kMostOptions = 8;
 constexpr size_t kLongestText = 300, kLongestDetail = 2000, kLongestOption = 120;
@@ -40,6 +45,7 @@ BoardItem ItemOf(const Json& given) {
     if (!given.is_object()) throw std::runtime_error("Each one that waits is an object with id and text");
     BoardItem item;
     item.id = Short(given.value("id", Json()), "id", kLongestOption);
+    if (item.id.starts_with(kOfEditor) || item.id.starts_with(kOfWork)) throw std::runtime_error("ids that begin with step: or work: are of the editor");
     item.text = Short(given.value("text", Json()), "text", kLongestText);
     if (given.contains("detail")) item.detail = Short(given["detail"], "detail", kLongestDetail);
     if (given.contains("look")) item.look = Short(given["look"], "look", kLongestText);
@@ -49,6 +55,8 @@ BoardItem ItemOf(const Json& given) {
     for (const Json& option : options) item.options.push_back(Short(option, "An option", kLongestOption));
     return item;
 }
+
+bool IsOfWork(const BoardItem& item) { return item.id.starts_with(kOfWork); }
 
 BoardWork WorkOf(const Json& given) {
     if (!given.is_object()) throw std::runtime_error("Each one of work is an object with title and text");
@@ -69,18 +77,18 @@ Json Saved(const BoardPart& part) {
     Json work = Json::array(), waiting = Json::array(), lines = Json::array();
     for (const BoardWork& each : part.work) work.push_back({{"title", each.title}, {"text", each.text}, {"agent", each.agent}});
     for (const BoardItem& item : part.waiting)
-        waiting.push_back({{"id", item.id}, {"text", item.text}, {"detail", item.detail}, {"options", item.options}, {"look", item.look}, {"draft", item.draft}, {"answer", item.answer}, {"sent", item.isSent}});
+        waiting.push_back({{"id", item.id}, {"text", item.text}, {"detail", item.detail}, {"options", item.options}, {"look", item.look}, {"draft", item.draft}, {"answer", item.answer}, {"sent", item.isSent}, {"ofEditor", item.isOfEditor}});
     for (const BoardLine& line : part.lines) lines.push_back({{"text", line.text}, {"look", line.look}});
     return {{"chat", part.chat}, {"session", part.session}, {"work", work}, {"waiting", waiting}, {"queue", part.queue}, {"lines", lines}};
 }
 
 /// Throws Json::exception for a file that is not one of the board.
 BoardPart Restored(const Json& saved) {
-    BoardPart part{saved.at("chat").get<std::string>(), saved.at("session").get<std::string>(), {}, {}, saved.at("queue").get<std::vector<std::string>>(), {}};
+    BoardPart part{saved.at("chat").get<std::string>(), saved.at("session").get<std::string>(), {}, {}, saved.at("queue").get<std::vector<std::string>>(), {}, {}};
     // A file of an older editor has no work.
     for (const Json& work : saved.value("work", Json::array())) part.work.push_back({work.at("title").get<std::string>(), TextIn(work, "text"), TextIn(work, "agent")});
     for (const Json& item : saved.at("waiting"))
-        part.waiting.push_back({item.at("id").get<std::string>(), item.at("text").get<std::string>(), TextIn(item, "detail"), item.at("options").get<std::vector<std::string>>(), TextIn(item, "look"), TextIn(item, "draft"), TextIn(item, "answer"), item.value("sent", false), 0});
+        part.waiting.push_back({item.at("id").get<std::string>(), item.at("text").get<std::string>(), TextIn(item, "detail"), item.at("options").get<std::vector<std::string>>(), TextIn(item, "look"), TextIn(item, "draft"), TextIn(item, "answer"), item.value("sent", false), 0, item.value("ofEditor", false)});
     for (const Json& line : saved.at("lines")) part.lines.push_back({line.at("text").get<std::string>(), TextIn(line, "look")});
     return part;
 }
@@ -125,6 +133,11 @@ BoardPart* Board::PartOf(const App& app, const Conversation& chat) {
     return part == m_parts.end() ? nullptr : &*part;
 }
 
+bool Board::Waits(const App& app, const Conversation& chat) {
+    const BoardPart* part = PartOf(app, chat);
+    return part && std::ranges::any_of(part->waiting, [](const BoardItem& item) { return !item.isSent; });
+}
+
 std::vector<BoardPart*> Board::Parts(const App& app) {
     std::vector<BoardPart*> parts;
     for (const auto& tab : app.chat.Tabs())
@@ -136,6 +149,78 @@ size_t Board::Waiting(const App& app) {
     size_t count = 0;
     for (const BoardPart* part : Parts(app)) count += static_cast<size_t>(std::ranges::count_if(part->waiting, [](const BoardItem& item) { return item.answer.empty(); }));
     return count;
+}
+
+std::vector<Conversation*> Board::Stuck(const App& app) {
+    std::vector<Conversation*> stuck;
+    for (const auto& tab : app.chat.Tabs())
+        if (tab->StandsStill()) stuck.push_back(tab.get());
+    return stuck;
+}
+
+BoardPart& Board::PartFor(const App& app, const Conversation& chat) {
+    BoardPart* part = PartOf(app, chat);
+    if (!part) {
+        if (m_parts.size() >= kMostParts) m_parts.erase(m_parts.begin());
+        part = &m_parts.emplace_back();
+    }
+    part->chat = app.chat.TabName(chat);
+    if (!chat.Session().empty()) part->session = chat.Session();
+    return *part;
+}
+
+std::string Board::AskOfWork(const App& app, const Conversation& chat, Json question) {
+    question["id"] = "question";
+    BoardItem item = ItemOf(question);
+    BoardPart& part = PartFor(app, chat);
+    if (std::ranges::any_of(part.waiting, [&](const BoardItem& each) { return IsOfWork(each) && each.answer.empty() && IsSameQuestion(each, item); })) return "";
+    // The person would have to answer both. Answers such as Yes and No fit any question, and a lost one is worse than one that is there twice.
+    const bool areOwn = std::ranges::any_of(item.options, [](const std::string& option) { return std::ranges::count(option, ' ') >= 2; });
+    const auto stands = [&](const BoardItem& each) { return !each.isOfEditor && !IsOfWork(each) && each.answer.empty() && each.options == item.options && (areOwn || each.text == item.text); };
+    if (const auto own = std::ranges::find_if(part.waiting, stands); own != part.waiting.end()) {
+        if (own->look.empty() && !item.look.empty()) own->look = item.look, m_hasChanged = true;
+        return own->text;
+    }
+    int number = 1;
+    while (std::ranges::contains(part.waiting, std::format("{}{}", kOfWork, number), &BoardItem::id)) ++number;
+    if (number > static_cast<int>(kMostOptions)) throw std::runtime_error("Too many questions wait. Join them");
+    item.id = std::format("{}{}", kOfWork, number), item.since = ImGui::GetTime();
+    part.waiting.push_back(std::move(item));
+    m_hasChanged = true;
+    return "";
+}
+
+void Board::WithdrawOfWork(const App& app, const Conversation& chat) {
+    if (BoardPart* part = PartOf(app, chat); part && std::erase_if(part->waiting, IsOfWork)) m_hasChanged = true;
+}
+
+void Board::AskOfEditor(const App& app, const Conversation& chat, BoardItem item) {
+    Withdraw(item.id);
+    item.isOfEditor = true, item.since = ImGui::GetTime();
+    BoardPart& part = PartFor(app, chat);
+    part.waiting.insert(part.waiting.begin(), std::move(item));
+    m_hasChanged = true;
+}
+
+void Board::Withdraw(std::string_view id) {
+    for (BoardPart& part : m_parts)
+        if (std::erase_if(part.waiting, [&](const BoardItem& item) { return item.isOfEditor && item.id == id; })) m_hasChanged = true;
+}
+
+std::vector<std::pair<std::string, std::string>> Board::TakeAnswersOfEditor() {
+    std::vector<std::pair<std::string, std::string>> answers;
+    for (BoardPart& part : m_parts) {
+        const auto isTaken = [](const BoardItem& item) { return item.isOfEditor && item.isSent; };
+        for (const BoardItem& item : part.waiting)
+            if (isTaken(item)) answers.emplace_back(item.id, item.answer);
+        if (std::erase_if(part.waiting, isTaken)) m_hasChanged = true;
+    }
+    return answers;
+}
+
+void Board::ShowSteps(const App& app, const Conversation& chat, std::vector<BoardLine> lines) {
+    if (lines.empty() && !PartOf(app, chat)) return;
+    PartFor(app, chat).steps = std::move(lines);
 }
 
 std::string Board::Change(const App& app, const Conversation& chat, const Json& given) {
@@ -156,13 +241,7 @@ std::string Board::Change(const App& app, const Conversation& chat, const Json& 
     if (given.contains("lines"))
         for (const Json& each : ListOf(given, "lines")) lines.push_back(LineOf(each));
 
-    BoardPart* part = PartOf(app, chat);
-    if (!part) {
-        if (m_parts.size() >= kMostParts) m_parts.erase(m_parts.begin());
-        part = &m_parts.emplace_back();
-    }
-    part->chat = app.chat.TabName(chat);
-    if (!chat.Session().empty()) part->session = chat.Session();
+    BoardPart* part = &PartFor(app, chat);
     if (given.contains("waiting")) {
         for (BoardItem& item : waiting) {
             item.since = ImGui::GetTime();
@@ -172,7 +251,9 @@ std::string Board::Change(const App& app, const Conversation& chat, const Json& 
             item.draft = before->draft;
             if (IsSameQuestion(*before, item)) item.answer = before->answer, item.isSent = before->isSent, item.since = before->since;
         }
-        part->waiting = std::move(waiting);
+        const auto ofEditor = std::ranges::stable_partition(part->waiting, [](const BoardItem& item) { return item.isOfEditor || IsOfWork(item); });
+        part->waiting.erase(ofEditor.begin(), ofEditor.end());
+        std::ranges::move(waiting, std::back_inserter(part->waiting));
     }
     if (given.contains("queue")) part->queue = std::move(queue);
     if (given.contains("lines")) part->lines = std::move(lines);
@@ -196,19 +277,25 @@ std::string Board::Answer(BoardItem& item, const std::string& answer) {
 
 void Board::Send(App& app) {
     bool isLeft = false;
+    // An answer for the editor waits for no conversation: TakeAnswersOfEditor gives it now.
+    for (BoardPart& part : m_parts)
+        for (BoardItem& item : part.waiting)
+            if (item.isOfEditor && !item.answer.empty()) item.isSent = m_hasChanged = true;
     for (const auto& tab : app.chat.Tabs()) {
         BoardPart* part = PartOf(app, *tab);
         if (!part) continue;
         std::string text;
         for (const BoardItem& item : part->waiting)
-            if (!item.answer.empty() && !item.isSent) text += std::format("\n- {}: {}", item.text, item.answer);
+            if (!item.isOfEditor && !item.answer.empty() && !item.isSent) text += std::format("\n- {}: {}", item.text, item.answer);
         if (text.empty()) continue;
         if (!Listens(*tab)) {
             isLeft = true;
             continue;
         }
-        for (BoardItem& item : part->waiting) item.isSent = !item.answer.empty();
-        tab->Say(app, {"My answers on the board:" + text, {}, ""});
+        for (BoardItem& item : part->waiting)
+            if (!item.isOfEditor) item.isSent = !item.answer.empty();
+        std::erase_if(part->waiting, [](const BoardItem& item) { return IsOfWork(item) && item.isSent; });
+        tab->Say(app, {std::string(kBoardAnswers) + text, {}, ""});
         m_hasChanged = true;
     }
     m_sendAt = isLeft ? ImGui::GetTime() + 1 : 0;

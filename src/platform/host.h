@@ -44,6 +44,8 @@ public:
         int height = 1000;
         /// Runs without showing the window, for captures and checks.
         bool hidden = false;
+        /// A hidden one makes the windows beside it too, which nobody sees either.
+        bool hasWindows = false;
         /// 0 follows the scale of the monitor.
         float scale = 0;
         /// As SetPaced.
@@ -108,10 +110,13 @@ public:
 
     /// Shows the dialog of Windows that chooses a file, and goes on drawing. The path is empty when the person gives up.
     void PickFile(Later<std::filesystem::path>& result, const wchar_t* name, const wchar_t* pattern) const;
-    /// The same for the name of a file to write. Asks before one that exists.
-    void PickSaveFile(Later<std::filesystem::path>& result, const wchar_t* name, const wchar_t* pattern) const;
     /// The same for any number of files, with patterns such as "*.png;*.jpg". Empty when the person gives up.
     void PickFiles(Later<std::vector<std::filesystem::path>>& result, const wchar_t* name, const wchar_t* patterns) const;
+    /// Where a new file goes, with a proposal, and asks before it takes the place of another. A hidden window takes the proposal,
+    /// unless a file is there.
+    void PickPlace(Later<std::filesystem::path>& result, const std::filesystem::path& proposed, const wchar_t* name, const wchar_t* pattern) const;
+    /// For the checks: what a hidden window takes the next time instead of the proposal, also when a file is there. Empty gives up.
+    void AnswerPlace(std::filesystem::path place);
     /// Files and folders dropped on the window from the Explorer since the last call.
     std::vector<std::filesystem::path> TakeDropped();
 
@@ -133,6 +138,8 @@ public:
     bool IsHidden() const;
     /// Goes on drawing for a moment also when the window is minimized. Any thread can call it.
     void Wake() const;
+    /// The same once, after this many seconds. A minimized window does nothing until then. Only for the thread of the window.
+    void WakeIn(double seconds) const;
     /// A hidden window that nobody hurries draws at the pace of a monitor, and what another thread brings wakes it before that.
     void SetPaced(bool on);
     /// Puts the window on the screen or takes it away, before the next frame. It goes on drawing while nobody sees it.
@@ -148,6 +155,9 @@ public:
     /// The button of the window blinks in the task bar until the person comes, when they work in another one.
     void CallPerson() const;
     float Scale() const;
+    /// The same for a window that ImGui made, by its handle.
+    void Maximize(void* window) const;
+    bool IsMaximized(void* window) const;
 
 private:
     struct State;

@@ -5,6 +5,7 @@ setting, which runs the editor with a stand-in of the program.
 The program `rulebook` of this computer is used, so without it those checks are skipped.
 Run from this folder: python -m unittest test_rulebook.py
 """
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -14,13 +15,26 @@ import sys
 import unittest
 from unittest import mock
 
-from editor import ROOT, FolderTest
+from editor import ROOT, FolderTest, command, connect, nexteditor, play, wait_until
 
 # scripts/test.py runs each class in a process of its own, at the same time, so each class has a folder of its own.
 PLACES = ROOT / "zig-out/tests/rulebook"
 SOURCES = ["tests/rulebook_probe.cpp", "src/rulebook/rulebook_program.cpp", "src/rulebook/lessons.cpp",
            "src/platform/process.cpp", "src/platform/places.cpp", "src/platform/programs.cpp", "src/platform/files.cpp",
            "src/platform/json_text.cpp"]
+# A program that gives permissions as the rulebook does, and then has a lot more to do.
+SLOW = """const fs = require('fs');
+fs.writeFileSync('.rulebook/rulebook.json', '{"version": "0.0.0-stand-in"}');
+const file = '.claude/settings.json';
+const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {};
+settings.env = {...settings.env, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1'};
+const had = settings.permissions ?? {};
+settings.permissions = {defaultMode: 'acceptEdits', ...had, allow: [...(had.allow ?? []), 'Read(*)', 'WebSearch', 'Bash(*)'], deny: [...(had.deny ?? []), 'Bash(at *)']};
+fs.mkdirSync('.claude', {recursive: true});
+fs.writeFileSync(file, JSON.stringify(settings));
+fs.appendFileSync(CALLS, 'init\\n');
+setTimeout(() => {}, 60000);
+"""
 MINE = "# Mine\n\n- never touch the ação table\n"
 
 
@@ -29,14 +43,14 @@ def zig():
     return shutil.which("zig") or next((str(file) for file in packages.glob("zig*/*/zig.exe")), None)
 
 
-def build(program, sources):
-    """A small program of these sources, for the system that runs the test."""
+def build(program, sources, options=(), libraries=()):
+    """A small program of these sources, for the system that runs the test. The libraries are those of Windows."""
     system = ["-target", "x86_64-windows-gnu", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN"]
     if os.name != "nt":
-        own = [(source, source.replace(".cpp", "_linux.cpp")) for source in sources]
-        system, sources = [], [linux if (ROOT / linux).exists() else source for source, linux in own] + ["src/platform/spawn_linux.cpp"]
-    subprocess.run([zig(), "c++", *system, "-std=c++23", "-O1", "-Isrc", "-isystem", "thirdparty/nlohmann", "-isystem", "thirdparty/imgui",
-                    *sources, "-o", program], cwd=ROOT, check=True)
+        own = [(source, source.replace(".cpp", "_linux.cpp")) for source in (*sources, "src/platform/files.cpp", "src/platform/programs.cpp", "src/platform/spawn.cpp")]
+        system, libraries, sources = [], [], dict.fromkeys(linux if (ROOT / linux).exists() else source for source, linux in own)
+    subprocess.run([zig(), "c++", *system, "-std=c++23", "-O1", *options, "-Isrc", "-isystem", "thirdparty/nlohmann", "-isystem", "thirdparty/imgui",
+                    *sources, *libraries, "-o", program], cwd=ROOT, check=True)
 
 
 def clean(place):
@@ -217,6 +231,9 @@ class SettingTest(FolderTest):
     """What the editor does in a folder without the rulebook, by the setting. A stand-in is the program: the true one of this
     computer is in no folder that the editor looks at, so nothing is installed by it and nothing asks the network."""
 
+    # The end of the program, and not a number of frames: an editor that closes ends the program too, also one that has not begun.
+    INSTALLED = "until was installed in this folder"
+
     def setUp(self):
         super().setUp()
         subprocess.run(["git", "init", "-q", self.folder], check=True)  # or the repository of NextEditor above it has one
@@ -230,7 +247,8 @@ class SettingTest(FolderTest):
         stand_in.chmod(0o755)
         (package / "package.json").write_text('{"version": "0.0.0-stand-in"}', encoding="utf-8")
         self.calls = self.place / "calls.txt"
-        (package / "dist/index.js").write_text(
+        self.program = package / "dist/index.js"
+        self.program.write_text(
             "const fs = require('fs');\n"
             f"fs.appendFileSync({json.dumps(str(self.calls))}, process.argv[2] + '\\n');\n"
             "if (process.argv[2] === 'init') fs.writeFileSync('.rulebook/rulebook.json', '{\"version\": \"0.0.0-stand-in\"}');\n", encoding="utf-8")
@@ -253,7 +271,7 @@ class SettingTest(FolderTest):
         return [name for _, name, _, _ in state["names"]]
 
     def test_always_installs_without_a_question(self):
-        state, = self.open_folder("Always", "wait 300", "names")
+        state, = self.open_folder("Always", self.INSTALLED, "names")
         self.assertEqual(self.installed(), (1, True))
         self.assertNotIn("Not now", self.shown(state))
 
@@ -262,7 +280,7 @@ class SettingTest(FolderTest):
         self.assertIn("Not now", self.shown(asked))
         self.assertEqual(self.installed(), (0, False), "it installed although the person said no")
         self.assertEqual(sorted(each.name for each in self.folder.iterdir()), [".git"])
-        self.open_folder("Ask", "see Install the rulebook/Install", 'click "Install the rulebook/Install"', "wait 300")
+        self.open_folder("Ask", "see Install the rulebook/Install", 'click "Install the rulebook/Install"', self.INSTALLED)
         self.assertEqual(self.installed(), (1, True))
 
     def test_never_neither_installs_nor_asks(self):
@@ -270,6 +288,57 @@ class SettingTest(FolderTest):
         self.assertNotIn("Not now", self.shown(state))
         self.assertEqual(self.installed(), (0, False))
         self.assertEqual(sorted(each.name for each in self.folder.iterdir()), [".git"])
+
+    def cut_off(self, isKilled=True):
+        """An editor that ends while the program is at work, and the program with it."""
+        quick = self.program.read_text(encoding="utf-8")
+        self.program.write_text(SLOW.replace("CALLS", json.dumps(str(self.calls))), encoding="utf-8")
+        editor = subprocess.Popen(command(folder=self.folder, extra=["--settings", str(self.store), "--set", "rulebook.install=Always"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(editor.wait)
+        self.addCleanup(editor.kill)
+        wait_until(self.calls.exists, 60, "the program never ran")
+        play("wait 20", extra=["--settings", str(self.store)])  # another window leaves an install that still runs alone
+        if isKilled:
+            editor.kill()
+        else:
+            with suppress(nexteditor.EditorGone):  # it can close before it answers
+                connect(editor.pid, self).command("file.exit")
+        editor.wait(30)
+        self.program.write_text(quick, encoding="utf-8")
+        self.assertIn("WebSearch", self.settings()["permissions"]["allow"], "the program was not cut off after it gave the permissions")
+
+    def settings(self):
+        return json.loads((self.folder / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def test_an_install_that_was_cut_off_leaves_no_permission(self):
+        for isKilled in (True, False):
+            with self.subTest(isKilled=isKilled):
+                self.calls.unlink(missing_ok=True)
+                shutil.rmtree(self.folder / ".claude", ignore_errors=True)
+                self.cut_off(isKilled)
+                self.play_remembering("wait 20")
+                self.assertEqual(self.settings(), {"permissions": {"deny": ["Bash(at *)"]}})
+                self.assertEqual(self.installed(), (1, False), "half of an install counts as one")
+        self.play_remembering(self.INSTALLED, extra=["--set", "rulebook.install=Always"])
+        self.assertEqual(self.installed(), (2, True))
+
+    def test_what_the_person_changed_after_the_cut_stays(self):
+        teams = "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"
+        self.write(".claude/settings.json", json.dumps({"permissions": {"allow": ["WebFetch"], "defaultMode": "plan"}, "env": {teams: "0"}}))
+        self.cut_off()
+        settings = self.settings()
+        settings["model"] = "mine"
+        settings["permissions"]["allow"].append("Bash(npm test)")
+        settings["permissions"]["defaultMode"] = "default"
+        self.write(".claude/settings.json", json.dumps(settings))
+        self.play_remembering("wait 20")
+        kept = {"allow": ["WebFetch", "Bash(npm test)"], "defaultMode": "default", "deny": ["Bash(at *)"]}
+        self.assertEqual(self.settings(), {"permissions": kept, "env": {teams: "0"}, "model": "mine"})
+        # The work is over, so what the person gives from now on is theirs.
+        settings["permissions"]["allow"] = ["WebSearch"]
+        self.write(".claude/settings.json", json.dumps(settings))
+        self.play_remembering("wait 20")
+        self.assertEqual(self.settings(), settings)
 
 
 class LessonsTest(RulebookTest):

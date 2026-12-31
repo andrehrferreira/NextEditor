@@ -4,6 +4,7 @@
 #include "platform/host.h"
 #include "platform/process.h"
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <functional>
@@ -19,12 +20,15 @@ constexpr double kLookEvery = 2;
 /// A build that was written just now may not have all of its files yet.
 constexpr std::chrono::seconds kSettled{2};
 constexpr const char* kUpdater = "nextupdate.exe";
+constexpr std::string_view kEmpty = "--empty";
 constexpr const char* kBuildFolder = "zig-out/bin";
 constexpr ULONGLONG kLongestStart = 10000; // milliseconds
 constexpr DWORD kLongestTurn = 5000, kBetweenLooks = 20; // milliseconds
 constexpr ULONGLONG kLongestRead = 2000; // milliseconds that somebody reads an entry, which is short, but not on a full computer
 /// Clocks of Windows for files and for processes can differ by a moment. In its unit, 100 nanoseconds.
 constexpr uint64_t kClocksDiffer = 20'000'000;
+/// Two clicks on the icon, or windows that start together, do not ask for one more window. In the same unit, so 5 seconds.
+constexpr uint64_t kJustOpened = 50'000'000;
 
 /// Copies keep the time of the file, so another time is another build.
 bool IsAnotherBuild(const fs::path& program) {
@@ -46,12 +50,20 @@ HWND WindowOf(unsigned long process) {
 
 /// What a window wrote about itself.
 struct Entry {
-    fs::path file;
+    fs::path file = {};
     unsigned long process = 0;
     /// Empty when the window has no folder.
-    fs::path folder;
+    fs::path folder = {};
+    /// Of a window without a folder.
+    int number = 1;
     uint64_t written = 0;
 };
+
+/// The text of an entry. The first window without a folder has none, as in the versions that had only one.
+std::string TextOf(const fs::path& folder, int number) {
+    if (!folder.empty()) return PathText(folder);
+    return number == 1 ? "" : EmptyArgument(number);
+}
 
 uint64_t TimeOf(const FILETIME& time) { return static_cast<uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime; }
 
@@ -63,7 +75,9 @@ std::vector<Entry> EntriesOf(const fs::path& folder) {
         const std::string name = PathText(each.path().filename());
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (name.find_first_not_of("0123456789") != std::string::npos || !GetFileAttributesExW(each.path().c_str(), GetFileExInfoStandard, &data)) continue; // half written, or gone
-        entries.push_back({each.path(), std::strtoul(name.c_str(), nullptr, 10), PathFrom(ReadFile(each.path())), TimeOf(data.ftLastWriteTime)});
+        const std::string text = ReadFile(each.path());
+        const int number = EmptyNumber(text);
+        entries.push_back({each.path(), std::strtoul(name.c_str(), nullptr, 10), number ? fs::path() : PathFrom(text), std::max(number, 1), TimeOf(data.ftLastWriteTime)});
     }
     std::ranges::sort(entries, std::greater(), &Entry::written);
     return entries;
@@ -92,9 +106,17 @@ bool IsThere(const Entry& entry) {
     return isThere;
 }
 
-bool IsSameFolder(const fs::path& one, const fs::path& other) {
+bool IsJustOpened(const Entry& entry) {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return TimeOf(now) < entry.written + kJustOpened;
+}
+
+/// The same folder, or the same number for windows without one: they have the same session.
+bool IsSame(const Entry& one, const Entry& other) {
     std::error_code isGone;
-    return one.empty() || other.empty() ? one.empty() && other.empty() : fs::equivalent(one, other, isGone);
+    if (one.folder.empty() || other.folder.empty()) return one.folder.empty() && other.folder.empty() && one.number == other.number;
+    return fs::equivalent(one.folder, other.folder, isGone);
 }
 
 /// Returns if the window is in front now.
@@ -125,11 +147,11 @@ public:
         for (const Each& each : m_all) CloseHandle(each.ready), CloseHandle(each.process);
     }
 
-    /// Opens a folder in a window. Returns its process, 0 when it did not start.
-    unsigned long Open(const fs::path& folder, std::vector<std::string> arguments) {
+    /// Opens the window of an entry again. Returns its process, 0 when it did not start.
+    unsigned long Open(const Entry& entry, std::vector<std::string> arguments) {
         const std::string name = std::format("NextEditorReady-{}-{}", OwnId(), m_all.size());
         const HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, PathFrom(name).c_str());
-        arguments.insert(arguments.end(), {"--ready", name, folder.empty() ? "--empty" : PathText(folder)});
+        arguments.insert(arguments.end(), {"--ready", name, entry.folder.empty() ? EmptyArgument(entry.number) : PathText(entry.folder)});
         // Its folder is not the one of the program, which would then be locked for the next update.
         const HANDLE process = OpenApart(OwnProgram(), arguments, OwnProgram().root_path());
         if (!process) return CloseHandle(ready), 0;
@@ -156,6 +178,18 @@ private:
 };
 
 } // namespace
+
+std::string EmptyArgument(int number) { return number == 1 ? std::string(kEmpty) : std::format("{}={}", kEmpty, number); }
+
+int EmptyNumber(std::string_view argument) {
+    if (!argument.starts_with(kEmpty)) return 0;
+    argument.remove_prefix(kEmpty.size());
+    if (argument.empty()) return 1;
+    int number = 0;
+    const char* end = argument.data() + argument.size();
+    if (argument.front() != '=' || std::from_chars(argument.data() + 1, end, number).ptr != end) return 0;
+    return std::max(number, 0);
+}
 
 fs::path AppFolder() {
     const fs::path own = OwnProgram().parent_path();
@@ -185,12 +219,14 @@ WindowEntry::~WindowEntry() {
 }
 
 bool WindowEntry::Take(fs::path& folder, const Start& start) {
+    m_number = start.number, m_opened = TextOf(folder, m_number);
     if (m_store.empty()) return true;
     const fs::path all = m_store / kWindowsFolder;
     std::error_code problem;
     for (unsigned long hung = 0;;) { // a process that has the folder, and never shows its window
         Returning returning;
         std::optional<Entry> owner;
+        m_number = start.number, m_isNew = start.isNew && folder.empty(), m_wasCutOff = false;
         {
             // One window at a time looks at the entries and writes them, so that two that start together never open a folder twice.
             const FileTurn turn(all, kLongestTurn);
@@ -201,27 +237,43 @@ bool WindowEntry::Take(fs::path& folder, const Start& start) {
                 (isThere ? open : left).push_back(std::move(entry));
             }
             const auto isGone = [&](const Entry& entry) { return !entry.folder.empty() && !fs::is_directory(entry.folder, problem); };
-            const auto isOpen = [&](const Entry& entry) { return std::ranges::any_of(open, [&](const Entry& other) { return IsSameFolder(other.folder, entry.folder); }); };
-            if (start.isAnyFolder)
-                if (const auto last = std::ranges::find_if(left, [&](const Entry& entry) { return !isGone(entry) && !isOpen(entry); }); last != left.end()) folder = last->folder;
-            if (start.isOnly && !folder.empty())
-                if (const auto found = std::ranges::find_if(open, [&](const Entry& entry) { return entry.process != hung && IsSameFolder(entry.folder, folder); }); found != open.end()) owner = *found;
+            const auto isOpen = [&](const Entry& entry) { return std::ranges::any_of(open, [&](const Entry& other) { return IsSame(other, entry); }); };
+            const auto answers = [&](const Entry& entry) { return entry.process != hung; };
+            bool isCutOff = false;
+            if (start.isAnyFolder) {
+                if (const auto last = std::ranges::find_if(left, [&](const Entry& entry) { return !isGone(entry) && !isOpen(entry); }); last != left.end()) {
+                    folder = last->folder, m_number = last->number, isCutOff = true;
+                } else if (const auto newest = std::ranges::find_if(open, answers); newest != open.end()) {
+                    // The person started the editor again and named no folder, so it is for another window.
+                    if (IsJustOpened(*newest)) owner = *newest;
+                    else folder.clear(), m_isNew = true;
+                }
+            }
+            if (start.isOnly && !isCutOff && !owner && !folder.empty())
+                if (const auto found = std::ranges::find_if(open, [&](const Entry& entry) { return answers(entry) && IsSame(entry, {.folder = folder}); }); found != open.end()) owner = *found;
+            if (!owner && folder.empty()) {
+                const auto isTaken = [&](int number) { return std::ranges::any_of(open, [&](const Entry& entry) { return answers(entry) && IsSame(entry, {.number = number}); }); };
+                if (isTaken(m_number)) m_isNew = true;
+                if (m_isNew)
+                    for (m_number = 1; isTaken(m_number);) ++m_number;
+            }
+            const Entry own{.file = all / std::to_string(OwnId()), .process = OwnId(), .folder = folder, .number = m_number};
             if (!owner) {
-                m_file = all / std::to_string(OwnId());
-                WriteWhole(m_file, PathText(folder));
-                open.push_back({m_file, OwnId(), folder, 0});
+                m_file = own.file, m_opened = TextOf(folder, m_number);
+                WriteWhole(m_file, m_opened);
+                open.push_back(own);
             }
             for (const Entry& entry : left) {
-                const bool isOwn = !owner && IsSameFolder(entry.folder, folder);
-                if (isOwn) m_wasCutOff = true;
+                const bool isOwn = !owner && IsSame(entry, own);
+                if (isOwn) m_wasCutOff = true, m_isNew = false; // it was killed, so all of it comes back
                 if (!isOwn && !start.isOfPerson) continue; // it waits for a window that a person opens
                 if (!isGone(entry) && !isOpen(entry)) {
                     // The new process has its entry before the old one goes away, so that it comes back even if this one is killed now.
-                    const unsigned long process = returning.Open(entry.folder, start.carried);
+                    const unsigned long process = returning.Open(entry, start.carried);
                     if (!process) continue;
                     const fs::path file = all / std::to_string(process);
-                    WriteWhole(file, PathText(entry.folder));
-                    open.push_back({file, process, entry.folder, 0});
+                    WriteWhole(file, TextOf(entry.folder, entry.number));
+                    open.push_back({file, process, entry.folder, entry.number});
                 }
                 if (std::ranges::none_of(open, [&](const Entry& other) { return other.file == entry.file; })) RemoveEntry(entry.file); // Windows may give its number again just now
             }
@@ -245,9 +297,10 @@ unsigned long ProcessInFront() {
     return process;
 }
 
-void Updates::Open(const fs::path& store, std::vector<std::string> carried) {
+void Updates::Open(const fs::path& store, std::vector<std::string> carried, std::string opened) {
     m_store = store;
     m_carried = std::move(carried);
+    m_opened = std::move(opened);
 }
 
 void Updates::Update(double now) {
@@ -258,12 +311,12 @@ void Updates::Update(double now) {
     m_build = !app.empty() && IsAnotherBuild(build / OwnProgram().filename()) ? build : fs::path();
 }
 
-void Updates::Restart(App& app) {
+void Updates::RestartInto(App& app, const Source& source) {
     if (app.host.mayClose && !app.host.mayClose()) return; // the person has to decide first
     const fs::path own = OwnProgram(), folder = AppFolder();
     fs::path updater = own.parent_path() / kUpdater;
     std::vector<std::string> arguments{"--editor", std::to_string(OwnId())};
-    if (app.HasFolder()) arguments.insert(arguments.end(), {"--folder", PathText(app.folder)});
+    if (!m_opened.empty()) arguments.insert(arguments.end(), {"--folder", m_opened});
     if (!m_store.empty()) arguments.insert(arguments.end(), {"--windows", PathText(m_store / kWindowsFolder)});
     if (app.host.IsHidden()) arguments.insert(arguments.end(), {"--quiet", "yes"});
     for (const std::string& argument : m_carried) arguments.insert(arguments.end(), {"--with", argument});
@@ -272,14 +325,17 @@ void Updates::Restart(App& app) {
     } else {
         // It runs from outside of the folder that it moves.
         std::error_code problem;
-        fs::copy_file(updater, folder / kUpdater, fs::copy_options::overwrite_existing, problem);
+        const fs::path place = (source.installer.empty() ? folder : source.keep) / kUpdater; // the installer changes the one of the editor too
+        fs::copy_file(updater, place, fs::copy_options::overwrite_existing, problem);
         if (problem) return app.Notify(LogLevel::Error, "Update", "The updater could not be copied: " + problem.message());
-        updater = folder / kUpdater;
+        updater = place;
         arguments.insert(arguments.end(), {"--app", PathText(folder)});
-        if (HasNew()) arguments.insert(arguments.end(), {"--from", PathText(m_build)});
+        if (!source.build.empty()) arguments.insert(arguments.end(), {"--from", PathText(source.build)});
+        if (!source.installer.empty()) arguments.insert(arguments.end(), {"--msi", PathText(source.installer), "--keep", PathText(source.keep / "before")});
+        if (!source.keep.empty()) arguments.insert(arguments.end(), {"--release", PathText(source.keep)});
     }
     if (!OpenProgram(updater, arguments)) return app.Notify(LogLevel::Error, "Update", PathText(updater) + " could not be started");
-    app.link.leaves = HasNew() ? "update" : "restart";
+    app.link.leaves = !source.build.empty() || !source.installer.empty() ? "update" : "restart";
     app.host.reopens = true;
     app.remote.CloseSoon(); // the agent that asked gets its answer first
 }

@@ -49,7 +49,7 @@ std::optional<Credit> ReadCredit(const WebReply& reply) {
 } // namespace
 
 Service Kimi() {
-    return {.id = "kimi", .name = "Kimi", .kinds = {Kind::Chat}, .ready = {Kind::Chat}, .addresses = {"https://api.moonshot.ai/"}, .models = {{Kind::Chat, "kimi-k3.2-flash"}},
+    return {.id = "kimi", .name = "Kimi", .kinds = {Kind::Chat}, .ready = {Kind::Chat}, .addresses = {"https://api.moonshot.ai/"}, .variables = {"MOONSHOT_API_KEY"}, .models = {{Kind::Chat, "kimi-k3.2-flash"}},
             .isPaidByUse = true, .price = PriceOf, .begin = BeginQuestion, .read = ReadAnswer, .balance = AskBalance, .credit = ReadCredit};
 }
 

@@ -3,23 +3,14 @@
 #include "ui/item_names.h"
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
 namespace next {
 namespace {
 
-/// Part of a row that the name of a value takes, when no name needs more.
+/// Part of a row that the name of a value takes.
 constexpr float kLabelShare = 0.42f;
-/// What a place, a rotation or a scale needs to be read.
-constexpr float kThreeNumbers = 156;
-
-/// Kept by each window, whatever the row that asks for it.
-ImGuiID WidestLabel() { return ImHashStr("widest label", 0, ImGui::GetCurrentWindow()->ID); }
-
-float ToScreen(float linear) { return linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1 / 2.4f) - 0.055f; }
-float ToLinear(float seen) { return seen <= 0.04045f ? seen / 12.92f : std::pow((seen + 0.055f) / 1.055f, 2.4f); }
 
 constexpr float kTooltipWidth = 480;
 constexpr int kTooltipLines = 12;
@@ -47,7 +38,7 @@ void Tooltip(const char* text) {
 FieldRow::FieldRow() { ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Px(8), (Px(metric::kField) - ImGui::GetFontSize()) * 0.5f)); }
 FieldRow::~FieldRow() { ImGui::PopStyleVar(); }
 
-bool IconButton(const char* id, const char* icon, const char* tooltip, bool active, bool enabled, float width) {
+bool IconButton(const char* id, const char* icon, const char* tooltip, bool active, bool enabled) {
     ImGui::PushID(id);
     ImGui::BeginDisabled(!enabled);
     ImGui::PushStyleColor(ImGuiCol_Button, active ? color::kSelection : IM_COL32_BLACK_TRANS);
@@ -59,7 +50,7 @@ bool IconButton(const char* id, const char* icon, const char* tooltip, bool acti
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Px(metric::kCorner));
     // ImGui would make the line higher to put the icon on the base of the text, and the next button would be lower than this one.
     const float base = std::exchange(place.CurrLineTextBaseOffset, 0.0f);
-    const bool pressed = ImGui::Button(icon, {std::max(side, width), side});
+    const bool pressed = ImGui::Button(icon, {side, side});
     place.PrevLineTextBaseOffset = std::max(place.PrevLineTextBaseOffset, base);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -68,6 +59,19 @@ bool IconButton(const char* id, const char* icon, const char* tooltip, bool acti
     ImGui::PopID();
     return pressed;
 }
+
+bool CopyButton(const char* id, const char* tooltip) {
+    constexpr double kShown = 1.5; // seconds
+    static ImGuiID last = 0;
+    static double until = 0;
+    const ImGuiID own = ImGui::GetID(id);
+    const bool isDone = own == last && ImGui::GetTime() < until;
+    if (!IconButton(id, isDone ? icon::kCheck : icon::kCopy, isDone ? "Copied" : tooltip, isDone)) return false;
+    last = own, until = ImGui::GetTime() + kShown;
+    return true;
+}
+
+bool IsOver(ImVec2 from, ImVec2 to) { return ImGui::IsMouseHoveringRect(from, to) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem); }
 
 bool Checkbox(const char* label, bool* value) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
@@ -90,33 +94,10 @@ bool TextButton(const char* icon, const char* text, bool primary, float width) {
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(205, 205, 205, 255));
         ImGui::PushStyleColor(ImGuiCol_Text, color::kBackground);
     }
-    const std::string label = Labeled(icon, text);
+    const std::string label = *icon ? Labeled(icon, text) : text;
     const FieldRow field;
     const bool pressed = ImGui::Button(label.c_str(), {width, 0});
     if (primary) ImGui::PopStyleColor(4);
-    return pressed;
-}
-
-namespace {
-constexpr float kArrowPadding = 3;
-}
-
-float SplitButtonWidth(const char* image, const std::string& text) {
-    return ImGui::CalcTextSize(Labeled(image, text).c_str()).x + ImGui::CalcTextSize(icon::kChevronDown).x + 2 * (ImGui::GetStyle().FramePadding.x + Px(kArrowPadding));
-}
-
-bool SplitButton(const char* id, const char* image, const std::string& text, const char* tooltip, const char* menuTooltip) {
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
-    const bool pressed = ImGui::Button((Labeled(image, text) + "###" + id).c_str());
-    Tooltip(tooltip);
-    ImGui::SameLine();
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Px(kArrowPadding), ImGui::GetStyle().FramePadding.y));
-    if (ImGui::Button((std::string(icon::kChevronDown) + "###menu" + id).c_str())) ImGui::OpenPopup(id);
-    ImGui::PopStyleVar();
-    Tooltip(menuTooltip);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
     return pressed;
 }
 
@@ -134,31 +115,9 @@ bool SearchField(const char* id, const char* hint, std::string& text, float widt
     return changed;
 }
 
-bool BeginPanel(const char* title, bool* open) {
-    ImGuiWindowClass single; // one close button, on the tab, instead of a second one in the corner
-    single.DockNodeFlagsOverrideSet = static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_NoCloseButton);
-    ImGui::SetNextWindowClass(&single);
-    // Without the flag, the last panel drawn takes the focus and its tab comes to the front when the document changes.
-    PushPanelTitle();
-    const bool isVisible = ImGui::Begin(title, open, ImGuiWindowFlags_NoFocusOnAppearing);
-    NameRow("");
-    PopPanelTitle();
-    return isVisible;
-}
-
-void PushPanelTitle() {
-    PushText(GetFonts().bold, metric::kSmallText);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Px(metric::kCorner), (Px(metric::kPanelTitle) - ImGui::GetFontSize()) * 0.5f));
-}
-
-void PopPanelTitle() {
-    ImGui::PopStyleVar();
-    ImGui::PopFont();
-}
-
 namespace {
 
-/// The arrow of a tree or section, in the 16 pixels from `x`.
+/// The arrow of a section, in the 16 pixels from `x`.
 void DrawTwistie(float x, float top, float height, bool isOpen, ImU32 tint) {
     ImGui::GetWindowDrawList()->AddText({x, top + (height - ImGui::GetFontSize()) * 0.5f}, tint, isOpen ? icon::kChevronDown : icon::kChevronRight);
 }
@@ -182,24 +141,6 @@ bool Section(const char* title) {
     PushText(GetFonts().bold, metric::kSmallText);
     draw->AddText({from.x + Px(metric::kSectionText), from.y + (height - ImGui::GetFontSize()) * 0.5f}, color::kText, title, ImGui::FindRenderedTextEnd(title));
     ImGui::PopFont();
-    return open;
-}
-
-bool TreeRow(const char* id, const char* icon, const char* text, ImU32 tint, ImGuiTreeNodeFlags flags) {
-    const ImVec2 from = ImGui::GetCursorScreenPos();
-    const float height = Px(metric::kRow);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Px(2), (height - ImGui::GetFontSize()) * 0.5f));
-    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_BLACK_TRANS);
-    const bool open = ImGui::TreeNodeEx(id, flags | ImGuiTreeNodeFlags_FramePadding, "%s", "");
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar();
-    NameItem(text);
-    if (!(flags & ImGuiTreeNodeFlags_Leaf)) DrawTwistie(from.x, from.y, height, open, color::kMuted);
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const float y = from.y + (height - ImGui::GetFontSize()) * 0.5f;
-    float x = from.x + Px(metric::kTwistie);
-    if (*icon) draw->AddText({x, y}, tint, icon), x += Px(metric::kTwistie);
-    draw->AddText({x, y}, tint, text);
     return open;
 }
 
@@ -240,6 +181,32 @@ bool MenuEntry(const char* label, const char* icon, const char* keys, bool selec
     return pressed;
 }
 
+bool MenuEntryWithDetail(const char* label, const char* detail, const char* icon, const char* keys) {
+    const float column = Px(metric::kTwistie + metric::kGap), above = (Px(metric::kMenuRow) - ImGui::GetFontSize()) / 2;
+    const float titleEnd = ImGui::CalcTextSize(label).x, keysWidth = ImGui::CalcTextSize(keys).x;
+    PushText(nullptr, metric::kTinyText);
+    const ImVec2 below = ImGui::CalcTextSize(detail);
+    ImGui::PopFont();
+    const float height = Px(metric::kMenuRow) + (*detail ? below.y + above : 0);
+    const float needs = column + std::max(titleEnd + (*keys ? Px(metric::kWideMargin) + keysWidth : 0), below.x);
+    const ImVec2 from = ImGui::GetCursorScreenPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2 * Px(kMenuPadding - metric::kGap), 0));
+    ImGui::Dummy({needs, height}); // the menu gets as wide as its widest entry
+    ImGui::SetCursorScreenPos(from);
+    const bool pressed = ImGui::Selectable((std::string("##") + label).c_str(), false, 0, {0, height});
+    ImGui::PopStyleVar();
+    NameItem(label);
+    const float right = ImGui::GetItemRectMax().x - Px(kMenuPadding - metric::kGap);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddText({from.x, from.y + above}, color::kText, icon);
+    draw->AddText({from.x + column, from.y + above}, color::kText, label);
+    draw->AddText({right - keysWidth, from.y + above}, color::kMuted, keys);
+    PushText(nullptr, metric::kTinyText);
+    draw->AddText({from.x + column, from.y + Px(metric::kMenuRow) - above / 2}, color::kFaint, detail);
+    ImGui::PopFont();
+    return pressed;
+}
+
 void Tinted(const char* text, ImU32 tint) {
     ImGui::PushStyleColor(ImGuiCol_Text, tint);
     ImGui::TextUnformatted(text);
@@ -256,16 +223,9 @@ void SectionNote(const char* text) {
     ImGui::Unindent(Px(metric::kSectionText));
 }
 
-float LabelColumn() {
-    const float width = ImGui::GetContentRegionAvail().x, widest = ImGui::GetStateStorage()->GetFloat(WidestLabel());
-    return ImFloor(std::max(width * kLabelShare, std::min(widest + Px(metric::kSectionText + metric::kGap), width - Px(kThreeNumbers))));
-}
-
-void FitLabels(float widest) { ImGui::GetStateStorage()->SetFloat(WidestLabel(), widest); }
-
 void FieldLabel(const char* name) {
     NameRow(name);
-    const float left = ImGui::GetCursorPosX(), column = LabelColumn();
+    const float left = ImGui::GetCursorPosX(), column = ImFloor(ImGui::GetContentRegionAvail().x * kLabelShare);
     const float indent = ImGui::GetStateStorage()->GetBool(ImGui::GetCurrentWindow()->ID) ? Px(metric::kSectionText) : 0;
     ImGui::SetCursorPosX(left + indent);
     ImGui::AlignTextToFramePadding();
@@ -280,11 +240,11 @@ void ReadOnlyField(const char* name, const char* value) {
     ClippedText(value, ImGui::GetContentRegionAvail().x, color::kText);
 }
 
-bool BeginSelect(const char* id, const char* shown, ImGuiComboFlags flags) {
+bool BeginSelect(const char* id, const char* shown) {
     const ImVec2 from = ImGui::GetCursorScreenPos();
     const float width = ImGui::CalcItemWidth(), arrow = Px(metric::kTwistie);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, Px(metric::kGap)));
-    const bool isOpen = ImGui::BeginCombo(id, "", flags | ImGuiComboFlags_NoArrowButton);
+    const bool isOpen = ImGui::BeginCombo(id, "", ImGuiComboFlags_NoArrowButton);
     ImGui::PopStyleVar();
     // The list is a window of its own, and the field is in the one below it.
     ImGuiWindow* window = isOpen ? ImGui::GetCurrentWindow()->ParentWindow : ImGui::GetCurrentWindow();
@@ -295,37 +255,6 @@ bool BeginSelect(const char* id, const char* shown, ImGuiComboFlags flags) {
     window->DrawList->AddText({right + Px(3), y}, ImGui::GetColorU32(color::kMuted), icon::kChevronDown);
     return isOpen;
 }
-
-bool Dropdown(const char* id, const char* icon, int& choice, const std::vector<std::string>& options, const char* tooltip, bool showsText) {
-    ImGui::PushID(id);
-    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32_BLACK_TRANS);
-    const std::string& current = options[static_cast<size_t>(choice)];
-    const std::string label = (!*icon ? current : showsText ? Labeled(icon, current) : icon) + std::string("  ") + icon::kChevronDown;
-    if (ImGui::Button(label.c_str())) ImGui::OpenPopup("##options");
-    ImGui::PopStyleColor();
-    Tooltip(tooltip);
-    const int before = choice;
-    if (BeginMenuPopup("##options")) {
-        int index = 0;
-        for (const std::string& option : options) {
-            if (ImGui::MenuItem(option.c_str(), nullptr, index == choice)) choice = index;
-            ++index;
-        }
-        ImGui::EndPopup();
-    }
-    ImGui::PopID();
-    return choice != before;
-}
-
-bool ColorField(const char* id, std::array<float, 3>& color, bool isBright) {
-    float seen[3];
-    for (size_t i = 0; i < 3; ++i) seen[i] = ToScreen(color[i]);
-    if (!ImGui::ColorEdit3(id, seen, isBright ? ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float : 0)) return false;
-    for (size_t i = 0; i < 3; ++i) color[i] = std::round(ToLinear(std::max(seen[i], 0.0f)) * 10000) / 10000;
-    return true;
-}
-
-ImU32 ColorOnScreen(const std::array<float, 3>& color) { return ImGui::ColorConvertFloat4ToU32({ToScreen(color[0]), ToScreen(color[1]), ToScreen(color[2]), 1}); }
 
 void Plate(ImVec2 from, ImVec2 size) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -390,14 +319,6 @@ void ClippedText(const char* text, float width, ImU32 tint) {
 
 void AlignRight(float width) {
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width));
-}
-
-Crop FillCrop(float pictureWidth, float pictureHeight, ImVec2 area) {
-    const float wanted = area.x / std::max(area.y, 1.0f);
-    const float actual = pictureWidth / pictureHeight;
-    const float u = actual > wanted ? wanted / actual : 1.0f;
-    const float v = actual > wanted ? 1.0f : actual / wanted;
-    return {{(1 - u) * 0.5f, (1 - v) * 0.5f}, {(1 + u) * 0.5f, (1 + v) * 0.5f}};
 }
 
 } // namespace next

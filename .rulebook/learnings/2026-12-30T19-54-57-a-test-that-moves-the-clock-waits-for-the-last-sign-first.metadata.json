@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-30T19-54-57-a-test-that-moves-the-clock-waits-for-the-last-sign-first",
+  "title": "A test that moves the clock waits for the last sign first",
+  "content": "Cause: on a slow computer (GitHub) the file of an agent was read after the clock had jumped, so the agent seemed to have just moved (probable, stuck-goes-up proves it). Fix: wait for the sign in the state before the jump, never for a number of frames.",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-30T19:54:57.980Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-30T19:54:57.980Z",
+  "technique": "native-editor",
+  "check": "test_work.py RestTest green on GitHub"
+}

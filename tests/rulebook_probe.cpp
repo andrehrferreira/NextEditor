@@ -22,7 +22,7 @@ int main(int count, char** given) {
         const RulebookFolder found = LookAtFolder(folder);
         answer = {{"installed", found.isInstalled}, {"never", found.never}};
     } else if (what == "install") {
-        const RulebookInstall install = InstallRulebook(FindRulebook(), folder);
+        const RulebookInstall install = InstallRulebook(FindRulebook(), folder, {});
         answer = {{"problem", install.problem}, {"made", install.made}, {"changed", install.changed}};
     } else if (what == "lessons") {
         answer = Json::array();

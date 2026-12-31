@@ -15,6 +15,9 @@ namespace {
 constexpr size_t kLargestAnswer = 200 << 20, kLargestBalance = 1 << 20, kLongestReason = 600;
 /// Seconds between two questions about the credit of a service, unless something was made with it.
 constexpr double kCreditEvery = 600;
+/// Seconds between two looks if another program wrote the file of the keys.
+constexpr double kKeysEvery = 1;
+constexpr unsigned long kFirstLook = 500; // milliseconds that the start waits for who is writing it
 constexpr const char *kPart = "services", *kChoices = "state.json", *kKeys = "keys.dat", *kJobs = "jobs.json", *kStandIns = "stand-ins.json";
 constexpr const char *kStandIn = "stand-in", *kStandInName = "Stand-in";
 
@@ -47,8 +50,9 @@ void Services::Open(HostBase& host) {
     std::error_code problem;
     std::filesystem::create_directories(store, problem);
     if (host.IsHidden()) TakeStandIns(store / kStandIns);
-    for (const std::string& wrong : {m_choices.Read(store / kChoices), m_keys.Read(store / kKeys)})
-        if (!wrong.empty()) host.Log(LogLevel::Warning, kPart, wrong);
+    if (const std::string wrong = m_choices.Read(store / kChoices); !wrong.empty()) host.Log(LogLevel::Warning, kPart, wrong);
+    m_keys.Open(store / kKeys);
+    m_keys.Look(kFirstLook);
     m_jobs = std::make_unique<Jobs>(m_services, m_choices, Jobs::Outside{
         .steady = Steady,
         .now = Now,
@@ -106,6 +110,16 @@ void Services::Run(HostBase& host, const Service& service, std::function<std::fu
     }).detach();
 }
 
+void Services::LookAtKeys(HostBase& host) {
+    if (const double now = Steady(); now - m_lookedAt < kKeysEvery) return;
+    else m_lookedAt = now;
+    for (const std::string& id : m_keys.Look())
+        if (const Service* service = Find(m_services, id)) KeyChanged(host, *service, "changed by a window");
+    if (m_keys.Problem() == m_keysProblem) return;
+    m_keysProblem = m_keys.Problem();
+    if (!m_keysProblem.empty()) host.Log(LogLevel::Warning, kPart, m_keysProblem);
+}
+
 void Services::LookAtCredits(HostBase& host) {
     const double now = Steady();
     if (now > m_watchedUntil) return;
@@ -153,6 +167,7 @@ void Services::Update(HostBase& host) {
         arrived.swap(m_arrived->all);
     }
     for (const std::function<void()>& each : arrived) each();
+    LookAtKeys(host);
     m_jobs->Update();
     LookAtCredits(host);
     if (Json asks = Questions(); asks != m_asks) m_asks = std::move(asks), ++m_asksVersion;

@@ -76,6 +76,8 @@ struct ToolUse {
 bool IsOfAgent(const ToolUse& tool);
 /// The name of that agent. Its face comes from it, so the list, the chips, the steps and the filter all take it from here.
 std::string AgentNameOf(const ToolUse& tool);
+/// One of the tools of that agent runs now, which can say nothing until it ends.
+bool IsInStep(const ToolUse& tool);
 
 /// An agent that Claude started and that works now, in front of the answer or behind it.
 struct RunningAgent {
@@ -101,7 +103,21 @@ struct RunningAgent {
     /// It goes on after the answer ends.
     bool isBackground = false;
     bool isStopping = false;
+    /// The last sign of it, by TaskClock: something that it was told, said, used or wrote into its file.
+    int64_t moved = 0;
+    /// False for one of Kimi and Grok, which have no way to stop it.
+    bool canStop = true;
+    /// False for one of Kimi, which tells only its call and its result, so that it is silent says nothing.
+    bool tellsMoves = true;
+    /// The next process can resume it. One that the person stops stays stopped, also when the process ends before it did.
+    bool ComesAlong() const { return canStop && !isStopping; }
 };
+
+/// How long an agent that works gave no sign, such as "no sign for 7 min". Empty before 2 minutes, while one of its tools runs or
+/// it waits for something of its own, and for one that never tells what it does.
+std::string StillText(const RunningAgent& agent, const ToolUse* tool);
+/// So long that it may have stopped.
+bool IsStillLong(const RunningAgent& agent);
 
 /// An agent that was working when its process ended.
 struct LostAgent {
@@ -112,7 +128,8 @@ struct LostAgent {
 
 /// An agent that ended since the conversation opened here, as it was then.
 struct EndedAgent {
-    enum class End { Done, Failed, Stopped };
+    /// Ended: it is gone, and nobody told how.
+    enum class End { Done, Failed, Stopped, Ended };
     RunningAgent agent;
     End end = End::Done;
     int64_t time = 0;
@@ -195,6 +212,8 @@ struct ChatEntry {
         ChatEntry::Fold fold = Fold::Own;
         bool isEnd = false;
         int view = -1;
+        /// The name over it.
+        std::string speaker;
     };
     Drawn drawn;
 };
@@ -213,6 +232,10 @@ public:
     std::vector<ChatEntry>& Entries() { return m_entries; }
     const std::vector<ChatEntry>& Entries() const { return m_entries; }
     const std::vector<TodoStep>& Todos() const { return m_todos; }
+    /// Counts each change that the model made to its list.
+    int TodoChanges() const { return m_todoChanges; }
+    /// The list of before, for a conversation whose messages do not have it any more.
+    void KeepTodos(std::vector<TodoStep> todos) { m_todos = std::move(todos); }
     /// Each frame asks for this one, and so an agent that nothing wakes goes from it here: no message tells that.
     std::vector<RunningAgent>& Agents() {
         FollowWaiting();
@@ -220,13 +243,15 @@ public:
     }
     const std::vector<RunningAgent>& Agents() const { return m_agents; }
     /// An agent works itself. One that only waits is no reason to put off a change of account: a server that it left running
-    /// would put it off for ever.
+    /// would put it off for ever. The same for one that cannot be stopped, whose end may never be told.
     bool HasAgentAtWork() const;
     /// In the order in which they ended. One that is called again is not here while it works.
     const std::vector<EndedAgent>& Ended() const { return m_ended; }
     /// The commands that work behind the answer, and nothing of them for a conversation that is only read.
     BackgroundTasks& Background() { return m_background; }
     const BackgroundTasks& Background() const { return m_background; }
+    /// How many of both work, without the agents that only wait for something of their own.
+    size_t Behind() const { return m_background.Working() + static_cast<size_t>(std::ranges::count(m_agents, false, &RunningAgent::isWaiting)); }
     /// What the conversation used, and each agent by the use of the tool that started it. "" is the conversation itself.
     const std::map<std::string, TokenCount>& Tokens() const { return m_tokens; }
     TokenUse TokensOf(const std::string& tool) const;
@@ -243,6 +268,8 @@ public:
     /// The use of a tool, also inside of a subagent. Null when nobody told of it.
     ChatEntry* FindTool(const std::string& id);
     const ChatEntry* FindTool(const std::string& id) const { return const_cast<Timeline*>(this)->FindTool(id); }
+    /// The use of the Agent tool of the agent that used this tool. Null for the conversation itself, and when nobody told.
+    const ChatEntry* AgentOf(const std::string& tool) const;
     /// The use of the tool that has the steps of an agent: the one that began it, also for the one that called it again.
     const std::string& BegunBy(const std::string& id) const;
     /// The same, made now when the question about it comes before it.
@@ -261,7 +288,7 @@ public:
 
 private:
     std::vector<ChatEntry>& PlaceOf(const Json& message);
-    void TakePiece(const Json& event);
+    void TakePiece(const Json& event, int64_t now);
     void TakeAssistant(const Json& message, std::vector<ChatEntry>& place, News& news);
     void TakeUser(const Json& message, bool isInner, News& news);
     void TakeResult(const Json& part, const Json& message, News& news);
@@ -277,9 +304,12 @@ private:
     /// Ends those that waited, have nothing to wait for any more, and were not woken.
     void FollowWaiting();
     void FollowTodos(const ToolUse& tool);
+    /// The agent that this use of a tool began, or this task is, gave a sign.
+    void SetMoved(const std::string& tool, const std::string& task);
 
     std::vector<ChatEntry> m_entries;
     std::vector<TodoStep> m_todos;
+    int m_todoChanges = 0;
     std::vector<RunningAgent> m_agents;
     std::vector<EndedAgent> m_ended;
     BackgroundTasks m_background;
@@ -295,6 +325,8 @@ private:
     std::vector<std::pair<int, size_t>> m_live;
 };
 
+/// What a relayed message says, without the frame of a notice of a task: what the agent answered, or else its summary.
+std::string ReportText(const std::string& relayed);
 /// The text of the answer of a tool, which is one string or a list of parts.
 std::string AnswerText(const Json& content);
 /// The line between brackets in front of a message, that says what is open in the editor.

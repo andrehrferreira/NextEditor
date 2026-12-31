@@ -559,6 +559,7 @@ void DrawHistory(App& app, ChangesState& state) {
 
 void DrawChanges(App& app) {
     static ChangesState state;
+    if (!app.HasFolder()) return EmptyState(icon::kFolder, "No folder is open", "Open one to see its changes");
     if (!app.git.IsRepository()) return EmptyState(icon::kGitBranch, "No git repository", "This folder is not in one");
     const std::vector<GitChange> changes = app.git.State().changes; // a copy: the buttons can change the list
     if (state.isCommitting && !app.git.IsWorking()) {

@@ -30,7 +30,7 @@ from tools import TEST_TURN, turn
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 LONGEST = 300  # seconds for one class
-AT_ONCE = max(2, min(4, (os.cpu_count() or 4) // 2))
+AT_ONCE = max(2, min(8, (os.cpu_count() or 4) // 4))
 MOST_AGAIN = 6  # more classes than these are no accident
 UNSTABLE = TESTS.parent / "zig-out/unstable-tests.txt"
 

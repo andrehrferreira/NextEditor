@@ -37,6 +37,7 @@ std::string WhyNot(const App& app, const ImGuiWindow* window) {
         const auto isIn = [&](std::string_view part) { return name.contains(part); };
         if (isIn(kTrustNotice)) return "Only the person says which folders they trust";
         if (isIn(kServiceQuestion)) return "Only the person says what may be paid";
+        if (isIn(kStorageQuestion)) return "Only the person says which folders are moved or cleaned";
         if (isIn("/##panel_") && IsInFront(app, BottomTab::Terminal)) return "Commands for the terminal go through your own tool for them, where the person can see and allow them";
         if (isIn("/##documentSettings_")) return "Settings are changed with the operation set_settings, or by the person";
         if (isIn("/##document" + std::string(kPullDocument)) || isIn("/##document" + std::string(kRepositoriesDocument) + "_")) return "Pull requests are for the person: a click there can spend their account or write in their name";
@@ -57,6 +58,7 @@ ImGuiWindow* WindowAt(ImVec2 place) {
 void RefuseWhileAsking(App& app) {
     if (app.leaving) throw std::runtime_error(std::format("The editor asks the person {}. Wait for the answer", app.leaving->Question()));
     if (app.ssh.IsAsking()) throw std::runtime_error("The editor asks the person for an SSH passphrase, which only the person types");
+    if (app.storagePage.IsAsking()) throw std::runtime_error("The editor asks the person about a folder that would be moved or cleaned. Wait for the answer");
     if (app.serviceKey.IsOpen()) throw std::runtime_error("The person types the key of a service, which nobody else sees");
     if (app.chat.TypesSecret()) throw std::runtime_error("The person fills in the form of an MCP server, which can have keys that nobody else sees");
     if (std::ranges::any_of(app.chat.Tabs(), [](const auto& tab) { return !tab->Questions().empty(); })) throw std::runtime_error("The person has a question of the agent to answer first");

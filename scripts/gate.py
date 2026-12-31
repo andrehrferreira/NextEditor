@@ -1,7 +1,7 @@
-"""Every check, in the order in which it is cheapest to fail: build, lint, tests.
+"""Every check, in the order in which it is cheapest to fail: build, lint, rules, tests.
 
     python scripts/gate.py            before a push, as the hook does
-    python scripts/gate.py --commit   before a commit: the build and the lint
+    python scripts/gate.py --commit   before a commit: the build, the lint and the tests that only read the code
 
 The build goes to zig-out/gate, so that an editor that runs from zig-out/bin does not hold its files. It waits for the build or the test
 that runs in this folder, and goes before the others that wait.
@@ -29,6 +29,7 @@ def main():
     python = sys.executable
     step("build", find_zig(), "build", "-j8", "--prefix", PLACE, "--summary", "failures")
     step("lint", python, "-B", "scripts/lint.py")
+    step("rules", python, "-B", "-m", "unittest", "test_look", "test_workbench.DeclarationTest", PYTHONPATH="tests")
     if "--commit" not in sys.argv:
         step("tests", python, "-B", "scripts/test.py", "--again", NEXTEDITOR_PROGRAM=str(ROOT / PLACE / "bin" / ("nexteditor.exe" if os.name == "nt" else "nexteditor")))
 

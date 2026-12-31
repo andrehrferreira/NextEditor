@@ -271,7 +271,7 @@ void DrawTable(TextPage& page, const MarkLook& look, const MarkBlock& block, flo
 } // namespace
 
 void CopyCorner(const char* id, ImVec2 from, ImVec2 to, const std::string& text) {
-    if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) || !ImGui::IsMouseHoveringRect(from, to)) return;
+    if (!IsOver(from, to)) return;
     const ImVec2 back = ImGui::GetCursorPos();
     const float size = Px(metric::kAction);
     // Over the box, which is a window of its own, so the button is one too.
@@ -280,7 +280,7 @@ void CopyCorner(const char* id, ImVec2 from, ImVec2 to, const std::string& text)
     ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kSurface);
     ImGui::BeginChild(id, {size, size}, 0, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleColor();
-    if (IconButton("copy", icon::kCopy, "Copy")) ImGui::SetClipboardText(text.c_str());
+    if (CopyButton("copy", "Copy")) ImGui::SetClipboardText(text.c_str());
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::SetCursorPos(back);

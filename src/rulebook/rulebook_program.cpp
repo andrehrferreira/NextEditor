@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <format>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <regex>
 #include <string_view>
@@ -167,6 +168,79 @@ std::string KeepGrants(const fs::path& folder, const Grants& grants) {
     return kept == text ? "" : WriteWhole(file, kept);
 }
 
+/// Of the store, with a note for each install that is not over: the folder and the settings of Claude Code that it had. Windows
+/// ends the program together with the editor, and then only the next editor can take back what it gave.
+constexpr const char* kNotes = "rulebook-installs";
+
+fs::path NoteOf(const fs::path& store, const fs::path& folder) {
+    std::string path = PathText(folder.lexically_normal());
+    std::ranges::transform(path, path.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    uint64_t number = 14695981039346656037ull; // FNV-1a, the same on every run
+    for (const char letter : path) number = (number ^ static_cast<unsigned char>(letter)) * 1099511628211ull;
+    return store / kNotes / std::format("{:016x}.json", number);
+}
+
+/// As the rulebook gives them: "Read(*)", "WebSearch".
+bool IsForWholeTool(const Json& rule) {
+    const std::string text = rule.is_string() ? rule.get<std::string>() : "";
+    return !text.contains('(') || text.ends_with("(*)");
+}
+
+/// As KeepGrants, but some time later, when the person can have changed the file too. So only what looks like a gift of the
+/// rulebook and was not in the text of before goes, and the rest stays. Returns what went wrong.
+std::string TakeBackGrants(const fs::path& folder, const std::string& before) {
+    const fs::path file = folder / kClaudeSettings;
+    std::error_code problem;
+    if (!Exists(file)) return "";
+    // The rulebook empties the file before it writes it again.
+    if (fs::file_size(file, problem) == 0) return before.empty() ? "" : WriteWhole(file, before);
+    const Json found = Json::parse(ReadFile(file), nullptr, false);
+    if (!found.is_object()) return std::format("{} cannot be read as plain JSON", kClaudeSettings);
+    Json settings = found;
+    const Json old = Json::parse(before, nullptr, false);
+    const auto had = [&](const Json::json_pointer& place) { return old.is_object() && old.contains(place) ? old.at(place) : Json(); };
+    const Json::json_pointer permissions("/permissions"), allow("/permissions/allow"), mode("/permissions/defaultMode"), env("/env"), teams("/env/" + std::string(kAgentTeams));
+    if (settings.contains(allow) && settings.at(allow).is_array()) {
+        const Json mine = had(allow);
+        std::erase_if(settings.at(allow).get_ref<Json::array_t&>(), [&](const Json& rule) { return IsForWholeTool(rule) && !std::ranges::contains(mine, rule); });
+        if (settings.at(allow).empty() && mine.is_null()) settings.at(permissions).erase("allow");
+    }
+    if (settings.contains(mode) && settings.at(mode) == "acceptEdits" && had(mode).is_null()) settings.at(permissions).erase("defaultMode");
+    if (settings.contains(teams) && settings.at(teams) == "1") {
+        if (const Json mine = had(teams); mine.is_null()) settings.at(env).erase(kAgentTeams);
+        else settings.at(teams) = mine;
+    }
+    for (const char* part : {"permissions", "env"})
+        if (settings.contains(part) && settings[part].empty() && had(Json::json_pointer("/" + std::string(part))).is_null()) settings.erase(part);
+    return settings == found ? "" : WriteWhole(file, settings.dump(2) + "\n");
+}
+
+/// Ends the work of an install that was cut off, for who has the turn of its note. Returns what to tell the person. The note
+/// stays when it did not work, for the next try.
+std::string FinishInstall(const fs::path& note) {
+    const Json json = ReadObject(note);
+    const fs::path folder = PathFrom(json.value("folder", "")), config = folder / kConfig;
+    std::error_code problem;
+    if (folder.empty()) return std::format("The note of an install of the rulebook that was cut off cannot be read, so the agents of a folder can have permissions that nobody gave. Look at the {} of your folders, and then delete {}", kClaudeSettings, PathText(note));
+    if (!Exists(folder)) {
+        // On a drive that is not there now it can come back.
+        if (Exists(folder.root_path())) fs::remove(note, problem);
+        return "";
+    }
+    std::string failed = TakeBackGrants(folder, json.value("settings", ""));
+    if (failed.empty() && Exists(config)) {
+        // Without this file the folder counts as one that has no rulebook. It is kept, because somebody can have changed it.
+        fs::path aside = config;
+        aside += ".cut-off";
+        if (ReadFile(config) == kFirstConfig) fs::remove(config, problem);
+        else fs::rename(config, aside, problem);
+        if (problem) failed = std::format("{} cannot be moved", kConfig);
+    }
+    if (!failed.empty()) return std::format("The install of the rulebook in {} was cut off, and its agents can have permissions that nobody gave: {}. The editor tries again when it opens", PathText(folder), failed);
+    fs::remove(note, problem);
+    return std::format("The install of the rulebook in {} was cut off. The permissions that it gave to the agents there were taken back, and it counts as not installed", PathText(folder));
+}
+
 /// Without the colours of a terminal.
 std::string Plain(const std::string& text) {
     static const std::regex colours("\x1B\\[[0-9;]*m");
@@ -235,28 +309,54 @@ RulebookFolder LookAtFolder(const fs::path& folder) {
     return found;
 }
 
-RulebookInstall InstallRulebook(const RulebookProgram& program, const fs::path& folder) {
+std::vector<std::string> FinishInstalls(const fs::path& store) {
+    std::vector<fs::path> notes;
+    std::error_code problem;
+    for (fs::directory_iterator each(store / kNotes, problem), end; !problem && each != end; each.increment(problem))
+        if (each->path().extension() == ".json") notes.push_back(each->path());
+    std::vector<std::string> said;
+    for (const fs::path& note : notes) {
+        // Another window has the turn while it installs.
+        const FileTurn turn(note, 0);
+        if (!turn.IsMine() || !Exists(note)) continue;
+        if (std::string text = FinishInstall(note); !text.empty()) said.push_back(std::move(text));
+    }
+    return said;
+}
+
+RulebookInstall InstallRulebook(const RulebookProgram& program, const fs::path& folder, const fs::path& store) {
     RulebookInstall result;
+    const fs::path note = store.empty() ? fs::path() : NoteOf(store, folder);
+    std::optional<FileTurn> turn;
+    if (!note.empty()) {
+        turn.emplace(note, 0);
+        if (!turn->IsMine()) result.problem = "Another window installs it now";
+        // What the folder has now is not what the person gave, while an older install is not over.
+        else if (Exists(note)) result.problem = FinishInstall(note);
+        if (!turn->IsMine() || Exists(note)) return result;
+    }
     const RulebookFolder found = LookAtFolder(folder);
     result.problem = found.isInstalled ? "This folder has it already" : !found.never.empty() ? found.never : WhyTextWouldBeLost(folder);
     if (!result.problem.empty()) return result;
     const Files before = FilesOf(folder);
     const Grants grants = GrantsOf(folder);
     const fs::path config = folder / kConfig;
-    result.problem = WriteWhole(config, kFirstConfig);
-    if (!result.problem.empty()) return result;
+    std::error_code ignored;
+    if (!note.empty()) result.problem = WriteWhole(note, Json{{"folder", PathText(folder)}, {"settings", ReadFile(folder / kClaudeSettings)}}.dump());
+    if (result.problem.empty()) result.problem = WriteWhole(config, kFirstConfig);
+    if (!result.problem.empty()) return fs::remove(note, ignored), result;
     // TypeSafe is an outside service with a plugin for the whole computer, so it is only for who asks for it.
     const ProgramResult ran = RunProgram(program.node, {PathText(program.package / "dist/index.js"), "init", "--yes", "--lean", "--no-typesafe"}, folder);
     if (!ran.started) result.problem = "Node could not start the rulebook";
     else if (ran.code != 0) result.problem = "The rulebook stopped: " + Plain(ran.errors.empty() ? ran.output : ran.errors);
-    std::error_code ignored;
     if (ReadFile(config) == kFirstConfig) {
         if (result.problem.empty()) result.problem = "The rulebook ended without installing anything";
         fs::remove(config, ignored);
         fs::remove(config.parent_path(), ignored); // only when nothing else is in it
     }
-    if (const std::string failed = KeepGrants(folder, grants); !failed.empty() && result.problem.empty())
-        result.problem = "The agents of this folder kept permissions that nobody gave: " + failed;
+    const std::string failed = KeepGrants(folder, grants);
+    if (failed.empty()) fs::remove(note, ignored);
+    else if (result.problem.empty()) result.problem = "The agents of this folder kept permissions that nobody gave: " + failed;
     for (const auto& [file, state] : FilesOf(folder)) {
         const auto old = before.find(file);
         if (old == before.end()) result.made.push_back(file);

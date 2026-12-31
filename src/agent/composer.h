@@ -99,6 +99,8 @@ private:
     std::vector<Item> m_items;
     /// The name of a model of OpenRouter that the person types.
     std::string m_otherModel;
+    /// And of one of the router.
+    std::string m_routerModel;
     /// The search that the list answers, to make it again only when it changes.
     std::string m_query;
     size_t m_known = 0;

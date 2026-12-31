@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace next {
@@ -15,6 +16,10 @@ inline constexpr bool kHasOtherModels = *kProgramEnding != 0;
 
 /// The kind of an account whose conversations are answered by OpenRouter and not by Anthropic. Empty is an account of Claude.
 inline constexpr const char* kOpenRouterAccount = "openrouter";
+/// The same for the router of the person, 9router on this computer, which has their plans of Grok and Kimi.
+inline constexpr const char* kRouterAccount = "router";
+/// The name of the account of a service.
+std::string NameOfOtherService(const std::string& service);
 
 struct OtherModel {
     const char* id;
@@ -22,7 +27,14 @@ struct OtherModel {
 };
 /// The ones that are offered. Any other name can be typed.
 const std::vector<OtherModel>& OtherModels();
-/// "MiniMax M3", or the name as it is when it is none of them.
+/// One that the router has now.
+struct RouterModel {
+    std::string id;
+    bool isOffered = false;
+};
+/// If a name is one of the router: only Grok and Kimi, because it can have accounts of Claude too.
+bool IsRouterModel(const std::string& id);
+/// "MiniMax M3", "Grok 4.7" for "xai/grok-4.7", or the name as it is when it is none of them.
 std::string NameOfOtherModel(const std::string& id);
 /// "$0.0031" or "$1.20", empty for nothing.
 std::string CostText(double dollars);
@@ -51,31 +63,50 @@ public:
     /// Reads what the address said, and brings it back when it fell. Call once per frame.
     void Update();
     bool IsReady() const { return m_port != 0; }
-    /// It is starting, and will be ready in a moment.
-    bool IsStarting() const { return m_isWanted && !m_port && m_problem.empty(); }
-    bool HasKey() const { return m_hasKey; }
+    /// It is starting, and will be ready in a moment. For the router also until it is known if there is one.
+    bool IsStarting(std::string_view service = kOpenRouterAccount) const { return m_isWanted && m_problem.empty() && (!m_port || (service == kRouterAccount && m_router == Router::Unknown)); }
+    bool HasKey(std::string_view service = kOpenRouterAccount) const { return service == kRouterAccount ? m_hasRouterKey : m_hasKey; }
     const std::string& Problem() const { return m_problem; }
 
+    /// Asks again if the router is there, for a menu or a page that shows it. Call it as often as wanted: it is asked at most once a minute.
+    void LookAtRouter();
+    bool IsRouterThere() const { return m_router == Router::There; }
+    /// What the router has, nothing while it does not answer.
+    const std::vector<RouterModel>& RouterModels() const { return m_routerModels; }
+    /// For a check: "off" when nobody may ask it, "starting", "gone", "no key" or "there".
+    const char* RouterText() const;
+    /// The room of a model in tokens, as the router said it last. 0 when nobody said it.
+    int64_t SizeOf(const std::string& model) const;
+    /// The name with which Claude Code gives the model the right room.
+    std::string SpelledName(const std::string& model) const;
+
     /// Keeps a key that this window sealed, or forgets it when `sealed` is empty. `reply` runs in an Update.
-    void SetKey(const std::string& sealed, std::function<void(const std::string& problem)> reply);
+    void SetKey(const std::string& service, const std::string& sealed, std::function<void(const std::string& problem)> reply);
 
     /// The variables with which Claude Code speaks to `model` for this conversation. The token in them is new and good only at the address.
-    std::vector<std::wstring> Join(const std::string& conversation, const std::string& model);
+    std::vector<std::wstring> Join(const std::string& conversation, const std::string& service, const std::string& model);
     /// The token of the conversation is good for nothing from now on.
     void Leave(const std::string& conversation);
     News TakeNews(const std::string& conversation);
 
 private:
     struct Line {
-        std::string token, model;
+        std::string token, service, model;
     };
+    /// Off is a check without a stand-in, which never asks the one of the person.
+    enum class Router { Unknown, Off, Gone, There };
     void Start();
     void Take(const Json& said);
     void Tell(const std::string& conversation, const Line& line);
 
     Places m_places;
     ChildProcess m_process;
-    bool m_isWanted = false, m_hasKey = false;
+    bool m_isWanted = false, m_hasKey = false, m_hasRouterKey = false;
+    Router m_router = Router::Unknown;
+    std::vector<RouterModel> m_routerModels;
+    /// Also of a model that the router does not have now, because a conversation may still use it.
+    std::map<std::string, int64_t> m_sizes;
+    double m_nextLook = 0;
     /// The port of now, and the one that the conversations know.
     int m_port = 0, m_lastPort = 0;
     int m_starts = 0;
@@ -83,7 +114,11 @@ private:
     std::string m_problem;
     std::map<std::string, Line> m_lines;
     std::map<std::string, News> m_news;
-    std::vector<std::function<void(const std::string&)>> m_replies;
+    struct Reply {
+        std::string service;
+        std::function<void(const std::string&)> tell;
+    };
+    std::vector<Reply> m_replies;
 };
 
 } // namespace next

@@ -5,18 +5,20 @@ Build first (zig build), then in this folder: python -m unittest test_providers 
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import shutil
+import subprocess
 import time
 import unittest
 from unittest import mock
 
-from editor import ROOT, FolderTest, remove
+from editor import ROOT, FolderTest, command, connect, remove, wait_until
+from test_plan_login import use_plans
 
 if os.name != "nt":
     import fcntl
 
 ACP = ROOT / "tests/fake_acp.py"
 CODEX = ROOT / "tests/fake_codex.py"
-CODEX_IS_READY = "constexpr bool kIsCodexReady = true;" in (ROOT / "src/agent/assistant.h").read_text(encoding="utf-8")
 NOTES = "notes.txt"
 LOOK = (f"open {NOTES}", "run agent.focus", "wait 5")
 OPEN = (*LOOK, 'click "Yes, I trust it"', "wait 5")
@@ -26,6 +28,10 @@ TRUST = "Yes, I trust it"
 SEND = "key enter"
 ASKS = 'until "agentHears":true'
 ENDS = 'until "agentAnswering":false'
+AGAIN = "notice: The editor started again. Going on from where it stopped"
+READY = ("--ready", "nexteditor-test-ready")  # the next start is one of the editor itself, and not of the person
+# The whole text, as the program repeats it: the editor hides only what is all its own.
+GO_ON = "Continue from where you left off. The editor restarted, or ended, in the middle of your work and runs again now, so the last tool may or may not have run: look at the state before you repeat a change."
 
 
 class MultiProviderTest(FolderTest):
@@ -259,6 +265,54 @@ class MultiProviderTest(FolderTest):
         self.assertIn("next words", more["agentLines"][-1])
         self.assertEqual(more["agentLines"][1:-3], past)
 
+    # What Codex tells of a conversation that was cut twice: the words of the editor for the person are not theirs.
+    CUT = (
+        {"id": "t2", "status": "interrupted", "startedAt": 1798520900, "items": [{"type": "userMessage", "id": "u2", "content": [{"type": "text", "text": GO_ON}]}, {"type": "agentMessage", "id": "a2", "text": "half an answer"}]},
+        {"id": "t1", "status": "completed", "startedAt": 1798520800, "completedAt": 1798520810, "items": [{"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "old question"}]}, {"type": "agentMessage", "id": "a1", "text": "old answer"}]},
+    )
+    TOLD = ("person: old question", "text: old answer", "text: half an answer", "notice: Interrupted")
+
+    def cut(self):
+        """The editor ends in the middle of an answer of Codex."""
+        self.codex("type go_slow", SEND, 'until "agentLast":"Codex works on it"', "wait 60")
+        given = mock.patch.dict(os.environ, {"FAKE_CODEX_PAST": json.dumps(self.CUT), "FAKE_CODEX_OLDER": "more", "FAKE_CODEX_READS": "1"})
+        given.start()
+        self.addCleanup(given.stop)
+
+    def test_a_turn_of_codex_goes_on_after_a_restart(self):
+        self.cut()
+        state = self.codex(f"until {AGAIN}", 'until "agentLast":"Codex reply', ENDS, "wait 100", opens=LOOK, extra=READY)
+        lines = state["agentLines"]
+        self.assertEqual(state["agentDraft"], "", "Codex has it, so it does not come back to the box")
+        self.assertIn("Codex has more from before", lines[0])
+        self.assertEqual(lines[1:6], [*self.TOLD, AGAIN], lines)
+        self.assertEqual(sum(line.startswith("text: Codex reply: " + GO_ON) for line in lines), 1, lines)
+        self.assertEqual(len(lines), 8, lines)  # a thought and the answer
+
+    def test_a_turn_of_codex_waits_after_the_person_closed_the_editor(self):
+        self.cut()
+        first, then = self.play(*LOOK, "until text: old answer", "wait 100", "state", 'click "Try again"', 'until "agentLast":"Codex reply', ENDS, "wait 100", "state", extra=["--codex", str(CODEX), "--accounts", str(self.home), "--settings", str(self.store)], seconds=90)
+        self.assertEqual(first["agentLines"][1:], [*self.TOLD])
+        self.assertFalse(first["agentAnswering"])
+        self.assertEqual(then["agentLines"][1:6], [*self.TOLD, AGAIN])
+        self.assertEqual(len(then["agentLines"]), 8, then["agentLines"])
+
+    def test_codex_that_cannot_open_its_thread_does_not_go_on(self):
+        self.cut()
+        for why, words in (("thread", "thread/resume does not work today"), ("login", "Codex is not logged in")):
+            with self.subTest(why):
+                away = self.home / ".codex/no-login"
+                if why == "login":
+                    away.parent.mkdir(parents=True, exist_ok=True)
+                    away.touch()
+                with mock.patch.dict(os.environ, {"FAKE_CODEX_FAILS": "thread/resume"} if why == "thread" else {"CODEX_HOME": str(away.parent)}):
+                    lines = self.codex(f"until {words}", "wait 300", "see Try again", opens=LOOK, extra=READY)["agentLines"]
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(words, lines[0])
+        # The conversation is not lost with that: the next start has it.
+        lines = self.codex("until text: half an answer", 'click "Try again"', 'until "agentLast":"Codex reply', ENDS, opens=LOOK)["agentLines"]
+        self.assertEqual(lines[1:6], [*self.TOLD, AGAIN], lines)
+
     def test_what_the_person_stops_before_the_past_is_there_stays(self):
         self.codex("type first words", SEND, ENDS)
         turns = [{"id": "t1", "status": "completed", "startedAt": 1798520800, "completedAt": 1798520810, "items": [{"type": "agentMessage", "id": "a1", "text": "old answer"}]}]
@@ -294,14 +348,14 @@ class MultiProviderTest(FolderTest):
         editor = self.start("--accounts", str(self.home))
         listed = {setting["id"]: setting for section in editor.settings().values() for setting in section}
         self.assertIn("agent.permission", listed)
-        self.assertEqual(listed.get("agent.provider", {}).get("options"), ["Claude Code", "Codex"] if CODEX_IS_READY else None)
+        self.assertEqual(listed.get("agent.provider", {}).get("options"), ["Claude Code", "Antigravity", "OpenCode", "Kimi", "Codex", "Grok"])
         self.assertNotIn("agent.acp-agents", listed)
 
     def test_page_of_the_settings_does_not_show_what_is_only_for_the_others(self):
         def shown(name):
             return self.play_remembering("run tools.settings", "wait 5", 'click "center/##search"', f"type {name}", "wait 5", "state")[-1]["shown"]
 
-        self.assertEqual([shown(name) for name in ("agent.bypass", "agent.provider", "agent.acp-agents")], [1, int(CODEX_IS_READY), 0])
+        self.assertEqual([shown(name) for name in ("agent.bypass", "agent.provider", "agent.acp-agents")], [1, 1, 0])
 
     def both(self, *steps, extra=()):
         """The last state of an editor with the agent of ACP too, whose conversation begins with Codex."""
@@ -369,6 +423,252 @@ class MultiProviderTest(FolderTest):
         self.assertEqual(state["agentProvider"], "codex")
         self.assertNotIn("Log in", [each[1] for each in other["names"]])
 
+    def test_provider_without_agents_file_gets_directives_once(self):
+        self.write("AGENTS.md", "<!-- hidden -->\nkeep diffs small\n")
+        self.write("AGENTS.override.md", "never force push\n")
+        custom = f"MyBot={ACP.as_posix()} acp"
+        extra = ["--set", "rulebook.install=Never", "--set", f"agent.acp-agents={custom}", "--accounts", str(self.home), "--settings", str(self.store)]
+        state = self.play(*OPEN, "type show_prompt", SEND, ENDS, "type show_prompt", SEND, ENDS, "state", extra=extra, seconds=60)[-1]
+        prompts = [json.loads(line.removeprefix("text: PROMPT ")) for line in state["agentLines"] if line.startswith("text: PROMPT ")]
+        self.assertEqual(len(prompts), 2, state["agentLines"])
+        self.assertIn("<system-reminder>", prompts[0])
+        self.assertIn("</system-reminder>", prompts[0])
+        self.assertIn("keep diffs small", prompts[0])
+        self.assertIn("never force push", prompts[0])
+        self.assertNotIn("hidden", prompts[0])
+        self.assertNotIn("keep diffs small", prompts[1])
+        self.assertNotIn("never force push", prompts[1])
+
+    def test_provider_with_agents_file_skips_duplicate_directives(self):
+        self.write("AGENTS.md", "keep diffs small\n")
+        self.write("AGENTS.override.md", "never force push\n")
+        extra = ["--set", "rulebook.install=Never", "--codex", str(CODEX), "--accounts", str(self.home), "--settings", str(self.store)]
+        state = self.play(*OPEN, "type show_prompt", SEND, ENDS, "state", extra=extra, seconds=60)[-1]
+        prompt = json.loads(next(line for line in state["agentLines"] if line.startswith("text: PROMPT ")).removeprefix("text: PROMPT "))
+        self.assertNotIn("keep diffs small", prompt)
+        self.assertNotIn("never force push", prompt)
+        self.assertNotIn("<system-reminder>", prompt)
+
+    def test_a_command_stays_the_beginning_of_its_message(self):
+        self.write("AGENTS.md", "keep diffs small\n")
+        extra = ["--set", "rulebook.install=Never", "--set", f"agent.acp-agents=MyBot={ACP.as_posix()} acp", "--accounts", str(self.home), "--settings", str(self.store)]
+        state = self.play(*OPEN, "type /review show_prompt", SEND, ENDS, "type show_prompt", SEND, ENDS, "state", extra=extra, seconds=60)[-1]
+        command, words = [json.loads(line.removeprefix("text: PROMPT ")) for line in state["agentLines"] if line.startswith("text: PROMPT ")]
+        self.assertTrue(command.startswith("/review"), command)
+        self.assertIn("keep diffs small", words)
+
+    def test_provider_gets_rulebook_brief_when_installed(self):
+        if not shutil.which("rulebook"):
+            self.skipTest("this computer has no rulebook")
+        self.write(".rulebook/rulebook.json", '{"version": "8.0.0"}')
+        self.write(".rulebook/learnings/a.metadata.json", json.dumps({
+            "id": "a", "title": "Lockfile left behind", "content": "x", "source": "manual",
+            "tags": [], "createdAt": "2026-01-01T00:00:00Z", "technique": "release", "check": "clean install passes",
+        }))
+        custom = f"MyBot={ACP.as_posix()} acp"
+        extra = ["--set", f"agent.acp-agents={custom}", "--accounts", str(self.home), "--settings", str(self.store)]
+        state = self.play(*OPEN, "type prepare the release show_prompt", SEND, ENDS, "type and now the release again show_prompt", SEND, ENDS, "state", extra=extra, seconds=60)[-1]
+        prompts = [json.loads(line.removeprefix("text: PROMPT ")) for line in state["agentLines"] if line.startswith("text: PROMPT ")]
+        self.assertEqual(len(prompts), 2, state["agentLines"])
+        self.assertIn("<system-reminder>", prompts[0])
+        self.assertIn("clean install passes", prompts[0])
+        self.assertNotIn("clean install passes", prompts[1])
+
+
+class AgentsOfKimiTest(FolderTest):
+    """Kimi tells no end of an agent in its background, so the editor asks its program for it."""
+    LOOKS = ()
+
+    def test_kimi_reads_the_directives_itself(self):
+        """They would cost their tokens twice. Grok reads them too."""
+        self.write("AGENTS.md", "keep diffs small\n")
+        menu = ('click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["kimi/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, "kimi", logged_in=["kimi"]), "--set", "rulebook.install=Never", "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        state = self.play(*OPEN, *menu, "type show_prompt", SEND, ENDS, "state", extra=extra, seconds=90)[-1]
+        prompt = json.loads(next(line for line in state["agentLines"] if line.startswith("text: PROMPT ")).removeprefix("text: PROMPT "))
+        self.assertIn("show_prompt", prompt)
+        self.assertNotIn("keep diffs small", prompt)
+
+    def shares(self, provider):
+        """It is told once to give work to agents of the editor, in the first message that is no plain question."""
+        tool = "with agent_start of nexteditor"
+        self.write("AGENTS.md", "keep diffs small\n")
+        menu = ('click "The model, and how much it thinks"', "wait 20", f'until "agentPlansIn":["{provider}/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, provider, logged_in=[provider]), "--set", "rulebook.install=Never", "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        def prompts(state):
+            return [json.loads(line.removeprefix("text: PROMPT ")) for line in state["agentLines"] if line.startswith("text: PROMPT ")]
+        first = self.play(*OPEN, *menu, "type what is show_prompt?", SEND, ENDS, "type correct show_prompt", SEND, ENDS, "type again show_prompt", SEND, ENDS, "state", extra=extra, seconds=90)[-1]
+        self.assertEqual([tool in each for each in prompts(first)], [False, True, False], first["agentLines"])
+        self.assertLess(len(prompts(first)[1].split("</system-reminder>")[0]) / 4, 90, "it costs its tokens in each conversation")
+
+        def after():
+            return prompts(self.play("wait 5", "run agent.focus", "wait 100", "type more show_prompt", SEND, 'until "agentLast":"PROMPT', ENDS, "state", extra=extra, seconds=90)[-1])[-1]
+
+        self.assertNotIn(tool, after(), "it has it already")
+        file = self.store / "assistant.json"
+        kept = file.read_text(encoding="utf-8")
+        self.assertIn('"toldToShare"', kept)
+        file.write_text(kept.replace('"toldToShare"', '"before"'), encoding="utf-8")  # as an editor of before kept it
+        self.assertIn(tool, after())
+
+    def test_kimi_is_told_once_to_give_work_to_agents(self):
+        self.shares("kimi")
+
+    def test_grok_is_told_once_to_give_work_to_agents(self):
+        self.shares("grok")
+
+    def test_without_directives_nobody_is_told(self):
+        menu = ('click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["grok/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, "grok", logged_in=["grok"]), "--set", "rulebook.install=Never", "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        state = self.play(*OPEN, *menu, "type correct show_prompt", SEND, ENDS, "state", extra=extra, seconds=90)[-1]
+        self.assertNotIn("agent_start", json.dumps(state["agentLines"]))
+
+    def comes_back(self, provider, time=0):
+        """The program tells what was said only when it opens the conversation, so the editor opens it without a message. "time" is what it tells with each line, in seconds."""
+        menu = ('click "The model, and how much it thinks"', "wait 20", f'until "agentPlansIn":["{provider}/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, provider, logged_in=[provider]), "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        self.play(*OPEN, *menu, "type first words", SEND, ENDS, extra=extra, seconds=90)
+        with mock.patch.dict(os.environ, FAKE_ACP_HISTORY="Old answer. ", FAKE_ACP_TIME=str(time * 1000) if time else ""):
+            state = self.play("wait 5", "run agent.focus", "until text: Old answer.", "wait 5", "state", extra=extra, seconds=60)[-1]
+        self.assertEqual(state["agentLines"], ["person: old question", "text: Old answer. "])
+        self.assertEqual(state["agentTimes"], [time] * 3, "a tool is between them, and none of the three was said now")
+        self.assertFalse(state["agentAnswering"])
+
+    def cut(self, provider, prompt="work_slow", until='until "agentLast":"ACP works on it"'):
+        """Ends the editor in the middle of an answer, and gives what plays the next start."""
+        menu = ('click "The model, and how much it thinks"', "wait 20", f'until "agentPlansIn":["{provider}/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, provider, logged_in=[provider]), "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        self.play(*OPEN, *menu, f"type {prompt}", SEND, until, "wait 60", extra=extra, seconds=90)
+
+        def start(*steps, ready=True, **fake):
+            with mock.patch.dict(os.environ, {"FAKE_ACP_HISTORY": "Old answer. ", "FAKE_ACP_ASKED": GO_ON, "FAKE_ACP_READS": "1", **fake}):
+                return self.play("wait 5", "run agent.focus", *steps, "state", extra=[*extra, *(READY if ready else ())], seconds=90)
+
+        return start
+
+    OLD = ("person: old question", "text: Old answer. ")
+    ANSWERS = 'until "agentLast":"ACP reply', ENDS, "wait 100"
+
+    def goes_on(self, provider):
+        state = self.cut(provider)(f"until {AGAIN}", *self.ANSWERS)[-1]
+        lines = state["agentLines"]
+        self.assertEqual(state["agentDraft"], "", "the agent has it, so it does not come back to the box")
+        self.assertEqual(lines[:3], [*self.OLD, AGAIN], lines)
+        self.assertEqual(len(lines), 5, lines)  # a thought and the answer
+        self.assertTrue(lines[4].startswith("text: ACP reply: " + GO_ON), lines)
+
+    def test_a_turn_of_kimi_goes_on_after_a_restart(self):
+        self.goes_on("kimi")
+
+    def test_a_turn_of_grok_goes_on_after_a_restart(self):
+        self.goes_on("grok")
+
+    def waits(self, provider):
+        first, then = self.cut(provider)("until text: Old answer.", "wait 100", "state", 'click "Try again"', *self.ANSWERS, ready=False)
+        self.assertEqual(first["agentLines"], [*self.OLD])
+        self.assertFalse(first["agentAnswering"])
+        self.assertEqual(then["agentLines"][:3], [*self.OLD, AGAIN], then["agentLines"])
+        self.assertEqual(len(then["agentLines"]), 5, then["agentLines"])
+
+    def test_a_turn_of_kimi_waits_after_the_person_closed_the_editor(self):
+        self.waits("kimi")
+
+    def test_a_turn_of_grok_waits_after_the_person_closed_the_editor(self):
+        self.waits("grok")
+
+    def test_a_conversation_that_had_ended_does_not_go_on(self):
+        for provider in ("kimi", "grok"):
+            with self.subTest(provider):
+                start = self.cut(provider, "first words", ENDS)
+                state = start("until text: Old answer.", "wait 200")[-1]
+                self.assertEqual(state["agentLines"], [*self.OLD])
+                self.assertFalse(state["agentAnswering"])
+                remove(self.place / "plans")
+                remove(self.store)
+
+    def test_a_session_that_does_not_open_does_not_go_on(self):
+        for provider, name in (("kimi", "Kimi"), ("grok", "Grok")):
+            with self.subTest(provider):
+                start = self.cut(provider)
+                for words, fake in (("session/load does not work today", {"FAKE_ACP_ERROR": "-32602"}), (f"{name} is not logged in", {})):
+                    lines = start(f"until {words}", "wait 300", "see Try again", FAKE_ACP_FAILS="session/load", FAKE_ACP_SESSION="acp-ses-2", **fake)[-1]["agentLines"]
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertIn(words, lines[0])
+                # The conversation is not lost with that: the next start has it.
+                lines = start("until text: Old answer.", 'click "Try again"', *self.ANSWERS, ready=False)[-1]["agentLines"]
+                self.assertEqual(lines[:3], [*self.OLD, AGAIN], lines)
+                remove(self.place / "plans")
+                remove(self.store)
+
+    def test_a_conversation_of_kimi_comes_back_with_what_was_said(self):
+        self.comes_back("kimi")
+
+    def test_a_conversation_of_grok_comes_back_with_what_was_said(self):
+        self.comes_back("grok", 1798000000)
+
+    def test_the_panel_has_them_while_they_run_and_when_they_ended(self):
+        self.write(NOTES, "alpha\n")
+        updates = []
+        for call, about in (("a", "Read the settings"), ("b", "Map the tests")):
+            told = {"toolCallId": call, "sessionUpdate": "tool_call_update"}
+            updates += [{**told, "sessionUpdate": "tool_call", "title": "Agent"}, {**told, "rawInput": {"description": about, "subagent_type": "explore", "prompt": "Look.", "run_in_background": True}},
+                        {**told, "status": "completed", "content": f"task_id: agent-{call * 8}\nstatus: running"}]
+        use = "use_tools " + json.dumps(updates)
+        tasks = json.dumps([{"text": "Background tasks (2):\n- agent-bbbbbbbb: Map the tests (running)\n- agent-aaaaaaaa: Read the settings (running)"}, {"text": "Background tasks (1):\n- agent-bbbbbbbb: Map the tests (running)"}])
+        menu = ('click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["kimi/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, "kimi", logged_in=["kimi"]), "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        both, one = ('until "agentRunning":[' + ",".join(f'"{about}: In the background"' for about in names) + "]" for names in (("Read the settings", "Map the tests"), ("Map the tests",)))
+        with mock.patch.dict(os.environ, FAKE_ACP_TASKS=tasks):
+            state = self.play(*OPEN, *menu, f"type {use}", SEND, both, ENDS, one, "wait 5", *self.LOOKS, "state", extra=extra, seconds=90)[-1]
+        self.assertEqual([state["agentRunning"], state["agentAnswering"]], [["Map the tests: In the background"], False])
+        self.assertEqual(state["agentSteps"], ["Agent done", "Agent working"])
+
+    def behind(self, **given):
+        """What plays Kimi giving a task to an agent, which goes on after the answer."""
+        told = {"toolCallId": "a", "sessionUpdate": "tool_call_update"}
+        updates = [{**told, "sessionUpdate": "tool_call", "title": "Agent"}, {**told, "rawInput": {"description": "Map the tests", "prompt": "Look.", "run_in_background": True, **given}}, {**told, "status": "completed", "content": f"task_id: {self.TASK}\nstatus: running"}]
+        return "use_tools " + json.dumps(updates)
+
+    TASK = "agent-bbbbbbbb"
+    RUNS = {"text": f"Background tasks (1):\n- {TASK}: Map the tests (running)"}
+    NONE = {"text": "No background tasks."}
+    IN_PANEL = 'until "agentRunning":["Map the tests: In the background"]'
+
+    def test_windows_tell_an_agent_that_goes_on_until_its_end(self):
+        """One that was resumed, as the person saw on 2026-12-30: its row went away with the answer, and the window said "idle"."""
+        self.write(NOTES, "alpha\n")
+        menu = ('click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["kimi/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, "kimi", logged_in=["kimi"]), "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        with mock.patch.dict(os.environ, FAKE_ACP_TASKS=json.dumps([self.RUNS, self.RUNS, self.NONE])):
+            line = command(*OPEN, *menu, f"type {self.behind(resume='agent-9')}", SEND, self.IN_PANEL, ENDS, "wait 1000000", folder=self.folder, extra=extra)
+            process = subprocess.Popen(line, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        here = connect(process.pid, self)
+        for state in ("1 running in the background", "idle"):
+            wait_until(lambda state=state: [each["state"] for each in here.windows()["this"].get("conversations", [])] == [state], 60, f"it never said: {state}")
+
+    def test_after_a_restart_the_list_of_kimi_says_what_still_runs(self):
+        start = self.cut("kimi", self.behind(), self.IN_PANEL)
+        there = start("until text: Old answer.", self.IN_PANEL, FAKE_ACP_TASKS=json.dumps([self.RUNS]))[-1]
+        self.assertEqual([there["agentRunning"], there["agentAnswering"]], [["Map the tests: In the background"], False])
+        gone = start("until text: Old answer.", "wait 200", FAKE_ACP_TASKS=json.dumps([self.NONE]))[-1]
+        self.assertEqual([gone["agentRunning"], gone["agentAnswering"]], [[], False])
+
+    def test_a_command_that_went_to_the_background_is_there_and_it_is_not_asked_for_more(self):
+        """As the person saw on 2026-12-30: Kimi made a 3D model in its background, the window said "idle", and the editor asked if something was left."""
+        self.write(NOTES, "alpha\n")
+        told = {"toolCallId": "a", "sessionUpdate": "tool_call_update"}
+        result = "task_id: bash-aaaaaaaa\npid: 7\ndescription: Make the model\nstatus: running\nautomatic_notification: true"
+        use = "use_tools " + json.dumps([{**told, "sessionUpdate": "tool_call", "title": "Bash"}, {**told, "rawInput": {"command": "make", "description": "Make the model", "timeout": 60}}, {**told, "status": "completed", "content": result}])
+        menu = ('click "The model, and how much it thinks"', "wait 20", 'until "agentPlansIn":["kimi/"]', "wait 5", 'click "Usual model"', "wait 5", "run agent.focus", "wait 3")
+        extra = [*use_plans(self, "kimi", logged_in=["kimi"]), "--accounts", str(self.place / "home"), "--settings", str(self.store)]
+        with mock.patch.dict(os.environ, FAKE_ACP_TASKS=json.dumps([{"text": "Background tasks (1):\n- bash-aaaaaaaa: Make the model (running)"}])):
+            early, late = self.play(*OPEN, *menu, f"type {use}", SEND, 'until "agentBackground":["Make the model: In the background"]', ENDS, "later 60", "wait 100", "state", "later 1800", "wait 5", 'until "agentMessages">=4', ENDS, "state", extra=extra, seconds=90)
+        self.assertNotIn("The editor", json.dumps(early["agentLines"]), early["agentLines"])
+        self.assertEqual([early["agentBackground"], early["agentSteps"]], [["Make the model: In the background"], ["Bash working"]])
+        self.assertGreater(len(late["agentLines"]), len(early["agentLines"]), "after half an hour without a word it is asked")
+
 
 class ProvidersOfTwoWindowsTest(FolderTest):
     """All the windows write the accounts of the other makers to one file."""
@@ -408,7 +708,7 @@ class ProvidersOfTwoWindowsTest(FolderTest):
 
     def test_what_was_removed_here_goes_and_the_choice_of_the_other_stays(self):
         self.settle("", "work", "studio")
-        kept = self.window(*self.PAGE, 'click "Remove"', there=lambda: self.settle("house", "work", "studio", "house"))
+        kept = self.window(*self.PAGE, 'click "More about Work of Codex"', "wait 5", 'click "Take it out of this list"', there=lambda: self.settle("house", "work", "studio", "house"))
         self.assertEqual(kept, {"codex": ("house", ["studio", "house"])})
 
     def test_window_that_changed_nothing_brings_nothing_back(self):

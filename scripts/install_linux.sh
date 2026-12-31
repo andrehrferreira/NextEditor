@@ -12,7 +12,7 @@ zig_version=0.15.2
 # From https://ziglang.org/download/index.json
 zig_sha256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
 zig_name="zig-x86_64-linux-$zig_version"
-packages=(pkg-config libglfw3-dev libgl-dev libx11-dev libcurl4-openssl-dev python3 git curl xz-utils zenity libnotify-bin)
+packages=(pkg-config libglfw3-dev libgl-dev libx11-dev libxrandr-dev libcurl4-openssl-dev python3 git curl xz-utils zenity libnotify-bin)
 
 fail() {
     printf '%s\n' "$*" >&2

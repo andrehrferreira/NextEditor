@@ -42,12 +42,15 @@ void DrawWorks(App& app, bool& goes, bool& stays) {
 
 void DrawFiles(App& app, bool& goes, bool& stays) {
     Muted("Your changes will be lost if you do not save them:");
-    for (const std::string& name : app.Unsaved(app.leaving->only)) ImGui::BulletText("%s", name.c_str());
+    for (const std::string& name : app.Unsaved(app.leaving->only)) ImGui::BulletText("%s", name.c_str() + (IsUntitled(name) ? kUntitled.size() : 0));
     ImGui::Spacing();
-    if (TextButton(icon::kSave, "Save", true)) {
-        SaveAll(app, app.leaving->only);
+    bool& isSaving = app.leaving->isSaving;
+    if (!isSaving && TextButton(icon::kSave, "Save", true)) SaveAll(app, app.leaving->only), isSaving = true;
+    if (isSaving) {
+        if (app.IsChoosingPlaces()) return Muted("Choose where they go");
         goes = app.Unsaved(app.leaving->only).empty();
         stays = !goes;
+        return;
     }
     ImGui::SameLine();
     goes |= TextButton(icon::kTrash2, "Don't Save");
@@ -61,7 +64,7 @@ void DrawUnsaved(App& app) {
     if (!app.leaving) return;
     const char* const title = app.leaving->isAboutWork ? "Claude is at work here. Close anyway?" : "Do you want to save the changes?";
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowPos(FrontViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSize({Px(560), 0});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kDialogMargin), Px(metric::kDialogMargin)));
     bool goes = false, stays = false;

@@ -145,6 +145,38 @@ class UnsavedTest(FolderTest):
         kept, = self.play(*self.WRITE, "run file.exit", "wait 5", 'click "Cancel"', "state", "run file.exit", "wait 5", 'click "Don\'t Save"', "wait 30", "state")
         self.assertEqual((kept["asks"], kept["unsaved"]), (False, ["a.txt"]))
 
+    def test_new_files_have_the_lowest_free_number(self):
+        two, one = self.play("key ctrl+n", "wait 5", "key ctrl+n", "wait 5", "state", "key ctrl+w", "wait 5", "state", "key ctrl+n", "wait 5")
+        self.assertEqual((two["documents"], two["unsaved"], one["documents"]), (["untitled:Untitled-1", "untitled:Untitled-2"], [], ["untitled:Untitled-1"]))
+        self.assertEqual([file.name for file in self.folder.iterdir()], ["a.txt"])
+
+    def test_new_file_goes_where_the_person_says(self):
+        before, after = self.play("key ctrl+n", "wait 5", "type new", "wait 5", "state", "key ctrl+s", 'until "unsaved":[]', "state", "type er ", "wait 5", "key ctrl+s", 'until "unsaved":[]')
+        self.assertEqual((before["unsaved"], after["documents"]), (["untitled:Untitled-1"], ["Untitled-1.txt"]))
+        self.assertIn("new", (self.folder / "Untitled-1.txt").read_text(encoding="utf-8"))
+        self.assertIn("er ", (self.folder / "Untitled-1.txt").read_text(encoding="utf-8"), "the second Save writes too, without a warning")
+        self.assertEqual({file.name for file in self.folder.iterdir()}, {"a.txt", "Untitled-1.txt"})
+
+    def test_save_as_keeps_the_old_file_and_its_ends_of_line(self):
+        self.file.write_bytes(b"a\r\nb\r\n")
+        state, = self.play(*self.WRITE, "place c.txt", "key ctrl+shift+s", 'until "unsaved":[]', "state")
+        self.assertEqual(state["documents"], ["c.txt"])
+        self.assertEqual((self.file.read_bytes(), (self.folder / "c.txt").read_bytes()), (b"a\r\nb\r\n", b"xa\r\nb\r\n"))
+
+    def test_save_as_refuses_a_file_of_another_tab_and_cancel_changes_nothing(self):
+        other = self.write("b.txt", "b\n")
+        for answer in ("place b.txt", "place"):
+            with self.subTest(answer=answer):
+                state, = self.play("open b.txt", *self.WRITE, answer, "key ctrl+shift+s", "wait 30", "state")
+                self.assertEqual((sorted(state["documents"]), state["unsaved"]), (["a.txt", "b.txt"], ["a.txt"]))
+                self.assertEqual((self.file.read_text(encoding="utf-8"), other.read_text(encoding="utf-8")), ("a\n", "b\n"))
+
+    def test_question_waits_for_the_place_of_a_new_file(self):
+        closed, = self.play("key ctrl+n", "wait 5", "type new", "key ctrl+w", "wait 5", 'click "Save"', 'until "asks":false', "wait 5", "state")
+        self.assertEqual((closed["documents"], (self.folder / "Untitled-1.txt").read_text(encoding="utf-8")), ([], "new"))
+        kept, = self.play("key ctrl+n", "wait 5", "type more", "key ctrl+w", "wait 5", "place", 'click "Save"', 'until "asks":false', "wait 5", "state")
+        self.assertEqual(kept["unsaved"], ["untitled:Untitled-1"])
+
     def test_save_all_saves_every_tab(self):
         other = self.write("b.txt", "b\n")
         state = self.play(*self.WRITE, "open b.txt", "wait 5", "type y", "key ctrl+alt+s", "wait 5", "state")[0]
@@ -725,6 +757,20 @@ class WrapTest(FolderTest):
         self.assertTrue(self.LONG.endswith(cut[width:]) and len(cut) < len(self.LONG) - 50, cut)
         self.assertRegex(states[3]["lineText"][width:], r"  |^ ")
 
+    def test_a_column_goes_over_the_rows_of_one_line(self):
+        """The same columns of the screen in the second and the third row, which are two places far from each other in the text."""
+        x, top, height = self.rows_of_the_screen()
+        width = self.width()
+        column = f"click {x + 60:.0f} {top + 2 * height:.0f}", "hold alt", "hold shift", f"drag {x + 60:.0f} {top + 2 * height:.0f} {x + 160:.0f} {top + 3 * height:.0f}", "release shift", "release alt"
+        marked, typed, back = self.after(*column, *self.LOOK, "type |", *self.LOOK, "key ctrl+z", *self.LOOK)
+        self.assertEqual((marked["cursors"], typed["cursors"], back["lineText"]), (2, 2, self.LONG))
+        before, between, after = typed["lineText"].split("|")
+        size = (len(self.LONG) - len(before + between + after)) // 2
+        self.assertGreater(size, 5)
+        self.assertEqual(self.LONG, before + self.LONG[len(before):][:size] + between + self.LONG[-len(after) - size:][:size] + after)
+        self.assertGreater(len(before), width)
+        self.assertGreater(size + len(between), width / 2)
+
     def test_find_goes_to_a_row_far_in_one_line(self):
         words = " ".join(f"word{i}" for i in range(9000))
         states = self.after("key ctrl+f", "wait 5", "type word8000", "wait 10", "state", "key escape", *self.LOOK, text=words + "\nend\n")
@@ -793,6 +839,59 @@ class WrapTest(FolderTest):
         self.write("a.cpp", (self.LONG + "\n") * 60000)
         self.play("open a.cpp", f'until "rows":{few[0] * 6 + 1},', "run view.side", f'until "rows":{few[1] * 6 + 1},', extra=self.ON)
         self.assertGreater(few[0], few[1])
+
+
+class CaretTest(FolderTest):
+    """Several cursors, with the keys and the mouse. The text of each file is what a person gets after saving it."""
+    UP, DOWN, NEXT, SAME = "key ctrl+alt+uparrow", "key ctrl+alt+downarrow", "key ctrl+d", "key ctrl+shift+l"
+
+    def after(self, text, *steps):
+        file = self.write("a.txt", text)
+        states = self.play("open a.txt", "wait 5", *steps, "wait 5", "state", "key ctrl+s", "wait 5")
+        return file.read_text(), [state["cursors"] for state in states]
+
+    def test_a_cursor_above_and_below(self):
+        self.assertEqual(self.after("one\nto\nsix\n", "key end", self.DOWN, self.DOWN, "wait 3", "type !"), ("one!\nto!\nsix!\n", [3]))
+        self.assertEqual(self.after("one\nto\nsix\n", "key downarrow", "key downarrow", self.UP, "wait 3", "key end", "key backspace", "wait 3", "key enter", "type x"), ("one\nt\nx\nsi\nx\n", [2]))
+
+    def test_the_same_word_next_and_all(self):
+        self.assertEqual(self.after("on one On on\n", self.NEXT, "wait 2", self.NEXT, "wait 2", "state", "type x"), ("x one On x\n", [2, 2]))
+        self.assertEqual(self.after("on one On on\n", "key shift+end", "key home", "key ctrl+shift+rightarrow", "key shift+leftarrow", self.SAME, "wait 2", "type x"), ("x xe x x\n", [4]))
+        self.assertEqual(self.after("on one On on\n", "run edit.select-same", "wait 2", "type x"), ("x one On x\n", [2]))
+
+    def test_escape_leaves_the_first_and_undo_takes_all_back(self):
+        self.assertEqual(self.after("a\nb\n", self.DOWN, "wait 3", "key escape", "wait 3", "type x"), ("xa\nb\n", [1]))
+        self.assertEqual(self.after("a\nb\n", self.DOWN, "wait 3", "type x", "wait 3", "state", "key ctrl+z"), ("a\nb\n", [2, 2]))
+
+    def test_tab_copy_and_brackets_at_each(self):
+        self.assertEqual(self.after("ab\nc\n", "key end", self.DOWN, "wait 3", "key tab", "wait 3", "type ("), ("ab  ()\nc   ()\n", [2]))
+        self.assertEqual(self.after("ab\ncd\n", self.DOWN, "key shift+rightarrow", "key ctrl+c", "key end", "key ctrl+v"), ("aba\ncdc\n", [2]))
+
+    def test_the_mouse(self):
+        self.write("b.txt", "a\n    a\nb\n    b\n")
+        shown = self.play("open b.txt", "wait 10", "run edit.fold-all", "wait 5", "names")[0]["names"]
+        (x, first), (_, second) = [item[2:4] for item in shown if item[1].startswith("Unfold")]
+
+        def row(number):
+            return first + number * (second - first)
+
+        def click(number):
+            return f"click {x + 600:.0f} {row(number):.0f}"
+
+        text = "aaaaaaaa\nbbbbbbbb\ncccccccc\n"
+        self.assertEqual(self.after(text, "key end", "hold alt", click(1), click(2), "wait 25", "state", click(1), "release alt", "wait 3", "type !"), ("aaaaaaaa!\nbbbbbbbb\ncccccccc!\n", [3, 2]))
+        self.assertEqual(self.after(text, "key end", "hold alt", f"drag {x + 600:.0f} {row(1):.0f} {x + 600:.0f} {row(2):.0f}", "release alt", "wait 3", "type !"), ("aaaaaaaa!\nbbbbbbbb!\n", [2]))
+        column, cursors = self.after(text, "hold alt", "hold shift", f"drag {x + 60:.0f} {row(1):.0f} {x + 45:.0f} {row(2):.0f}", "release shift", "release alt", "wait 3", "key delete")
+        left = [len(line) for line in column.split()]
+        self.assertEqual((cursors, len(set(left))), ([3], 1))
+        self.assertTrue(0 < left[0] < 8, column)
+
+    def test_what_a_person_sees(self):
+        """The status, and that the keys do nothing in another field."""
+        self.write("a.txt", "on\non\n")
+        shown, state, elsewhere = self.play("open a.txt", "wait 5", self.SAME, "wait 5", "names", "state", "key escape", "key ctrl+f", "wait 5", self.DOWN, self.SAME, "wait 5", "state")
+        self.assertIn("2 selections (4 characters selected)", names(shown, "##status"))
+        self.assertEqual((state["cursors"], elsewhere["cursors"]), (2, 1))
 
 
 class SpaceTest(FolderTest):
@@ -1412,9 +1511,7 @@ class DeclarationTest(unittest.TestCase):
         self.assertEqual({setting for setting in declared if f'"{setting}"' not in code}, set())
         used = set(re.findall(r'(?:On|Number|Text|Choice|Find)\("([a-z0-9]+\.[a-z-]+)"\)', code))
         self.assertGreater(len(used), 20)
-        # The host starts at the sign-in only with the assistant on. The assistant is not built, so its setting is not there yet and
-        # counts as off. Once it is declared this fails: take the exception away then.
-        self.assertEqual(used - declared, {"assistant.enabled"})
+        self.assertEqual(used - declared, set())
 
 
 class BlockTest(FolderTest):
@@ -1468,6 +1565,18 @@ class BlockTest(FolderTest):
         self.write("a.txt", "a\n")
         state = self.play("open a.txt", "wait 5", 'click "##title/File"', "wait 5", 'click "Close Editor"', "wait 5", "state")[0]
         self.assertEqual(state["documents"], [])
+
+
+def width_of_the_screen():
+    if os.name == "nt":
+        return ctypes.WinDLL("user32").GetSystemMetrics(0)
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XDisplayWidth.argtypes, x11.XCloseDisplay.argtypes = [ctypes.c_void_p, ctypes.c_int], [ctypes.c_void_p]
+    display = x11.XOpenDisplay(None)
+    width = x11.XDisplayWidth(display, 0)
+    x11.XCloseDisplay(display)
+    return width
 
 
 class FileTest(FolderTest):
@@ -1529,6 +1638,15 @@ class StartTest(FolderTest):
     def run_program(*arguments):
         return subprocess.run([str(PROGRAM), *map(str, arguments)], capture_output=True, encoding="utf-8", timeout=30, check=False)
 
+    @on_windows
+    def test_the_picture_follows_a_window_that_its_own_button_makes_larger(self):
+        """The new size comes while the window is drawn. It was dropped, and Windows stretched the picture of before over the window."""
+        shot = self.folder / "large.png"
+        self.play('click "Maximize"', "wait 10", f"shot {shot.as_posix()}", "wait 5", "state")
+        screen = wintypes.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(screen), 0)  # the part of the screen without the task bar
+        self.assertEqual(struct.unpack(">II", shot.read_bytes()[16:24]), (screen.right - screen.left, screen.bottom - screen.top))
+
     def test_files_of_the_command_line_open_in_tabs(self):
         file = self.write("a.txt", "a\n")
         states = play("state", folder=self.folder, extra=[str(file)]) + play("state", extra=[str(file)])
@@ -1539,6 +1657,16 @@ class StartTest(FolderTest):
         self.assertIn("Open Folder", names(shown, "side"))
         self.assertEqual((page["folder"], page["document"]), ("", "Settings"))
 
+    def test_windows_without_a_folder_are_in_the_menu_and_on_the_start_page(self):
+        page, menu = self.play("wait 5", "names", 'click "File"', "wait 5", "names")
+        self.assertLessEqual({"##file.new", "##file.open", "##file.open-folder", "##file.new-window"}, {name for _, name, _, _ in page["names"]})
+        self.assertLessEqual({"New File", "New Window", "Save As...", "Close Folder"}, {name for _, name, _, _ in menu["names"]})
+
+    def test_keys_of_two_steps_close_the_folder(self):
+        self.write("a.txt", "a\n")
+        state = self.play("wait 5", "open a.txt", "wait 5", "type x", "wait 5", "key ctrl+k", "key f", "wait 5", "state")[0]
+        self.assertEqual((state["asks"], state["lineText"]), (True, "xa"))
+
     def test_what_cannot_be_opened_is_refused_with_the_reason(self):
         for reason, arguments in (("There is no file or folder at", [self.folder / "none"]), ("Only one folder", [self.folder, self.place]), ("--jump was not understood", ["--jump"])):
             with self.subTest(reason=reason):
@@ -1547,7 +1675,7 @@ class StartTest(FolderTest):
 
     def test_help_names_every_option(self):
         text = self.run_program("--help").stdout
-        for option in ("--empty", "--register", "--operations", "--set", "--settings", "--step", "--github", "--claude"):
+        for option in ("--empty", "--new-window", "--register", "--operations", "--set", "--settings", "--step", "--github", "--claude"):
             self.assertIn(option, text)
 
     def test_window_is_the_same_after_a_reset_of_the_graphics_card(self):
@@ -1597,6 +1725,23 @@ class CrashTest(FolderTest):
         self.assertIsNone(closed["crashReport"])
 
 
+def windows_of(process, kind):
+    """The windows of Windows of this process with this class, also those that nobody sees."""
+    user, found = ctypes.WinDLL("user32"), []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        owner, name = wintypes.DWORD(), ctypes.create_unicode_buffer(100)
+        user.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(owner))
+        user.GetClassNameW(wintypes.HWND(window), name, 100)
+        if (owner.value, name.value) == (process, kind):
+            found.append(wintypes.HWND(window))
+        return True
+
+    user.EnumWindows(look, 0)
+    return found
+
+
 class GroupTest(FolderTest):
     """Groups of tabs side by side and one under the other, as in VS Code, with the conversations of the agent as tabs."""
     OPEN = "open a.txt", "open b.txt", "open c.txt"
@@ -1625,6 +1770,123 @@ class GroupTest(FolderTest):
         closed, emptied = self.play(*self.OPEN, "key ctrl+\\", "run file.close", "wait 5", "state", "key ctrl+2", "wait 5", 'click "center2/Close Group"', "wait 5", "state")
         self.assertEqual(self.groups(closed), ("1", [["a.txt", "b.txt"]], 0, "b.txt"))
         self.assertEqual(self.groups(emptied), ("1", [["a.txt", "b.txt"]], 0, "b.txt"))
+
+    def test_tab_moves_to_a_window_of_its_own_and_back(self):
+        moved, back = self.play(*self.OPEN, "run view.move-new-window", "wait 5", "state", "run view.move-main-window", "wait 5", "state")
+        self.assertEqual(self.groups(moved), ("1", [["a.txt", "b.txt"], ["c.txt"]], 1, "c.txt"))
+        self.assertEqual([window["layout"] for window in moved["tabWindows"]], ["2"])
+        self.assertEqual(self.groups(back), ("1", [["a.txt", "b.txt", "c.txt"]], 0, "c.txt"))
+        self.assertEqual(back["tabWindows"], [])
+
+    def test_tab_let_go_outside_of_the_window_opens_one_and_dragged_back_closes_it(self):
+        out, back = self.play(*self.OPEN, 'drag "center/c.txt" 1000 -40', "wait 5", "state", 'drag "center2/c.txt" "center/a.txt"', "wait 5", "state")
+        self.assertEqual((self.groups(out), len(out["tabWindows"])), (("1", [["a.txt", "b.txt"], ["c.txt"]], 1, "c.txt"), 1))
+        self.assertEqual((self.groups(back), back["tabWindows"]), (("1", [["c.txt", "a.txt", "b.txt"]], 0, "c.txt"), []))
+
+    def test_window_with_tabs_comes_back_with_the_session_and_with_its_unsaved_text(self):
+        kept = "--settings", str(self.folder / "store")
+        before, = self.play(*self.OPEN, "run view.move-new-window", "wait 5", "type x", "wait 90", "state", extra=kept)
+        after, = self.play("wait 5", "state", extra=kept)
+        self.assertEqual(before["unsaved"], ["c.txt"])
+        self.assertEqual((self.groups(after), after["unsaved"], after["tabWindows"]), (self.groups(before), before["unsaved"], before["tabWindows"]))
+
+    def test_closing_a_window_closes_its_tabs_but_what_is_not_saved_goes_to_the_main_one(self):
+        moved, closed = self.play(*self.OPEN, "run view.move-new-window", "wait 5", "open b.txt", "run view.move-next-group", "wait 5", "type x", "wait 5", "state", "run view.close-window", "wait 5", "state")
+        self.assertEqual(self.groups(moved)[1], [["a.txt"], ["c.txt", "b.txt"]])
+        self.assertEqual((self.groups(closed), closed["unsaved"], closed["tabWindows"]), (("1", [["a.txt", "b.txt"]], 0, "b.txt"), ["b.txt"], []))
+
+    def test_tab_gets_a_real_window_of_windows(self):
+        real, lost = self.play(*self.OPEN, "run view.move-new-window", "wait 10", "state", "lose-card", "wait 20", "state", extra=("--windows",))
+        self.assertEqual([window["isReal"] for window in real["tabWindows"] + lost["tabWindows"]], [True, True])
+        self.assertEqual(self.groups(lost), self.groups(real))
+
+    def test_key_after_a_click_goes_to_the_tab_of_that_window(self):
+        there, here = self.play(*self.OPEN, "run view.move-new-window", "wait 10", 'click "center/b.txt"', "wait 5", 'click "center2/c.txt"', "wait 5", "type x", "wait 5", "state",
+                                'click "center/b.txt"', "wait 5", "type y", "wait 5", "state", extra=("--windows",))
+        self.assertEqual((there["activeGroup"], there["document"], there["unsaved"]), (1, "c.txt", ["c.txt"]))
+        self.assertEqual((here["activeGroup"], here["document"], here["unsaved"]), (0, "b.txt", ["b.txt", "c.txt"]))
+
+    def test_window_on_a_screen_that_is_gone_comes_back_on_one_that_is_there(self):
+        kept = "--settings", str(self.store), "--windows"
+        before, = self.play(*self.OPEN, "run view.move-new-window", "wait 90", "state", extra=kept)
+        file = next(file for file in (self.store / "sessions").iterdir() if '"windows"' in file.read_text(encoding="utf-8"))
+        session = json.loads(file.read_text(encoding="utf-8"))
+        session["windows"][0]["place"][:2] = [90000, 90000]
+        file.write_text(json.dumps(session), encoding="utf-8")
+        after, = self.play("wait 20", "state", extra=kept)
+        self.assertEqual(self.groups(after)[:2], self.groups(before)[:2])
+        left, top, width, height = after["tabWindows"][0]["place"]
+        main = after["window"]
+        self.assertAlmostEqual(left + width / 2, (main[0] + main[2]) / 2, delta=2)  # over the main window
+        self.assertAlmostEqual(top + height / 2, (main[1] + main[3]) / 2, delta=2)
+
+    def test_window_that_hangs_over_the_edge_of_the_screen_stays_there(self):
+        kept = "--settings", str(self.store), "--windows"
+        self.play(*self.OPEN, "run view.move-new-window", "wait 90", extra=kept)
+        file = next(file for file in (self.store / "sessions").iterdir() if '"windows"' in file.read_text(encoding="utf-8"))
+        session = json.loads(file.read_text(encoding="utf-8"))
+        session["windows"][0]["place"][:2] = place = [width_of_the_screen() - 200, 300]
+        file.write_text(json.dumps(session), encoding="utf-8")
+        after, = self.play("wait 20", "state", extra=kept)
+        self.assertEqual(after["tabWindows"][0]["place"][:2], place)
+
+    @on_windows
+    def test_windows_closes_the_window_as_the_button_of_its_title_bar(self):
+        ed = self.start("--windows", remembers=False)
+        ed.window_input(steps=["wait 5"])
+        for unsaved in (False, True):
+            with self.subTest(unsaved=unsaved):
+                ed.open(path="a.txt")
+                ed.open(path="b.txt")
+                ed.command("view.move-new-window")
+                if unsaved:
+                    ed.change_code(path="b.txt", changes=[{"old": "b", "new": "x"}])
+                window, = wait_until(lambda: windows_of(ed.process, "ImGui Platform"), 10)
+                user = ctypes.WinDLL("user32")
+                user.GetWindow.restype = wintypes.HWND
+                self.assertIsNone(user.GetWindow(window, 4), "it belongs to no other window, or it would be minimized with that one")
+                self.assertTrue(user.PostMessageW(window, 0x10, 0, 0))
+                wait_until(lambda: not windows_of(ed.process, "ImGui Platform"), 10, "the window is still there")
+                self.assertEqual([(each["path"], each.get("unsaved", False)) for each in ed.documents()], [("a.txt", False), ("b.txt", True)] if unsaved else [("a.txt", False)])
+
+    @on_windows
+    def test_tabs_go_on_while_the_main_window_is_minimized(self):
+        for is_alone in (False, True):
+            with self.subTest(is_alone=is_alone):
+                steps = *self.OPEN, *([] if is_alone else ["run view.move-new-window"]), "wait 20", "state", "wait 2000", "state"
+                process = subprocess.Popen(command(*steps, folder=self.folder, extra=("--windows",)), stdout=subprocess.PIPE, encoding="utf-8")
+                self.addCleanup(process.stdout.close)
+                self.addCleanup(process.wait)
+                self.addCleanup(process.kill)
+                self.assertIn('"layout"', process.stdout.readline())
+                window, = windows_of(process.pid, "NextEditor")
+                user = ctypes.WinDLL("user32")
+                style = user.GetWindowLongW(window, -16)
+                user.SetWindowLongW(window, -16, style | 0x20000000)  # minimized for the editor, and never shown
+                self.assertTrue(user.IsIconic(window))
+                if is_alone:
+                    with self.assertRaises(subprocess.TimeoutExpired, msg="nobody sees anything of it, so it rests"):
+                        process.wait(10)
+                    user.SetWindowLongW(window, -16, style)
+                    user.PostMessageW(window, 0, 0, 0)
+                self.assertEqual(process.wait(60), 0)
+
+    def test_tab_goes_to_the_window_that_lies_over_the_main_one(self):
+        """The new window is in the middle of the main one, over the text of its group."""
+        moved, dragged, back = self.play(*self.OPEN, "run view.move-new-window", "wait 10", "state", 'drag "center/a.txt" "center2/c.txt"', "wait 10", "state",
+                                         'drag "center2/a.txt" "center/b.txt"', "wait 10", "state", extra=("--windows",))
+        self.assertEqual(self.groups(moved)[1], [["a.txt", "b.txt"], ["c.txt"]])
+        self.assertEqual(self.groups(dragged), ("1", [["b.txt"], ["a.txt", "c.txt"]], 1, "a.txt"))
+        self.assertEqual(self.groups(back), ("1", [["a.txt", "b.txt"], ["c.txt"]], 0, "a.txt"))
+
+    def test_keys_of_the_groups_go_from_window_to_window(self):
+        first, second = self.play(*self.OPEN, "run view.move-new-window", "wait 10", "key ctrl+1", "wait 10", "type x", "wait 5", "state", "key ctrl+2", "wait 10", "type y", "wait 5", "state", extra=("--windows",))
+        self.assertEqual((first["activeGroup"], first["document"], first["unsaved"]), (0, "b.txt", ["b.txt"]))
+        self.assertEqual((second["activeGroup"], second["document"], second["unsaved"]), (1, "c.txt", ["b.txt", "c.txt"]))
+
+    def test_only_tab_leaves_the_main_window_with_a_group(self):
+        moved, = self.play("open a.txt", "run view.move-new-window", "wait 5", "state")
+        self.assertEqual(self.groups(moved), ("1", [[], ["a.txt"]], 1, "a.txt"))
 
     def test_tab_dragged_to_an_edge_makes_a_group_and_to_another_group_goes_there(self):
         edge, back = self.play(*self.OPEN, 'drag "center/c.txt" 1500 500', "wait 5", "state", 'drag "center2/c.txt" "center/a.txt"', "wait 5", "state")

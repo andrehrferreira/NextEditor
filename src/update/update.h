@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace next {
@@ -13,6 +14,12 @@ inline constexpr const char* kAppFolder = "app";
 inline constexpr const char* kCurrentFolder = "current";
 /// In the folder of what the editor remembers: a file for each window, named by its process, with the folder that is open.
 inline constexpr const char* kWindowsFolder = "windows";
+
+/// A window without a folder has a number, so that each one has a session of its own. The argument that opens it is "--empty" for
+/// the first one and "--empty=2" for the second.
+std::string EmptyArgument(int number);
+/// The number in such an argument, 0 when it is another text.
+int EmptyNumber(std::string_view argument);
 
 /// Folder that holds current/ with this program. Empty when it is not the installed editor, but a build or a check.
 std::filesystem::path AppFolder();
@@ -31,10 +38,15 @@ public:
     struct Start {
         /// A person opened it, so every window that was cut off comes back with it. Not so for one that comes back itself.
         bool isOfPerson = false;
-        /// Nobody asked for a folder, so one that was cut off goes before the one of the last time.
+        /// Nobody asked for a folder, so a window that was cut off goes before the one of the last time. When a window is open
+        /// already, this is a new one without a folder.
         bool isAnyFolder = false;
         /// No other window may have this folder open, because the two would write over the session of each other.
         bool isOnly = false;
+        /// Of a window without a folder. When an open window has it, this one gets another and is new.
+        int number = 1;
+        /// Without a folder: the first number that no window has, and nothing of the last window with it but the text that was not saved.
+        bool isNew = false;
         /// In a check nobody sees the windows.
         bool isHidden = false;
         /// Arguments that the windows that come back get too.
@@ -51,12 +63,20 @@ public:
     bool Take(std::filesystem::path& folder, const Start& start);
     /// The last window of this folder ended without closing, so its agents go on with their work.
     bool WasCutOff() const { return m_wasCutOff; }
+    /// Of a window without a folder.
+    int Number() const { return m_number; }
+    bool IsNew() const { return m_isNew; }
+    /// What opens this window again: its folder, "" for the first window without one, or "--empty=2". It is the text of the entry.
+    const std::string& Opened() const { return m_opened; }
     /// Windows ends the session, and not the person this window: it comes back the next time.
     void Keep() { m_isKept = true; }
 
 private:
     std::filesystem::path m_store;
     std::filesystem::path m_file;
+    std::string m_opened;
+    int m_number = 1;
+    bool m_isNew = false;
     bool m_wasCutOff = false;
     bool m_isKept = false;
 };
@@ -68,22 +88,33 @@ bool ShowOwnWindow();
 /// Process of the window that the person is using, 0 when there is none or the system does not say it.
 unsigned long ProcessInFront();
 
-/// Looks for a newer build, and restarts the editor into it.
+/// Looks for a newer build of this computer, and restarts the editor into it.
 class Updates {
 public:
-    /// `store` is the folder of what the editor remembers, and `carried` the arguments that every window of it gets.
-    void Open(const std::filesystem::path& store, std::vector<std::string> carried);
+    /// `store` is the folder of what the editor remembers, `carried` the arguments that every window of it gets, and `opened` what
+    /// opens this one again.
+    void Open(const std::filesystem::path& store, std::vector<std::string> carried, std::string opened);
     /// Looks at the folder of the builds now and then. Call once per frame.
     void Update(double now);
     /// A build that is not the one in use.
     bool HasNew() const { return !m_build.empty(); }
     /// Closes this window and opens it again, with the new build when there is one. Everything that is open comes back.
-    void Restart(App& app);
+    void Restart(App& app) { RestartInto(app, {.build = m_build}); }
+    /// Where the next program comes from. Without any, the same one opens again.
+    struct Source {
+        std::filesystem::path build = {};
+        /// The MSI of a release, for an editor that Windows Installer put there.
+        std::filesystem::path installer = {};
+        /// With an installer: a folder outside of the editor, for the updater and for a copy of the editor of now.
+        std::filesystem::path keep = {};
+    };
+    void RestartInto(App& app, const Source& source);
     const std::vector<std::string>& Carried() const { return m_carried; }
 
 private:
     std::filesystem::path m_store;
     std::vector<std::string> m_carried;
+    std::string m_opened;
     /// Folder of the new build, empty when there is none.
     std::filesystem::path m_build;
     double m_nextLook = 0;

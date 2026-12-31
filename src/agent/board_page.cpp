@@ -50,14 +50,14 @@ void Line() {
     Space(4);
 }
 
-/// A heading in dark letters on gold, so that it is found without reading and without the colour.
-void Band(const std::string& label) {
+/// A heading in dark letters on gold or red, so that it is found without reading and without the colour.
+void Band(const std::string& label, ImU32 tint = color::kGold) {
     PushText(GetFonts().bold, metric::kText);
     const float width = ImGui::GetContentRegionAvail().x, room = width - 2 * Px(metric::kMargin);
     const ImVec2 size = ImGui::CalcTextSize(label.c_str(), nullptr, false, room), from = ImGui::GetCursorScreenPos();
     ImGui::Dummy({width, size.y + Px(10)});
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(from, {from.x + width, from.y + size.y + Px(10)}, color::kGold, Px(metric::kSmallCorner));
+    draw->AddRectFilled(from, {from.x + width, from.y + size.y + Px(10)}, tint, Px(metric::kSmallCorner));
     draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {from.x + Px(metric::kMargin), from.y + Px(5)}, color::kBackground, label.c_str(), nullptr, room);
     ImGui::PopFont();
 }
@@ -89,6 +89,7 @@ struct WorkRow {
     /// None for work that no agent does, which has a dot.
     std::optional<AgentFace> face;
     bool isAsking = false;
+    bool isStuck = false;
 };
 
 /// What goes on in one conversation.
@@ -144,12 +145,12 @@ void DrawWork(App& app, const WorkRow& row, const std::string& chat) {
     draw->ChannelsSetCurrent(1);
     const ImVec2 mark{from.x + Px(9), from.y + ImGui::GetTextLineHeight() / 2 + Px(1.5f)};
     if (row.face) DrawFace(draw, mark, Px(18), *row.face);
-    else draw->AddCircleFilled(mark, Px(4), color::kBlue);
+    else draw->AddCircleFilled(mark, Px(4), row.isStuck ? color::kRed : color::kBlue);
     ImGui::SetCursorPosX(left + Px(kMark));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(metric::kMargin), Px(3)));
     ImGui::BeginGroup();
     PushText(GetFonts().bold, metric::kText);
-    Wrapped(row.title, color::kBlue);
+    Wrapped(row.title, row.isStuck ? color::kRed : color::kBlue);
     ImGui::PopFont();
     if (!row.text.empty()) Wrapped(row.text, row.isAsking ? color::kGold : color::kText);
     ImGui::EndGroup();
@@ -167,6 +168,21 @@ void DrawWork(App& app, const WorkRow& row, const std::string& chat) {
     draw->ChannelsMerge();
     ImGui::SetCursorPos(next);
     Space(2);
+}
+
+/// A conversation that only the person can move: since when, what it needs and what it said last.
+void DrawStuck(App& app, Conversation& tab) {
+    const std::string chat = app.chat.TabName(tab), last = tab.LastLine();
+    const std::string title = tab.Title().empty() ? "New conversation" : tab.Title();
+    DrawWork(app, WorkRow{chat + "/stuck", title, StuckText(tab) + (last.empty() ? "" : "\nIt said last: " + last), "", {}, false, true}, chat);
+    ImGui::PushID(chat.c_str());
+    ImGui::Indent(Px(kMark));
+    if (TextButton(icon::kPause, "Let it rest")) tab.LetRest();
+    NameItem("Let it rest: " + title);
+    Tooltip("The editor leaves it alone until you write to it");
+    ImGui::Unindent(Px(kMark));
+    ImGui::PopID();
+    Space(4);
 }
 
 void DrawWorkParts(App& app, const std::vector<WorkPart>& parts) {
@@ -213,7 +229,10 @@ void BoardPage::DrawAnswers(App& app, BoardItem& item) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (TextButton(icon::kX, "Close")) m_open.clear();
-    if (sends && hasText && isSettled) Answer(app, item, std::string(item.draft));
+    if (!sends || !hasText || !isSettled) return;
+    // Only a click opens a step.
+    if (item.isOfEditor && std::ranges::contains(item.options, item.draft)) return app.Notify(LogLevel::Warning, "Board", "Use the button for this answer");
+    Answer(app, item, std::string(item.draft));
 }
 
 void BoardPage::DrawItem(App& app, BoardItem& item, const std::string& key) {
@@ -281,12 +300,24 @@ void BoardPage::Draw(App& app) {
         if (part.own) named.push_back(part.own->title + ": " + part.own->text);
         if (part.own || !part.rows.empty()) work.push_back(std::move(part));
     }
-    for (const BoardPart* part : parts) queued += part->queue.size(), items += part->waiting.size();
+    std::vector<std::string> steps;
+    for (const BoardPart* part : parts) {
+        queued += part->queue.size(), items += part->waiting.size();
+        for (const BoardLine& line : part->steps) steps.push_back(line.text);
+    }
     const size_t waiting = app.board.Waiting(app);
-    m_state = std::format(R"("boardWaiting":{},"boardItems":{},"boardAgents":{},"boardWork":{},"boardQueue":{},"boardOpen":{})", waiting, items, named.size(), Json(named).dump(-1, ' ', false, Json::error_handler_t::replace), queued, Quoted(m_open));
+    const std::vector<Conversation*> stuck = Board::Stuck(app);
+    std::vector<std::string> still;
+    for (const Conversation* tab : stuck) still.push_back(tab->Title() + ": " + StuckText(*tab));
+    m_state = std::format(R"("boardWaiting":{},"boardItems":{},"boardAgents":{},"boardWork":{},"boardQueue":{},"boardOpen":{},"boardSteps":{},"boardStuck":{})", waiting, items, named.size(), Json(named).dump(-1, ' ', false, Json::error_handler_t::replace), queued, Quoted(m_open), Json(steps).dump(-1, ' ', false, Json::error_handler_t::replace), Json(still).dump(-1, ' ', false, Json::error_handler_t::replace));
     DrawButtons(app);
     Muted(std::format("{} at work · {} waiting for you · {} in the queue", named.size(), waiting, queued).c_str());
 
+    if (!stuck.empty()) {
+        Space(2);
+        Band(std::format("▲ STANDS STILL WITH WORK LEFT: {}", stuck.size()), color::kRed);
+        for (Conversation* tab : stuck) DrawStuck(app, *tab);
+    }
     if (items) {
         Space(2);
         if (waiting) Band(std::format("▲ WAITING FOR YOU: {}", waiting));
@@ -302,9 +333,9 @@ void BoardPage::Draw(App& app) {
         for (const BoardPart* part : parts)
             for (const std::string& each : part->queue) Entry(std::format("{}.", ++number).c_str(), each, color::kFaint, color::kText);
     }
-    if (std::ranges::any_of(parts, [](const BoardPart* part) { return !part->lines.empty(); })) Line();
-    for (const BoardPart* part : parts)
-        for (const BoardLine& line : part->lines) Entry(line.look == "good" ? "▼" : line.look.empty() ? "–" : "▲", line.text, TintOf(line.look), line.look.empty() ? color::kMuted : color::kText);
+    if (std::ranges::any_of(parts, [](const BoardPart* part) { return !part->steps.empty() || !part->lines.empty(); })) Line();
+    const auto draw = [](const BoardLine& line) { Entry(line.look == "good" ? "▼" : line.look.empty() ? "–" : "▲", line.text, TintOf(line.look), line.look.empty() ? color::kMuted : color::kText); };
+    for (const BoardPart* part : parts) std::ranges::for_each(part->steps, draw), std::ranges::for_each(part->lines, draw);
 
     ImGui::PopStyleVar();
     ImGui::EndChild();

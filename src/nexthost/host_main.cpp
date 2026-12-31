@@ -9,6 +9,7 @@
 #include "settings/settings.h"
 #include <cstdlib>
 #include <cwchar>
+#include <optional>
 #include <thread>
 #include <windows.h>
 
@@ -28,11 +29,16 @@
 ///   --idle <seconds>       how long it stays when nothing needs it
 ///   --break <file>         breaks for real when this file is there, for the report of it
 ///   --openrouter <address> stands for OpenRouter, on this computer
+///   --late <seconds>       the address for the models of others opens that much later
+///   --sign-in <key>        writes the start with Windows in this key of the registry, one under kChecksKey
+///   --router <address>     stands for the router of the person. A check without it has none
+///   --claude <file>        stands for Claude Code, for the assistant. A check without it has none
 namespace {
 
 namespace fs = std::filesystem;
 
 constexpr int kWrongUse = 2, kIsNotFirst = 3;
+constexpr std::wstring_view kChecksKey = L"Software\\NextEditor checks\\";
 constexpr DWORD kLooksForBreak = 50; // milliseconds
 
 struct Arguments {
@@ -41,7 +47,9 @@ struct Arguments {
     std::string crashReport, keeps;
     fs::path log, breaksAt;
     std::string openRouter = next::models::kOpenRouter;
+    std::optional<std::string> router;
     int modelsPort = -1;
+    double late = 0;
     bool isUnderstood = true;
 };
 
@@ -74,6 +82,10 @@ Arguments Parse() {
         else if (name == L"--break") arguments.breaksAt = fs::absolute(value);
         else if (name == L"--models") arguments.modelsPort = static_cast<int>(std::wcstoul(values[i], nullptr, 10) & 0xFFFF);
         else if (name == L"--openrouter") arguments.openRouter = text;
+        else if (name == L"--late") arguments.late = std::wcstod(values[i], nullptr);
+        else if (name == L"--sign-in") arguments.host.signIn = values[i];
+        else if (name == L"--router") arguments.router = text;
+        else if (name == L"--claude") arguments.host.claude = fs::absolute(value);
         else arguments.isUnderstood = false;
     }
     LocalFree(values);
@@ -101,14 +113,20 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (host.store.empty() && !isCheck) host.store = ofPerson;
     // A check never has to do with what the person has, not even by mistake.
     if (!arguments.isUnderstood || host.store.empty() || (isCheck && next::HostIdOf(host.store) == next::HostIdOf(ofPerson))) return kWrongUse;
+    if (!host.signIn.empty() && (!isCheck || !host.signIn.starts_with(kChecksKey))) return kWrongUse;
     // The key goes to another address only in a check, and there it is not the one of the person.
     if (arguments.openRouter != next::models::kOpenRouter && (!isCheck || !next::IsOwnComputer(arguments.openRouter))) return kWrongUse;
-    if (arguments.modelsPort >= 0) return next::models::RunAddress({host.store / "host/services/keys.dat", arguments.openRouter, static_cast<unsigned short>(arguments.modelsPort)});
+    if (arguments.router && (!isCheck || !next::IsOwnComputer(*arguments.router))) return kWrongUse;
+    if (!host.claude.empty() && !isCheck) return kWrongUse;
+    // Without a stand-in a check would ask the plans of the person.
+    const std::string router = arguments.router.value_or(isCheck ? "" : next::models::kRouter);
+    if (arguments.modelsPort >= 0 && isCheck && arguments.late > 0) Sleep(static_cast<DWORD>(arguments.late * 1000));
+    if (arguments.modelsPort >= 0) return next::models::RunAddress({host.store / "host/services/keys.dat", arguments.openRouter, router, static_cast<unsigned short>(arguments.modelsPort)});
     if (host.editor.empty()) host.editor = next::OwnProgram().parent_path() / "nexteditor.exe";
     if (!arguments.keeps.empty()) return next::keep::RunKeeper({arguments.keeps, host.store, host.editor, host.owner, host.idle});
 
     // They are of the window that started it, and what the host starts is not of that window.
-    for (const wchar_t* name : {L"NEXTEDITOR", L"NEXTEDITOR_SESSION", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
+    for (const wchar_t* name : {L"NEXTEDITOR", L"NEXTEDITOR_SESSION", L"NEXTEDITOR_CONVERSATION", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
     next::StartCrashReports(host.store / "reports", true);
     if (!PrepareSettings(arguments)) return kWrongUse;
     if (isCheck && !arguments.breaksAt.empty())
@@ -116,6 +134,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             for (std::error_code problem; !fs::exists(file, problem);) Sleep(kLooksForBreak);
             next::CrashOnPurpose("memory");
         }).detach();
+    host.forced = arguments.forced;
     // Never destroyed: threads that wait for a program may still use it while the process ends.
     auto* server = new next::HostServer(host, next::nexthost::BuildOf(next::OwnProgram()));
     return server->Run() ? EXIT_SUCCESS : kIsNotFirst;

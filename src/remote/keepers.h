@@ -16,5 +16,8 @@ std::optional<KeeperPlace> PlaceOfKeepers(const std::filesystem::path& store, un
 const std::string& OwnBirth();
 /// The window with this process and this start is another one, and it is still there.
 bool IsAnotherWindow(unsigned long process, const std::string& born);
+/// What this keeper has is for another window: the one with this process and this start is still there, or one that opened after it took
+/// that. The first window that asks here takes it, until it ends, so two that open at the same moment do not both take it.
+bool IsWithAnother(unsigned long process, const std::string& born, const std::string& keeper);
 
 } // namespace next

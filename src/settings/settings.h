@@ -47,7 +47,8 @@ struct SettingLayers {
 };
 
 /// Settings in three layers: the defaults, from a file that comes with the editor; those of the user, for every folder of
-/// this computer; and those of the open folder, which win over both.
+/// this computer; and those of the open folder, which win over both. A workspace file adds values between the last two, which
+/// are only read.
 ///
 /// The files hold only what differs. They are written when something changes, and read again
 /// when another program changes them.
@@ -59,6 +60,11 @@ public:
     void Declare(SettingSection section);
     /// Reads the files of the user and of the open folder. Call after all are declared. An empty path is none.
     void Open(const std::filesystem::path& userFile, const std::filesystem::path& folderFile);
+    /// Values for this project from its workspace file, as JSON. They count over those of the user and below those of the
+    /// folder. The file can be from somebody else, so a setting that is only of the user is left out. The log says so, with `name`.
+    void TakeWorkspace(const std::string& name, const std::string& text);
+    /// The same values as JSON, for another such file.
+    std::string WorkspaceText() const;
     /// Fixes a value until the editor closes, over all the layers, from "id=value". Returns false when it is not valid.
     bool Force(std::string_view assignment);
 
@@ -77,6 +83,8 @@ public:
     const SettingValue& Value(std::string_view id) const;
     /// The value that a layer sees: its own, or the one from below.
     const SettingValue& ValueIn(SettingLayer layer, const Setting& setting) const;
+    /// The value that the workspace file has for it, null when it has none.
+    const SettingValue* InWorkspace(const Setting& setting) const;
     SettingLayer Origin(std::string_view id) const;
 
     SettingValues& Of(SettingLayer layer) { return layer == SettingLayer::Project ? layers.project : layers.editor; }
@@ -112,6 +120,7 @@ private:
     std::vector<SettingSection> m_sections;
     SettingValues m_values;
     SettingValues m_forced;
+    SettingValues m_workspace;
     SettingLayers m_applied;
     File m_userFile;
     File m_folderFile;

@@ -5,13 +5,20 @@ Build first (zig build), then in this folder: python -m unittest test_kept_termi
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import threading
 import time
+from unittest import mock
 
+import editor
 from editor import FolderTest, command, connect, on_windows, wait_until
+import old_keeper
 from test_ceiling import is_running
-from test_update import UNSIZED, InstalledTest
+from test_kept_chat import open_two, process_of_keeper
+from test_terminal import LONG, NARROW, WIDE
+from test_update import NOT_COPIED, UNSIZED, InstalledTest
 
 # Says its number, counts up to 40 for some seconds, and stays.
 WORK = """
@@ -35,6 +42,8 @@ while True:
         print(f"\\x1b[2J\\x1b[Hprocess {os.getpid()}\\r\\ndrawn at {size[0]}", end="", flush=True)
     time.sleep(0.05)
 """
+# A terminal that comes back leaves the keys to the document.
+KEYS = "run panel.output", "run panel.terminal", "wait 5"
 LINES = [f"line {number}." for number in range(1, 41)]
 
 
@@ -101,6 +110,10 @@ class KeptTest(FolderTest):
         """What the next window has, with the panel open as before. The person closes it then."""
         return self.play(*steps, "state", extra=self.options(*options, keeps=keeps))[-1]
 
+    def look_at(self, *steps):
+        """The same, with what each "state" in the steps had."""
+        return self.play(*steps, extra=self.options())
+
 
 class KeptTerminalTest(KeptTest):
     def test_a_command_goes_on_when_the_window_falls_and_ends_with_the_next(self):
@@ -152,6 +165,56 @@ class KeptTerminalTest(KeptTest):
         self.assertIn("What ran here ended with the program that kept it", after["shellNotice"])
         self.assertIn("work is over", after["shell"])
 
+    def test_a_keeper_that_falls_while_the_window_looks_on_ends_only_its_own_terminal(self):
+        def end():
+            kept = wait_until(lambda: len(self.saved().get("list", [])) == 2 and "line 3." in json.dumps(self.saved()["list"][1]) and self.saved()["list"], 40, "the two did not begin")
+            os.kill(process_of_keeper(kept[0]["keeper"]), 9)
+        ends = threading.Thread(target=end)
+        ends.start()
+        self.addCleanup(ends.join)
+        two = *self.python("work.py 0"), "until work is over", *self.python("work.py 0.3"), "until line 3."
+        fell, on, typed = self.play(*two, 'click "bottom/Command Prompt:1"', "until is not here any more", "state", 'click "bottom/Command Prompt:2"', "until work is over", "state", "run terminal.new", "until >", "type echo said", "key enter", r"until \nsaid", "state", extra=self.options())
+        self.assertIn("The program that holds it ended", fell["shellProblem"])
+        self.assertIn("work is over", fell["shell"])
+        self.assertEqual((self.lines(on), on["shellNotice"], on["shellProblem"], typed["shellProblem"]), (LINES, "", "", ""))
+
+    def test_long_lines_with_three_sizes(self):
+        window, _ = self.window(*self.typed(f"echo {LONG}"), f"until \\n{LONG}", "wait 20", *NARROW, "wait 90")
+        wait_until(lambda: self.saved().get("born"), 20, "the window did not save its terminal")
+        self.end(window)
+        back, wide, typed = self.look_at("until >", "wait 60", "state", *WIDE, "state", *KEYS, "type echo said", "key enter", r"until \nsaid", "wait 20", "state")
+        for state in (back, wide, typed):
+            rows = "".join(row.rstrip() for row in state["shell"].split("\n"))
+            self.assertEqual((rows.count(LONG), rows.count("001-")), (2, 2), "the command and its answer are there once each")
+
+    def test_two_windows_that_open_at_once_after_a_fall_have_one_program(self):
+        window, process = self.begin("work.py 0.2")
+        self.end(window)
+        states = open_two(self, "work is over", extra=self.options())
+        self.assertEqual((sorted("work is over" in each["shell"] for each in states), [each["shellNotice"] + each["shellProblem"] for each in states], is_running(process)), ([False, True], ["", ""], True))
+
+    def test_a_window_that_the_keeper_refuses_offers_to_end_the_program(self):
+        window, process = self.begin("work.py 0", "until work is over")
+        self.end(window)
+        other = self.place / "other/bin"  # the same editor, and not the one that started the keeper
+        shutil.copytree(editor.PROGRAM.parent, other, ignore=NOT_COPIED)
+        with mock.patch("editor.PROGRAM", other / editor.PROGRAM.name):
+            asks, left = self.look_at("until What ran here still runs", "until >", "state", 'click "End what still runs"', "until was ended", "state")
+        self.assertIn("work is over", asks["shell"])
+        self.assertEqual((asks["shellProblem"], left["shellProblem"]), ("", ""))
+        self.ends(process)
+
+    def test_the_keeper_of_an_editor_of_before(self):
+        window, process = self.begin("work.py 0", "until work is over")
+        self.end(window)
+        self.end_owner()
+        self.ends(process)
+        self.owner = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        old = old_keeper.start(self, self.saved()["list"][0]["keeper"])
+        back = self.look(f"until {old_keeper.OLD}", "wait 30", *KEYS, "type typed there", "until typed there")
+        self.assertEqual((back["shellNotice"], back["shellProblem"], back["shell"].count(old_keeper.OLD)), ("", "", 1))
+        self.assertEqual(old.wait(20), 0, "the person closed the window, and the keeper was not told")
+
     def test_a_program_that_the_keeper_refuses_has_a_terminal_without_one(self):
         # The Command Prompt is in this folder, and a keeper starts no program out of the folder of its project.
         windows = str(Path(os.environ["SYSTEMROOT"]).resolve()).replace("\\", "/")  # with its letters as they are on the disk
@@ -161,6 +224,15 @@ class KeptTerminalTest(KeptTest):
         time.sleep(1.5)
         self.assertNotIn("born", self.saved())
         self.end(window)
+
+    def test_what_is_typed_while_the_keeper_refuses_is_not_lost(self):
+        tools = self.folder / "tools"  # a keeper starts no program out of the folder of its project
+        tools.mkdir()
+        shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32/cmd.exe", tools)
+        with mock.patch.dict(os.environ, {"PATH": f"{tools};{os.environ['PATH']}"}):
+            typed, done = self.look_at("run terminal.new", "wait 2", "type echo said", "key enter", "state", "until because nothing keeps it", r"until \nsaid", "wait 20", "state")
+        self.assertNotIn(">", typed["shell"], "the shell was there before it was typed, so this shows nothing")
+        self.assertEqual((done["shell"].count("\nsaid"), done["shellNotice"], done["shellProblem"]), (1, "", ""))
 
     def test_without_the_setting_there_is_no_keeper(self):
         state = self.look(*self.typed("echo said"), r"until \nsaid", "wait 80", keeps="false")

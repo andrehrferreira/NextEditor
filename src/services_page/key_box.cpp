@@ -55,9 +55,9 @@ void ServiceKeyBox::Send(App& app) {
     const std::string sealed = Seal(open);
     if (sealed.empty()) return void(m_said->problem = "Windows could not encrypt the key, so it was not sent");
     m_said->isWaiting = true, m_said->problem.clear();
-    // Without the host, the program of the conversations with OpenRouter keeps that key, in the same file.
-    if (m_service == kOpenRouterAccount && !GetSettings().On("host.enabled"))
-        return app.chat.shared.others.SetKey(HexOf(sealed), [said = m_said](const std::string& problem) { said->isWaiting = false, said->isDone = problem.empty(), said->problem = problem; });
+    // Without the host, the program of the conversations with other models keeps that key, in the same file.
+    if ((m_service == kOpenRouterAccount || m_service == kRouterAccount) && !GetSettings().On("host.enabled"))
+        return app.chat.shared.others.SetKey(m_service, HexOf(sealed), [said = m_said](const std::string& problem) { said->isWaiting = false, said->isDone = problem.empty(), said->problem = problem; });
     app.link.Ask("services.key", {{"service", m_service}, {"sealed", HexOf(sealed)}}, [said = m_said](const Json&, const std::string& problem) {
         said->isWaiting = false, said->isDone = problem.empty(), said->problem = problem;
     });

@@ -29,6 +29,13 @@ struct Arguments {
     fs::path app;
     /// Folder with the new build. Empty opens the same one again.
     fs::path from;
+    /// The MSI of a release, in the place of `from`, and the folder for a copy of the editor of before.
+    fs::path msi;
+    fs::path keep;
+    /// The folder of the download. No window cleans it or downloads into it while this program runs.
+    fs::path release;
+    /// What installs the MSI. Another program only in a check.
+    fs::path installer;
     /// The program to open when there is no `app`.
     fs::path program;
     /// The editor that asked, and the folder that is open in it.
@@ -51,6 +58,10 @@ Arguments Parse() {
         const std::u8string text = value.u8string();
         if (name == L"--app") arguments.app = value;
         else if (name == L"--from") arguments.from = value;
+        else if (name == L"--msi") arguments.msi = value;
+        else if (name == L"--keep") arguments.keep = value;
+        else if (name == L"--installer") arguments.installer = value;
+        else if (name == L"--release") arguments.release = value;
         else if (name == L"--program") arguments.program = value;
         else if (name == L"--editor") arguments.editor = std::wcstoul(values[i + 1], nullptr, 10);
         else if (name == L"--folder") arguments.folder = next::PathText(value);
@@ -171,6 +182,27 @@ std::string Swap(const fs::path& app) {
     return failed;
 }
 
+/// Lets Windows Installer put the new version in place. It puts the old one back by itself when it fails.
+std::string Install(const Arguments& arguments) {
+    wchar_t system[MAX_PATH] = {};
+    GetSystemDirectoryW(system, MAX_PATH);
+    const fs::path installer = arguments.installer.empty() ? fs::path(system) / "msiexec.exe" : arguments.installer;
+    fs::path msi = arguments.msi;
+    // Not CommandLineOf: msiexec does not read a switch that is in quotes, and ends with 1639, "invalid command line".
+    std::wstring command = std::format(L"\"{}\" /i \"{}\" {} /norestart", installer.wstring(), msi.make_preferred().wstring(), arguments.isQuiet ? L"/qn" : L"/passive");
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(installer.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, installer.root_path().c_str(), &startup, &process)) return "Windows Installer did not start: " + LastError();
+    WaitForSingleObject(process.hProcess, INFINITE); // to end it in the middle would leave half of an editor
+    DWORD code = 0;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    const bool isDone = code == ERROR_SUCCESS || code == ERROR_SUCCESS_REBOOT_REQUIRED;
+    return isDone ? "" : std::format("Windows Installer did not install the new version, and ended with the code {}", code);
+}
+
 /// Opens the editor in a folder and waits until it says that its window is ready. Returns why it is not.
 std::string OpenAndWait(const fs::path& program, std::vector<std::string> arguments) {
     const std::string name = std::format("NextEditorReady-{}", GetCurrentProcessId());
@@ -228,8 +260,14 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
     // The new build is copied before anything closes, so that the person waits only for the move.
     std::string problem;
-    const bool hasNew = !arguments.app.empty() && !arguments.from.empty();
-    if (hasNew) {
+    const bool hasNew = !arguments.app.empty() && (!arguments.from.empty() || !arguments.msi.empty());
+    std::optional<next::FileTurn> turn;
+    if (!arguments.release.empty()) turn.emplace(arguments.release, 5000);
+    if (turn && !turn->IsMine()) {
+        problem = "another window changes the download";
+    } else if (hasNew && !arguments.msi.empty()) {
+        if (const std::string wrong = CopyFolder(arguments.app / next::kCurrentFolder, arguments.keep); !wrong.empty()) problem = "the editor of now could not be kept: " + wrong;
+    } else if (hasNew) {
         std::error_code failed;
         fs::remove_all(arguments.app / "next", failed);
         if (const std::string wrong = CopyFolder(arguments.from, arguments.app / "next"); !wrong.empty()) problem = "the new build could not be copied: " + wrong;
@@ -245,7 +283,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (problem.empty() && !isClosed) problem = "a window of the editor did not close in time";
 
     const bool isSwapped = hasNew && problem.empty();
-    if (isSwapped) problem = Swap(arguments.app);
+    if (isSwapped) problem = arguments.msi.empty() ? Swap(arguments.app) : Install(arguments);
 
     // The one that asked comes last, because the last one to open is in front of the others and has the keyboard.
     std::vector<std::string> folders;
@@ -257,14 +295,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // With --ready, which also tells an agent that was working to go on.
     const auto open = [&](size_t i) { return OpenAndWait(program, ArgumentsFor(arguments, folders[i], i + 1 == folders.size() ? problem : "")); };
 
+    const fs::path before = arguments.msi.empty() ? arguments.app / "previous" : arguments.keep;
     std::string failed = folders.empty() ? "" : open(0);
-    if (!failed.empty() && isSwapped && problem.empty() && fs::exists(arguments.app / "previous")) {
+    if (!failed.empty() && isSwapped && problem.empty() && fs::exists(before)) {
         problem = "The new build was taken out, because " + failed;
         std::error_code ignored;
         const fs::path current = arguments.app / next::kCurrentFolder, broken = arguments.app / "failed";
         fs::remove_all(broken, ignored);
         failed = Move(current, broken);
-        if (failed.empty()) failed = Move(arguments.app / "previous", current);
+        if (failed.empty() && arguments.msi.empty()) failed = Move(before, current);
+        else if (failed.empty()) failed = CopyFolder(before, current); // it can be on another disk
         if (failed.empty()) failed = open(0);
     }
     for (size_t i = 1; i < folders.size(); ++i)

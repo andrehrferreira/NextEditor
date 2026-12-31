@@ -14,6 +14,8 @@ namespace {
 constexpr double kMinute = 60'000;
 /// Claude Code takes no smaller window.
 constexpr int64_t kLeastWindow = 100'000;
+/// And no larger one.
+constexpr int64_t kMostWindow = 1'000'000;
 
 /// A setting in thousands of tokens.
 int64_t ThousandsOf(std::string_view id) { return static_cast<int64_t>(GetSettings().Number(id)) * 1000; }
@@ -22,14 +24,11 @@ int64_t ThousandsOf(std::string_view id) { return static_cast<int64_t>(GetSettin
 
 int64_t HandOverAt() { return ThousandsOf("agent.hand-over-at"); }
 
-int64_t CompactAt() {
-    const int64_t window = ThousandsOf("agent.compact-at");
+int64_t CompactAt(int64_t room) {
+    int64_t window = ThousandsOf("agent.compact-at");
+    if (room > 0) window = std::min(window > 0 ? window : kMostWindow, room);
     return window > 0 ? std::max(window, kLeastWindow) : 0;
 }
-
-int64_t WarnAt() { return ThousandsOf("agent.warn-at"); }
-
-int64_t FreshAt() { return ThousandsOf("agent.fresh-at"); }
 
 std::filesystem::path ModelCounts() {
     const std::filesystem::path& settings = GetSettings().Path(SettingLayer::Editor);

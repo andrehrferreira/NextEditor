@@ -1,8 +1,10 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
@@ -22,10 +24,14 @@ struct WaitingProgram {
     void* thread = nullptr;
     void* input = nullptr;
     void* output = nullptr;
+    /// Only from CreateWaitingApart. In the others the errors come with the output.
+    void* errors = nullptr;
     unsigned long id = 0;
     unsigned long problem = 0;
 };
 WaitingProgram CreateWaiting(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables);
+/// The same with its errors apart from its output. It ends with the editor from its first moment on.
+WaitingProgram CreateWaitingApart(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables);
 
 /// A program started by the editor: an agent, a script or a plugin. It lives in a process of its own, so a crash or an
 /// endless loop there never reaches the editor. Windows ends it when the editor ends, however the editor ends.
@@ -36,8 +42,8 @@ public:
     ChildProcess(ChildProcess&&) noexcept;
     ChildProcess& operator=(ChildProcess&&) noexcept;
 
-    /// The program runs in "folder", or in the one of the editor when it is empty. The same for its variables, which
-    /// Windows takes as NAME=value, each one ended by a zero. `hold` puts it in the job that ends it, before it runs.
+    /// The program runs in "folder", or in the one of the editor when it is empty. Without variables it gets OwnVariables.
+    /// Windows takes them as NAME=value, each one ended by a zero. `hold` puts it in the job that ends it, before it runs.
     bool Start(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder = {}, const std::wstring& variables = {}, void (*hold)(void* process) = EndWithEditor);
     /// The same, and what the program starts is ended together with it by Kill, such as the hooks of a git push.
     bool StartWithChildren(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder = {}, const std::wstring& variables = {});
@@ -77,9 +83,17 @@ struct ProgramResult {
     /// It was ended because it said too much.
     bool isTooLong = false;
 };
-/// Variables for Start and RunProgram: those of the editor without the ones with these names, and then these, as NAME=value.
+using GivenVariables = std::vector<std::pair<std::wstring, std::wstring>>;
+/// Variables that everything started from now on gets besides those of this program, in place of the ones with the same name. `find`
+/// makes them on another thread, because it may ask a disk that sleeps. What starts meanwhile waits for it, for all of them
+/// together no longer than 3 seconds, and then starts without them. While it has something, it is asked again before each program,
+/// with what it made last, because a disk can go away.
+void GiveVariables(std::function<GivenVariables(const GivenVariables& before)> find);
+/// The variables of this program, with the given ones.
+std::wstring OwnVariables();
+/// Variables for Start and RunProgram: OwnVariables without the ones with these names, and then these, as NAME=value.
 std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::vector<std::wstring>& more);
-/// Runs a program without a window until it ends. Not on the thread of the interface. Its variables are those of the editor,
+/// Runs a program without a window until it ends. Not on the thread of the interface. Its variables are OwnVariables,
 /// or these when there are some, as Start takes them. One that says more than `mostOutput` bytes is ended, 0 is as much as it wants.
 ProgramResult RunProgram(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::string& input = {}, const std::wstring& variables = {}, size_t mostOutput = 0);
 
@@ -100,8 +114,8 @@ void* OpenApart(const std::filesystem::path& program, const std::vector<std::str
 std::filesystem::path OwnProgram();
 unsigned long OwnId();
 /// While the person uses the editor, Windows serves this process before the usual ones and at full speed, so that a build that
-/// takes every processor does not stop the typing. Said again each second, because other programs that watch over the
-/// computer change it. To call in every frame.
+/// takes every processor does not stop the typing. Behind another window it is a usual one, and not in the economy of Windows.
+/// Said again each second, because other programs that watch over the computer change it. To call in every frame.
 void ComeFirst(bool isInUse);
 /// This thread comes after the usual ones from now on, so that the window goes first.
 void WorkBehindTheWindow();

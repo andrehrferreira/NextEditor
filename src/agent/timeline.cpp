@@ -2,6 +2,7 @@
 #include "agent/accounts.h"
 #include "agent/claude_link.h"
 #include "agent/relay.h"
+#include "agent/work.h"
 #include <algorithm>
 #include <format>
 #include <optional>
@@ -19,6 +20,8 @@ constexpr std::string_view kHidden[] = {"<system-reminder>", "<ide_", "<local-co
 constexpr std::string_view kInterrupted = "[Request interrupted by user";
 /// The seconds in which Claude Code wakes an agent whose command ended. It takes 0.1, and its row stays as long.
 constexpr int64_t kWakesIn = 2;
+/// Seconds without a sign of an agent before its row says so, and before it says so in the colour of a warning.
+constexpr int64_t kStillAfter = 120, kStillLong = 600;
 
 /// What is between <name> and </name>, empty when it is not there.
 std::string Between(const std::string& text, const std::string& name) {
@@ -44,7 +47,7 @@ bool IsOfClaudeCode(const Json& message) { return FlagOf(message, "isMeta") || F
 std::string SenderOf(const Json& message, const std::string& text) {
     const Json& origin = PartOf(message, "origin");
     std::string kind = TextOf(origin, "kind");
-    constexpr std::string_view kOthers[] = {"Another Claude session", "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
+    constexpr std::string_view kOthers[] = {"Another Claude session", kFromAgent, kFromOwnAgent, kFromParent, "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
     const bool isOther = kind == "peer" || std::ranges::any_of(kOthers, [&](std::string_view start) { return text.starts_with(start); });
     if (const size_t at = text.find("<agent-message from=\""); isOther && at != std::string::npos) {
         const size_t from = at + std::string_view("<agent-message from=\"").size();
@@ -94,11 +97,12 @@ ChatEntry* FindIn(std::vector<ChatEntry>& entries, const std::string& id) {
 }
 
 /// What the agents that still work do is left alone.
-void Finish(std::vector<ChatEntry>& entries, const std::vector<RunningAgent>& agents) {
+void Finish(std::vector<ChatEntry>& entries, const std::vector<RunningAgent>& agents, const std::vector<const BackgroundTask*>& tasks) {
     for (ChatEntry& entry : entries) {
         if (entry.isLive) entry.isLive = false, ++entry.revision;
         if (entry.kind != Kind::Tool || std::ranges::contains(agents, entry.tool.id, &RunningAgent::tool)) continue;
-        Finish(entry.tool.steps, agents);
+        if (std::ranges::any_of(tasks, [&](const BackgroundTask* task) { return !task->ended && task->tool == entry.tool.id; })) continue;
+        Finish(entry.tool.steps, agents, tasks);
         const State state = entry.tool.state;
         if (state == State::Writing || state == State::Working || state == State::Asking) entry.tool.state = State::Refused, ++entry.revision;
     }
@@ -123,11 +127,33 @@ void AddOrder(ToolUse& tool, const std::string& order) {
 
 bool IsOfAgent(const ToolUse& tool) { return tool.name == "Agent" || tool.name == "Task" || !tool.agent.empty(); }
 
+bool IsInStep(const ToolUse& tool) {
+    return std::ranges::any_of(tool.steps, [](const ChatEntry& step) { return step.kind == ChatEntry::Kind::Tool && step.tool.state == ToolUse::State::Working; });
+}
+
+std::string StillText(const RunningAgent& agent, const ToolUse* tool) {
+    const int64_t still = TaskClock() - agent.moved;
+    if (still <= kStillAfter || !agent.tellsMoves || agent.isWaiting || agent.isStopping || (tool && IsInStep(*tool))) return "";
+    return std::format("no sign for {} min", still / 60);
+}
+
+bool IsStillLong(const RunningAgent& agent) { return TaskClock() - agent.moved > kStillLong; }
+
 std::string AgentNameOf(const ToolUse& tool) {
     if (!tool.agent.empty()) return tool.agent;
     for (const char* name : {"name", "description", "subagent_type"})
         if (std::string text = TextOf(tool.input, name); !text.empty()) return text;
     return "Agent";
+}
+
+std::string ReportText(const std::string& relayed) {
+    constexpr std::string_view kOpen = "<result>", kClose = "</result>";
+    if (!relayed.contains("<task-notification>")) return relayed;
+    // The answer of an agent can have the end of the frame in it, and the last one is that of Claude Code.
+    const size_t from = relayed.find(kOpen), to = relayed.rfind(kClose);
+    std::string report = from == std::string::npos || to == std::string::npos || to < from ? "" : relayed.substr(from + kOpen.size(), to - from - kOpen.size());
+    if (report.find_first_not_of(" \r\n\t") == std::string::npos) report = Between(relayed, "summary");
+    return report.empty() ? relayed : report;
 }
 
 std::string AnswerText(const Json& content) {
@@ -158,8 +184,26 @@ int64_t Timeline::ContextOf(const std::string& tool) const {
     return found == m_tokens.end() ? 0 : found->second.Context();
 }
 
+void Timeline::SetMoved(const std::string& tool, const std::string& task) {
+    for (RunningAgent& agent : m_agents)
+        if ((!tool.empty() && agent.tool == tool) || (!task.empty() && agent.task == task)) agent.moved = TaskClock();
+}
+
 void Timeline::CountTokens(const std::string& tool, const Json& message) {
+    SetMoved(tool, "");
     if (PartOf(message, "usage").is_object()) m_tokens[tool].Take(TextOf(message, "id"), PartOf(message, "usage"));
+}
+
+const ChatEntry* Timeline::AgentOf(const std::string& tool) const {
+    const auto find = [&](const auto& self, const std::vector<ChatEntry>& entries, const ChatEntry* agent) -> std::optional<const ChatEntry*> {
+        for (const ChatEntry& entry : entries) {
+            if (entry.kind != Kind::Tool) continue;
+            if (entry.tool.id == tool) return agent;
+            if (const auto found = self(self, entry.tool.steps, IsOfAgent(entry.tool) ? &entry : agent)) return found;
+        }
+        return std::nullopt;
+    };
+    return tool.empty() ? nullptr : find(find, m_entries, nullptr).value_or(nullptr);
 }
 
 ChatEntry* Timeline::FindTool(const std::string& id) { return id.empty() ? nullptr : FindIn(m_entries, id); }
@@ -185,7 +229,7 @@ std::vector<ChatEntry>& Timeline::PlaceOf(const Json& message) {
 
 // ─── The answer while it is written ─────────────────────────────────────────
 
-void Timeline::TakePiece(const Json& event) {
+void Timeline::TakePiece(const Json& event, int64_t now) {
     const std::string type = TextOf(event, "type");
     const int index = static_cast<int>(NumberOf(event, "index"));
     if (type == "message_start") {
@@ -201,7 +245,7 @@ void Timeline::TakePiece(const Json& event) {
         ChatEntry& entry = Add(kind == "text" ? Kind::Text : kind == "thinking" ? Kind::Thinking : Kind::Tool, "");
         entry.isLive = true;
         entry.tool.id = TextOf(block, "id"), entry.tool.name = TextOf(block, "name");
-        entry.tool.started = Now();
+        entry.time = entry.tool.started = now;
         m_live.emplace_back(index, m_entries.size() - 1);
         return;
     }
@@ -216,7 +260,7 @@ void Timeline::TakePiece(const Json& event) {
     const Json& delta = PartOf(event, "delta");
     entry.text += TextOf(delta, "text") + TextOf(delta, "thinking");
     entry.tool.arriving += TextOf(delta, "partial_json");
-    entry.seconds = static_cast<double>(Now() - entry.time);
+    entry.seconds = entry.time ? static_cast<double>(now - entry.time) : 0;
     ++entry.revision;
 }
 
@@ -252,7 +296,7 @@ void Timeline::TakeAssistant(const Json& message, std::vector<ChatEntry>& place,
             entry.tool.input = PartOf(part, "input").is_object() ? PartOf(part, "input") : Json::object();
             entry.tool.arriving.clear();
             if (entry.tool.state == State::Writing) entry.tool.state = State::Working;
-            if (!entry.tool.started) entry.tool.started = Now();
+            if (!entry.tool.started && !message.contains("past_time")) entry.tool.started = Now();
             news.didSomething = true;
         }
     }
@@ -284,6 +328,7 @@ void Timeline::TakeResult(const Json& part, const Json& message, News& news) {
 }
 
 void Timeline::FollowTodos(const ToolUse& tool) {
+    if (tool.name == "TodoWrite" || tool.name == "TaskCreate" || tool.name == "TaskUpdate") ++m_todoChanges;
     if (tool.name == "TodoWrite") {
         m_todos.clear();
         for (const Json& each : PartOf(tool.input, "todos")) m_todos.push_back({"", TextOf(each, "content"), StateNamed(TextOf(each, "status"))});
@@ -311,7 +356,7 @@ struct Written {
     std::vector<Attachment> attachments;
 
     void Take(const std::string& piece) {
-        if (piece.starts_with(kSeenStart) || piece == kGoOn || piece.starts_with(kAfterRestart) || std::ranges::any_of(kHidden, [&](std::string_view start) { return piece.starts_with(start); })) return;
+        if (piece.starts_with(kSeenStart) || piece == kGoOn || piece.starts_with(kAfterRestart) || piece.starts_with(kWorkStart) || std::ranges::any_of(kHidden, [&](std::string_view start) { return piece.starts_with(start); })) return;
         if (piece.starts_with(kHandoffStart)) return void(attachments.push_back({Attachment::Kind::Text, "What was said before", piece, "", ""}));
         if (!piece.starts_with(kContextStart)) return void(text += (text.empty() ? "" : "\n") + piece);
         if (const auto context = ReadContext(piece)) attachments.push_back({Attachment::Kind::Text, context->first, context->second, "", ""});
@@ -340,11 +385,11 @@ void Timeline::TakePerson(const Json& message, const Json& whole) {
         bool hasRelayed = false;
         for (const Json& part : whole) {
             const std::string text = TextOf(part, "text");
-            if (!text.starts_with(kFromWindow)) continue;
+            if (!IsRelayed(text)) continue;
             ChatEntry& entry = Add(Kind::Relayed, SentText(text));
             entry.id = id, entry.from = SenderOf(Json::object(), text), hasRelayed = true;
         }
-        if (hasRelayed) content.erase(std::remove_if(content.begin(), content.end(), [](const Json& part) { return TextOf(part, "text").starts_with(kFromWindow); }), content.end());
+        if (hasRelayed) content.erase(std::remove_if(content.begin(), content.end(), [](const Json& part) { return IsRelayed(TextOf(part, "text")); }), content.end());
         if (content.empty()) return;
     }
     const std::string all = AllText(content);
@@ -352,7 +397,11 @@ void Timeline::TakePerson(const Json& message, const Json& whole) {
         ChatEntry& entry = Add(Kind::Relayed, SentText(all));
         entry.id = id, entry.from = std::move(from);
     };
-    if (std::string from = SenderOf(message, all); !from.empty()) return relay(std::move(from));
+    if (std::string from = SenderOf(message, all); !from.empty()) {
+        // "Task" does not say which one, and with many agents each answer would look the same.
+        const ChatEntry* agent = from == "Task" ? FindTool(BegunBy(Between(all.substr(0, all.find("<result>")), "tool-use-id"))) : nullptr;
+        return relay(agent && IsOfAgent(agent->tool) ? AgentNameOf(agent->tool) : std::move(from));
+    }
     if (IsOfClaudeCode(message)) return;
     Written written = ReadWritten(content);
     std::string& text = written.text;
@@ -396,7 +445,7 @@ void Timeline::EndAgents(EndOf endOf) {
     std::erase_if(m_agents, [&](const RunningAgent& agent) { return std::ranges::contains(gone, agent.task); });
 }
 
-bool Timeline::HasAgentAtWork() const { return !std::ranges::all_of(m_agents, &RunningAgent::isWaiting); }
+bool Timeline::HasAgentAtWork() const { return std::ranges::any_of(m_agents, [](const RunningAgent& agent) { return !agent.isWaiting && agent.canStop; }); }
 
 std::string Timeline::WaitOf(const std::string& agent) const {
     if (const BackgroundTask* job = m_background.WorkOf(agent)) return job->about.empty() ? "Waits for its job" : "Waits for its job: " + job->about;
@@ -423,7 +472,7 @@ void Timeline::TakeAgent(const Json& message, const std::string& subtype, bool i
     const auto isIt = [&](const EndedAgent& ended) { return ended.agent.task == task; };
     if (isOver) {
         const std::string said = TextOf(message, "status"), status = said.empty() ? TextOf(PartOf(message, "patch"), "status") : said;
-        const End end = status == "failed" ? End::Failed : status == "stopped" || status == "killed" ? End::Stopped : End::Done;
+        const End end = status == "failed" ? End::Failed : status == "stopped" || status == "killed" ? End::Stopped : status == "ended" ? End::Ended : End::Done;
         EndAgents([&](const RunningAgent& agent) { return agent.task == task ? std::optional(end) : std::nullopt; });
         for (EndedAgent& ended : m_ended)
             if (isIt(ended)) ended.end = end; // that it ended can come before how
@@ -441,7 +490,8 @@ void Timeline::TakeAgent(const Json& message, const std::string& subtype, bool i
         const Json input = entry ? entry->tool.input : Json::object();
         std::erase_if(m_ended, isIt);
         RunningAgent& made = agent == m_agents.end() ? m_agents.emplace_back() : (*agent = {}); // one that waited keeps its place
-        made.task = task, made.tool = begun, made.started = Now(), made.owner = TextOf(message, "parent_task_id");
+        made.task = task, made.tool = begun, made.started = Now(), made.moved = TaskClock(), made.owner = TextOf(message, "parent_task_id");
+        made.canStop = !FlagOf(message, "cannot_stop"), made.tellsMoves = made.canStop || FlagOf(message, "tells_moves");
         made.about = TextOf(input, "description").empty() ? told : TextOf(input, "description");
         made.kind = TextOf(message, "subagent_type").empty() ? TextOf(input, "subagent_type") : TextOf(message, "subagent_type");
         // A message to it has no name in its input, only the words that Claude Code tells.
@@ -451,6 +501,7 @@ void Timeline::TakeAgent(const Json& message, const std::string& subtype, bool i
         agent = m_agents.begin() + (&made - m_agents.data());
     }
     if (agent == m_agents.end()) return;
+    agent->moved = TaskClock();
     agent->isBackground |= FlagOf(message, "is_backgrounded") || FlagOf(PartOf(message, "patch"), "is_backgrounded");
     if (subtype != "task_progress") return;
     const std::string summary = TextOf(message, "summary");
@@ -466,7 +517,11 @@ void Timeline::TakeTask(const Json& message, const std::string& subtype) {
     for (ChatEntry& each : m_entries)
         if (!entry && each.kind == Kind::Tool && !task.empty() && each.tool.task == task) entry = &each;
     if (!entry) return;
-    entry->tool.task = isOver ? "" : task;
+    entry->tool.task = isOver || FlagOf(message, "cannot_stop") ? "" : task;
+    if (isOver && FlagOf(message, "cannot_stop") && entry->tool.state == State::Working) { // Kimi gives no result of what ends after its turn
+        const std::string end = TextOf(message, "status");
+        entry->tool.state = end == "failed" ? State::Failed : end == "stopped" ? State::Refused : State::Done;
+    }
     if (const std::string said = TextOf(message, isOver ? "summary" : "description"); !said.empty()) entry->tool.progress = said;
     ++entry->revision;
 }
@@ -491,11 +546,15 @@ Timeline::News Timeline::Take(const Json& message, bool isPast) {
     News news;
     const std::string type = TextOf(message, "type");
     const bool isInner = !TextOf(message, "parent_tool_use_id").empty();
+    const size_t before = m_entries.size();
+    // What another maker says again of a conversation that it opens. Without a time the entry has none.
+    const bool isRepeated = message.contains("past_time");
+    const auto repeated = static_cast<int64_t>(NumberOf(message, "past_time"));
     if (type == "stream_event") {
-        if (!isInner) TakePiece(PartOf(message, "event"));
+        if (!isInner) TakePiece(PartOf(message, "event"), isRepeated ? repeated : Now());
         return news;
     }
-    const size_t before = m_entries.size();
+    if (isInner) SetMoved(BegunBy(TextOf(message, "parent_tool_use_id")), "");
     if (type == "assistant") {
         CountTokens(BegunBy(TextOf(message, "parent_tool_use_id")), PartOf(message, "message"));
         TakeAssistant(message, PlaceOf(message), news);
@@ -507,6 +566,8 @@ Timeline::News Timeline::Take(const Json& message, bool isPast) {
         m_background.Take(message, find, TaskClock());
         FollowWaiting();
     }
+    if (isRepeated)
+        for (size_t i = before; i < m_entries.size(); ++i) m_entries[i].time = m_entries[i].tool.started = repeated;
     if (const int64_t time = isPast ? TimeOf(TextOf(message, "timestamp")) : 0)
         for (size_t i = before; i < m_entries.size(); ++i) m_entries[i].time = m_entries[i].tool.started = time;
     if ((type == "assistant" || type == "user") && !isInner)
@@ -522,12 +583,13 @@ void Timeline::EndTurn() {
         if (agent.isBackground || (entry && entry->tool.state == State::Done)) return std::nullopt;
         return entry && entry->tool.state == State::Failed ? End::Failed : End::Stopped;
     });
-    Finish(m_entries, m_agents);
+    Finish(m_entries, m_agents, m_background.Shown());
 }
 
 std::vector<LostAgent> Timeline::EndProcess() {
     std::vector<LostAgent> lost;
-    for (const RunningAgent& agent : m_agents) lost.push_back({agent.name, agent.task});
+    for (const RunningAgent& agent : m_agents)
+        if (agent.ComesAlong()) lost.push_back({agent.name, agent.task});
     EndAgents([](const RunningAgent&) { return std::optional(End::Stopped); });
     m_background.Clear();
     ForgetTasks(m_entries);

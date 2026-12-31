@@ -63,20 +63,29 @@ What the editor does by itself:
 | When | What |
 |------|------|
 | Always | Shows the size of the conversation beside the message box, and what the next step costs only for reading it: 5% of the size. In a narrow panel the cost goes first and then the size |
-| Above `agent.warn-at`, 120 thousand | When it does not work, a card over the message box: begin afresh, or not now. After a "not now" it comes back when the conversation grew by a third. Nothing is written to the model, so it costs nothing |
-| Before `agent.compact-at`, 200 thousand | Claude Code sums the conversation up. The editor gives it the number as [`autoCompactWindow`](https://code.claude.com/docs/en/model-config) in `--settings`, so it wins over the files of the person, and it counts for the agents too. See below |
-| The person comes back after the cache ended, with more than 100 thousand | Offers to begin afresh from the journal, because the next message pays for all of it as new. The cache of a main conversation lasts [1 hour in a plan](https://code.claude.com/docs/en/prompt-caching), and that of an agent 5 minutes |
-| A task ends and another begins | Offers a new conversation with the summary of the journal |
+| At about 497 thousand, 33 thousand before `agent.compact-at`, 530 thousand | Claude Code sums the conversation up and goes on in the same tab, by itself. The editor gives it the number as [`autoCompactWindow`](https://code.claude.com/docs/en/model-config) in `--settings`, so it wins over the files of the person, and it counts for the agents too. See below |
 | The output of a command is longer than `agent.longest-output`, 12 thousand letters | Goes to a file, and the model gets its start and the place of the file. Claude Code does it by itself, with `bashOutputMaxChars` in the same `--settings` (from 2.1.261 on), for a command that worked |
-| Messages of agents and of other windows arrive one after the other | They wait up to 60 s and go in together, because each one alone makes the model read everything again. What the person writes never waits |
+| Messages of other windows arrive one after the other | They wait `agent.join-messages`, 30 s, and go in together, because each one alone makes the model read everything again. What the person writes never waits, and takes along what does. The notices of agents come from Claude Code itself, so the editor cannot hold them. See [messages between windows](messages-between-windows.md) |
 
-**When it sums up.** Tried with Claude Code 2.1.337 against a server of a script: with a window of 200 thousand it sums up at the first message after 167 thousand, and by itself at 367 thousand. So it is 33 thousand below the number, and the card at 120 thousand, and once more at 160, comes before it. A step at the end costs 8.4 thousand tokens of new input for reading, and not 18.4. Between two summaries the conversation is about half as long, so by calculation its steps cost about half for reading. The price is a summary about twice as often, each one a request that reads all once and writes the new start to the cache. 0 leaves it to Claude Code, and it takes no window under 100 thousand.
+**It never stops to ask.** Decided by the owner on 2026-12-29: no card, no question and never a new conversation. A conversation sums itself up at about 500 thousand tokens and goes on. Before, a card offered to begin afresh from 120 thousand tokens on, after a long pause and when the work was done. It is gone, with its settings `agent.warn-at` and `agent.fresh-at`: a file that still has them is read as before, and they do nothing.
+
+**When it sums up.** Tried with Claude Code 2.1.337 against a server of a script: with 530 thousand and Opus 5.6 there was no summary at the message after 490 thousand, and one at the message after 498 thousand. A model with less room sums up before its own room is full: with the same number and Haiku 4.5, which has 200 thousand, it came after 168 thousand. In the middle of a task the summary comes between two steps, and the next step follows in the same turn with no message of the person. 0 leaves the size to Claude Code, which then sums up at about 367 thousand, and it takes no window under 100 thousand.
+
+**What 530 costs.** More than the own size of Claude Code. The owner chose it: a conversation keeps more of what it knows. Each step reads all of the conversation for 5% of its size. By calculation, the last step before the summary costs:
+
+| `agent.compact-at` | Sums up at about | New input for reading, for each step at the end |
+|---|---|---|
+| 200, the default before | 167 thousand | 8.4 thousand |
+| 0, the size of Claude Code | 367 thousand | 18.4 thousand |
+| **530, the default** | 497 thousand | 24.9 thousand: 35% more than with 0, and 3 times that of 200 |
+
+It saves summaries, each one a request that reads all once and writes the new start to the cache. How much of the price that gives back is not measured. After a pause of more than an hour the cache of a main conversation [is gone](https://code.claude.com/docs/en/prompt-caching), and the next message pays for all of it as new. The number counts for agents too. An agent is asked to hand over at `agent.hand-over-at`, 150 thousand, and one that goes on all the same can grow to the same 497 thousand. Who wants to spend less makes the number smaller.
 
 **What the summary keeps.** `python/nexteditor_keep.py` is a hook `PreCompact` of the kind command, in the same `--settings`. What it prints goes into the order for the summary; for an answer through the protocol of the editor nothing says so. It prints the open requests of the journal of Rulebook in the words of the person, with how far each one is, in at most about 3,000 letters: about 800 tokens, once for each summary. It asks no model. Without a journal, and for an agent, it prints nothing. The rules and decisions come back after the summary by the hook of Rulebook itself.
 
 What the editor tells the model, in its own text (`agent.save-tokens`, about 135 tokens in the cache of each request, so about 7 tokens of new input for each step; agents do not get it): answer the person with results, decisions and problems, and one line for a mere notice; read the lines that are needed and not the whole file; keep a script that runs twice in a file; give an agent the goal and the names of the files, not their content; an agent gives back under 200 words, and the rest in a file; wait for an event and do not ask "is it done".
 
-Nothing is lost by a compaction that the journal has. What is not there can be, so it never happens in the middle of a task when it can wait for its end.
+Nothing is lost by a compaction that the journal has. What is not there can be, and the summary also comes in the middle of a task: Claude Code does not wait for its end.
 
 ### The page Spending
 
@@ -193,4 +202,4 @@ A line of the table stays on the cheaper model when, after 20 pieces of work, an
 - [ ] The page shows the last 7 days by model, kind and size of the context.
 - [ ] A week with "only count" says how much the table would have changed.
 - [ ] With the table on, a test agent that fails twice begins again with the stronger model.
-- [ ] A conversation compacts at the size of the setting and goes on with its open requests.
+- [x] A conversation compacts at the size of the setting and goes on by itself with its open requests. The size and the going on were seen with the real program against a server of a script. The tests of the editor hold the setting, the open requests, and the work that goes on in one turn.

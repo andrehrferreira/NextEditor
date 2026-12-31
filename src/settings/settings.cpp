@@ -104,14 +104,20 @@ const SettingValue& Settings::Value(std::string_view id) const {
 const SettingValue& Settings::ValueIn(SettingLayer layer, const Setting& setting) const {
     if (layer == SettingLayer::Project && !setting.userOnly)
         if (const auto own = layers.project.find(setting.id); own != layers.project.end()) return own->second;
+    if (const SettingValue* own = layer == SettingLayer::Project ? InWorkspace(setting) : nullptr) return *own;
     if (layer != SettingLayer::Default)
         if (const auto own = layers.editor.find(setting.id); own != layers.editor.end()) return own->second;
     return setting.standard;
 }
 
+const SettingValue* Settings::InWorkspace(const Setting& setting) const {
+    const auto own = m_workspace.find(setting.id);
+    return own == m_workspace.end() ? nullptr : &own->second;
+}
+
 SettingLayer Settings::Origin(std::string_view id) const {
     const Setting* setting = Find(id);
-    return layers.project.contains(id) && !(setting && setting->userOnly) ? SettingLayer::Project : layers.editor.contains(id) ? SettingLayer::Editor : SettingLayer::Default;
+    return (layers.project.contains(id) && !(setting && setting->userOnly)) || m_workspace.contains(id) ? SettingLayer::Project : layers.editor.contains(id) ? SettingLayer::Editor : SettingLayer::Default;
 }
 
 int Settings::Choice(std::string_view id) const {
@@ -151,6 +157,25 @@ void Settings::Open(const std::filesystem::path& userFile, const std::filesystem
     m_folderFile.path = folderFile;
     for (File* file : {&m_userFile, &m_folderFile}) Read(*file);
     Apply();
+}
+
+void Settings::TakeWorkspace(const std::string& name, const std::string& text) {
+    m_workspace.clear();
+    const Json all = Json::parse(text, nullptr, false);
+    if (all.is_object())
+        for (const auto& [id, value] : all.items()) {
+            const Setting* setting = Find(id);
+            const std::optional<SettingValue> fitted = setting && !setting->userOnly ? Fit(*setting, value) : std::nullopt;
+            if (fitted) m_workspace[id] = *fitted;
+            else WriteLog("warning", "Settings", std::format("{}: {} {}", name, id, !setting ? "is not known" : setting->userOnly ? "counts only from the settings of the user" : "has a value that does not fit"));
+        }
+    Apply();
+}
+
+std::string Settings::WorkspaceText() const {
+    Json all = Json::object();
+    for (const auto& [id, value] : m_workspace) all[id] = ToJson(value);
+    return all.dump();
 }
 
 void Settings::Read(File& file) {

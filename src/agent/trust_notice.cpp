@@ -25,7 +25,7 @@ void Assistant::DrawTrust(App& app) {
     ImGui::TextWrapped("%s", question.why.c_str());
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, color::kMuted);
-    ImGui::TextWrapped("With your yes, its conversations and those of your other trusted folders can send messages to each other, and its settings of Claude Code can start programs. Say it only when you know where its files come from.");
+    ImGui::TextWrapped("With your yes, its conversations and those of your other trusted folders can send messages to each other, its settings of Claude Code can start programs, and language servers such as clangd read its code. Say it only when you know where its files come from.");
     ImGui::PopStyleColor();
     ImGui::Spacing();
     // Only the person decides, so the buttons are off while an agent has the mouse.

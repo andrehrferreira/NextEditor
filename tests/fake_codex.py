@@ -4,12 +4,13 @@ What it may do is what thread/start asked for. FAKE_CODEX_GIVES, a JSON object, 
 FAKE_CODEX_FAILS names a method that answers with an error, FAKE_CODEX_CHANGES is the JSON list of the files that "ask_edit" changes, FAKE_CODEX_PAST is a JSON list of the turns of before, the newest first, FAKE_CODEX_OLDER says that there are more and FAKE_CODEX_READS for how many seconds it reads them. FAKE_CODEX_COMMAND is the command of ask_perm. The prompts show_rights, ask_perm, ask_edit and ask_unknown (a request that
 no client knows) have answers of their own, ask_elsewhere is a question that is closed without an answer, fail_once and fail_now tell an error, ask_helper lets a helper with a
 thread of its own work first, slow_helper lets one work until it is interrupted by itself and starts another at the stop, helper_asks lets that one ask for a command, show_helpers tells those that work, show_trust
-the projects of the command line, a file "no-login" in CODEX_HOME is an account that is not logged in, two_messages gives two with nothing between them, and go_slow ends only when it is interrupted. As with the true one (0.180.0), only a turn that is named is interrupted, a stop
+the projects of the command line, a file "no-login" in CODEX_HOME is an account that is not logged in, two_messages gives two with nothing between them, and go_slow ends only when it is interrupted. "login" lets the account in after 3 seconds, and "login status" says how it is, or what a file "says" in CODEX_HOME has. "usage" in CODEX_HOME is the answer to account/rateLimits/read, which is an error without it, and a file "usage-hangs" is no answer; "usage-asked" gets the number of each process that is asked. With a file "soon" somebody logs in after that. It waits for ever with a file "hangs", and adds a line to the file "asked" each time. As with the true one (0.180.0), only a turn that is named is interrupted, a stop
 closes the question only after the end of the turn and says nothing more of its item, and an item that was refused has the status "declined" and no output.
 """
 import itertools
 import json
 import os
+from pathlib import Path
 import sys
 import time
 import tomllib
@@ -27,6 +28,27 @@ THREAD = {"threadId": "thr-codex-1"}  # each notification says of which thread i
 
 def notify(method, params):
     send({"method": method, "params": {**THREAD, **params}})
+
+
+def log_in(arguments):
+    home = os.environ.get("CODEX_HOME")
+    if not home:
+        sys.exit("a check never asks for the login of the person")
+    home = Path(home)
+    if arguments != ["status"]:
+        time.sleep(3)
+        (home / "no-login").unlink(missing_ok=True)
+        return
+    with (home / "asked").open("a", encoding="utf-8") as file:
+        file.write("asked\n")
+    if (home / "hangs").exists():
+        time.sleep(600)
+    is_out = (home / "no-login").exists()
+    said = (home / "says").read_text(encoding="utf-8") if (home / "says").exists() else "Logged in using ChatGPT"
+    print("Not logged in" if is_out else said, file=sys.stderr)  # where the true one says it too
+    if (home / "soon").exists():
+        (home / "no-login").unlink(missing_ok=True)
+    sys.exit(1 if is_out else 0)
 
 
 def main():
@@ -100,6 +122,16 @@ def main():
         elif method == "account/read":
             is_out = os.path.exists(os.path.join(os.environ.get("CODEX_HOME", ""), "no-login"))
             send({"id": msg_id, "result": {"account": None if is_out else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True}})
+        elif method == "account/rateLimits/read":
+            home = Path(os.environ["CODEX_HOME"])
+            with (home / "usage-asked").open("a", encoding="utf-8") as file:
+                file.write(f"{os.getpid()}\n")
+            if (home / "usage-hangs").exists():
+                time.sleep(600)
+            if (home / "usage").exists():
+                send({"id": msg_id, "result": json.loads((home / "usage").read_text(encoding="utf-8"))})
+            else:
+                send({"id": msg_id, "error": {"code": -32600, "message": "chatgpt authentication required to read rate limits"}})
         elif method == "thread/turns/list":
             time.sleep(float(os.environ.get("FAKE_CODEX_READS", "0")))
             send({"id": msg_id, "result": {"data": json.loads(os.environ.get("FAKE_CODEX_PAST", "[]")), "nextCursor": os.environ.get("FAKE_CODEX_OLDER")}})
@@ -221,6 +253,8 @@ def main():
                 reply = f"TRUST {json.dumps([tomllib.loads(value) for name, value in itertools.pairwise(sys.argv) if name == '-c'])}"
             elif "show_env" in text:
                 reply = f"CODEX_ENV={os.environ.get('CODEX_HOME', '')}"
+            elif "show_prompt" in text:
+                reply = f"PROMPT {json.dumps(text)}"
             elif "[Conversation handoff from" in text:
                 reply = f"CODEX_HANDOFF_OK: {text.splitlines()[0]}"
             else:
@@ -234,4 +268,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["login"]:
+        log_in(sys.argv[2:])
+    else:
+        main()

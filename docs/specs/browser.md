@@ -14,6 +14,8 @@ agent ── MCP ── python/nexteditor_mcp.py ── pipe NextBrowser-<proces
 
 `nextbrowser.exe` started by hand, or by the command "Browser: Connect Chrome", asks in a box of Windows and then copies itself and the extension to `%APPDATA%/NextEditor/browser`, writes the file for Chrome there, and its path in `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.nexteditor.browser`. `--remove` takes that out. The person loads the folder once in `chrome://extensions`. An agent can open the box, but no tool of the editor can press its button.
 
+Chrome gives the extension a port also when no bridge is behind it. So the extension says "Connected" only when the bridge spoke, which is the first that it does. Until then its icon has a "!", and its window says "Not connected to the editor.", why, and what to run.
+
 ## Messages
 
 - Pipe: one line `{"method", "who", "parameters"}`, and one line `{"result"}` or `{"error"}`. The bridge adds the process that asks, as Windows says it.

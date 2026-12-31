@@ -25,6 +25,12 @@ std::string Listed(const char* title, const std::vector<std::string>& files) {
 
 } // namespace
 
+void Rulebook::Open(App& app, const std::filesystem::path& store) {
+    m_store = store;
+    if (store.empty()) return;
+    for (const std::string& text : FinishInstalls(store)) app.Notify(LogLevel::Warning, kSource, text);
+}
+
 void Rulebook::Look(const App& app) {
     m_hasLooked = true, m_isAsking = false, m_reason.clear();
     if (!app.HasFolder() || m_installing.IsWorking()) return;
@@ -35,7 +41,7 @@ void Rulebook::Look(const App& app) {
 void Rulebook::Install(const App& app) {
     if (!app.HasFolder() || !m_program.IsFound() || m_installing.IsWorking()) return;
     m_state = State::Installing, m_isAsking = false, m_reason.clear();
-    m_installing.Start([program = m_program, folder = app.folder] { return InstallRulebook(program, folder); });
+    m_installing.Start([program = m_program, folder = app.folder, store = m_store] { return InstallRulebook(program, folder, store); });
 }
 
 void Rulebook::Update(App& app) {

@@ -66,8 +66,10 @@ SettingValue Fit(const Setting& setting, const Json& value) {
 const Setting& SettingNamed(const std::string& id) {
     const Setting* setting = GetSettings().Find(id);
     if (!setting) throw std::runtime_error("There is no setting " + id + ". The operation settings lists them");
-    if (id.starts_with("agent.") || id.starts_with("remote.")) throw std::runtime_error("Only the person changes " + id + ", because it says what agents may do");
+    if (id.starts_with("agent.") || id.starts_with("remote.") || id.starts_with("assistant.")) throw std::runtime_error("Only the person changes " + id + ", because it says what agents may do");
+    if (id.starts_with("storage.")) throw std::runtime_error("Only the person changes " + id + ", because it says where files are moved to");
     if (id == "terminal.shell") throw std::runtime_error("Only the person chooses the program of the terminal");
+    if (id == "code.cpp-server" || id == "code.python-server") throw std::runtime_error("Only the person chooses the program of a language server");
     return *setting;
 }
 

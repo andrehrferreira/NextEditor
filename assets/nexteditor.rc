@@ -5,6 +5,11 @@
 
 1 ICON "icon.ico"
 
+#ifdef OFFICIAL
+// Only the release workflow asks for it (-Dofficial=true). Without it the editor never looks for a release (src/update/release.cpp).
+RELEASES RCDATA { "github" }
+#endif
+
 // build.zig gives the version. The Explorer shows it, a crash report says it.
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION VERSION_NUMBERS

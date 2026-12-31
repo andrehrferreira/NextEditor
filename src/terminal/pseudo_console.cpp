@@ -106,9 +106,10 @@ std::string PseudoConsole::Start(const std::filesystem::path& program, const std
     InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size);
     UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, state->console, sizeof state->console, nullptr, nullptr);
     std::wstring command = CommandLineOf(program, arguments);
+    if (variables.empty()) variables = OwnVariables();
     PROCESS_INFORMATION information{};
     SetConsoleCtrlHandler(nullptr, FALSE); // whoever started the editor may ignore Ctrl+C, and the shell would inherit that
-    const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, variables.empty() ? nullptr : variables.data(),
+    const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, variables.data(),
                                         folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &information);
     const DWORD problem = GetLastError();
     DeleteProcThreadAttributeList(startup.lpAttributeList);

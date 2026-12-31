@@ -82,6 +82,8 @@ struct Shell {
     fs::path folder;
     /// Shown over its last lines until the person types in it.
     std::string notice;
+    /// What still has the program of before and does not let this window in. The notice offers to end it.
+    std::string refusing;
     /// There while its keeper gives what its program said before this window came.
     std::optional<Before> comesBack;
     /// The screen has the size that it had in the window of before.
@@ -263,7 +265,14 @@ void Take(Shell& shell, std::string_view text) {
 
 /// The keeper has no program for this shell, so it gets one in another way.
 void StartOtherwise(App& app, Shell& shell, const std::string& why) {
-    if (const std::optional<Before> before = std::exchange(shell.comesBack, {})) return StartAfter(app, shell, *before);
+    if (std::optional<Before> before = std::exchange(shell.comesBack, {})) {
+        if (shell.console.Kept()->IsRefused()) {
+            shell.refusing = before->keeper;
+            before->gone = "What ran here still runs, and only the editor that started it, at another place on the disk, can have it again. This is a new terminal";
+            app.Log(LogLevel::Warning, "Terminal", std::format("{} was not given back: {}", shell.name, why));
+        }
+        return StartAfter(app, shell, *before);
+    }
     app.Log(LogLevel::Info, "Terminal", std::format("{} ends with the window, because nothing keeps it: {}", shell.name, why));
     SayStarted(shell, shell.console.StartWithout());
 }
@@ -673,11 +682,19 @@ void FollowSize(Shell& shell, int columns, int rows) {
 }
 
 /// Over the last lines, because the terminal of Windows draws the screen and leaves no row for it.
-void DrawNotice(const std::string& notice, float width) {
-    const float margin = Px(metric::kGap), room = width - 2 * margin, height = ImGui::CalcTextSize(notice.c_str(), nullptr, false, room).y + 2 * margin;
+void DrawNotice(Shell& shell, float width) {
+    const std::string& notice = shell.notice;
+    const float margin = Px(metric::kGap), room = width - 2 * margin, button = shell.refusing.empty() ? 0 : ImGui::GetFrameHeight() + margin;
+    const float height = ImGui::CalcTextSize(notice.c_str(), nullptr, false, room).y + button + 2 * margin;
     const ImVec2 from(ImGui::GetWindowPos().x, ImGui::GetWindowPos().y + ImGui::GetWindowHeight() - height);
     ImGui::GetWindowDrawList()->AddRectFilled(from, {from.x + width, from.y + height}, color::kSurface);
     ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {from.x + margin, from.y + margin}, color::kGold, notice.c_str(), nullptr, room);
+    if (shell.refusing.empty()) return;
+    ImGui::SetCursorScreenPos({from.x + margin, from.y + height - button});
+    if (!TextButton("", "End what still runs")) return;
+    const bool isEnded = KeptProcess::EndRefused(shell.refusing);
+    shell.notice = isEnded ? "What ran here before was ended" : "What ran here before could not be ended. Windows did not allow it";
+    if (isEnded) shell.refusing.clear();
 }
 
 void DrawShellText(App& app, Shell& shell, float width) {
@@ -709,7 +726,7 @@ void DrawShellText(App& app, Shell& shell, float width) {
     ImGui::Dummy({area.x, std::max(height, area.y)});
     ImGui::PopFont();
     if (!shell.problem.empty()) Tinted(shell.problem.c_str(), color::kRed);
-    if (!shell.notice.empty()) DrawNotice(shell.notice, area.x);
+    if (!shell.notice.empty()) DrawNotice(shell, area.x);
     if (const std::optional<size_t> row = std::exchange(shell.rowToShow, {}); row && *row >= shell.screen.Forgotten()) {
         shell.followsEnd = false;
         ImGui::SetScrollY(static_cast<float>(*row - shell.screen.Forgotten()) * cell.y - area.y * 0.5f);
@@ -931,12 +948,18 @@ void EndTerminals(bool goOn) {
         if (KeptTerminal* kept = shell.console.Kept()) goOn ? kept->Leave() : kept->Kill();
 }
 
+bool HasOtherWindow(const Json& terminals) {
+    const Json& list = terminals.at("list");
+    const auto first = std::ranges::find_if(list, [](const Json& each) { return !each.value("keeper", "").empty(); });
+    return IsWithAnother(terminals.value("window", 0UL), terminals.value("born", ""), first == list.end() ? "" : first->value("keeper", ""));
+}
+
 void RestoreTerminals(App& app, const Json& kept) {
     const std::vector<ShellKind> kinds = FindShells();
     std::vector<int> opened;
     int last = 0; // group of the one before
     // A second window with the same folder leaves the programs to the first, which is still there.
-    const bool isOfAnother = IsAnotherWindow(kept.value("window", 0UL), kept.value("born", ""));
+    const bool isOfAnother = HasOtherWindow(kept);
     for (const Json& each : kept.at("list")) {
         const int group = each.value("group", 0);
         const Shell* beside = group && group == last && !opened.empty() ? Shown() : nullptr;

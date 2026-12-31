@@ -73,7 +73,7 @@ std::optional<Credit> ReadCredit(const WebReply& reply) {
 } // namespace
 
 Service ElevenLabs() {
-    return {.id = "elevenlabs", .name = "ElevenLabs", .kinds = {Kind::Speech, Kind::Sound}, .ready = {Kind::Speech, Kind::Sound}, .addresses = {"https://api.elevenlabs.io/"},
+    return {.id = "elevenlabs", .name = "ElevenLabs", .kinds = {Kind::Speech, Kind::Sound}, .ready = {Kind::Speech, Kind::Sound}, .addresses = {"https://api.elevenlabs.io/"}, .variables = {"ELEVENLABS_API_KEY", "ELEVEN_API_KEY"},
             .models = {{Kind::Speech, "eleven_multilingual_v2"}, {Kind::Sound, "eleven_text_to_sound_v3"}}, .takesCredit = true, .begin = BeginAudio, .read = ReadAudio, .balance = AskBalance, .credit = ReadCredit};
 }
 

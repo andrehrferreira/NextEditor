@@ -2,12 +2,10 @@
 #include "platform/files.h"
 #include "platform/places.h"
 #include "platform/procfs_linux.h"
+#include "platform/sha256.h"
 #include <algorithm>
-#include <array>
-#include <bit>
 #include <cerrno>
 #include <chrono>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <csignal>
@@ -138,41 +136,6 @@ bool HasNameOf(std::string_view editor, unsigned long process) {
     return strncasecmp(name.c_str(), editor.data(), editor.size()) == 0 && (name.size() == editor.size() || name[editor.size()] == '_');
 }
 
-/// SHA-256, as 64 letters of hexadecimal. @ref NIST FIPS 180-4
-std::string Sha256(std::string text) {
-    constexpr uint32_t kRounds[64] = {
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-    std::array<uint32_t, 8> state = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    const uint64_t bits = static_cast<uint64_t>(text.size()) * 8;
-    text += '\x80';
-    while (text.size() % 64 != 56) text += '\0';
-    for (int i = 7; i >= 0; --i) text += static_cast<char>(bits >> (i * 8));
-    for (size_t block = 0; block < text.size(); block += 64) {
-        uint32_t words[64];
-        for (size_t i = 0; i < 16; ++i) {
-            words[i] = 0;
-            for (size_t byte = 0; byte < 4; ++byte) words[i] = words[i] << 8 | static_cast<unsigned char>(text[block + i * 4 + byte]);
-        }
-        for (size_t i = 16; i < 64; ++i)
-            words[i] = words[i - 16] + (std::rotr(words[i - 15], 7) ^ std::rotr(words[i - 15], 18) ^ (words[i - 15] >> 3)) + words[i - 7] + (std::rotr(words[i - 2], 17) ^ std::rotr(words[i - 2], 19) ^ (words[i - 2] >> 10));
-        auto [a, b, c, d, e, f, g, h] = state;
-        for (size_t i = 0; i < 64; ++i) {
-            const uint32_t one = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) + ((e & f) ^ (~e & g)) + kRounds[i] + words[i];
-            const uint32_t two = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-            h = g, g = f, f = e, e = d + one, d = c, c = b, b = a, a = one + two;
-        }
-        const std::array<uint32_t, 8> added = {a, b, c, d, e, f, g, h};
-        for (size_t i = 0; i < 8; ++i) state[i] += added[i];
-    }
-    std::string hex;
-    for (const uint32_t word : state)
-        for (int shift = 28; shift >= 0; shift -= 4) hex += "0123456789abcdef"[word >> shift & 15];
-    return hex;
-}
-
 } // namespace
 
 void RemoteRequest::Answer(std::string line) {
@@ -298,7 +261,7 @@ std::string HostIdOf(const fs::path& store) {
     while (path.ends_with('/')) path.pop_back();
     for (char& letter : path)
         if (letter >= 'A' && letter <= 'Z') letter += 'a' - 'A';
-    return Sha256(std::move(path)).substr(0, kHostIdSize);
+    return HashOfText(path).substr(0, kHostIdSize);
 }
 
 std::string HostPipe(const std::string& id) { return kHostName + id; }

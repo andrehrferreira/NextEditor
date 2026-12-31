@@ -137,9 +137,9 @@ void Choices::TakeMark(const std::string& service) {
 Standing Choices::Of(const Service& service, Kind kind, bool hasKey, int64_t now) const {
     if (!service.Can(kind)) return Standing::NotBuilt;
     if (!IsOn(service.id)) return Standing::Off;
-    if (!hasKey && !service.isKeyOptional) return Standing::NoKey;
+    if (!hasKey && service.WantsKey(kind)) return Standing::NoKey;
     const std::optional<Mark> mark = MarkOf(service.id, now);
-    return !mark ? Standing::Ready : mark->answer == Answer::BadKey ? Standing::KeyRefused : Standing::Empty;
+    return !mark || (mark->answer == Answer::Empty && service.IsOfPlan(kind)) ? Standing::Ready : mark->answer == Answer::BadKey ? Standing::KeyRefused : Standing::Empty;
 }
 
 long long Choices::NextJob() { return m_hasChanged = true, ++m_lastJob; }

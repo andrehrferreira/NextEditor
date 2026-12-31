@@ -1,0 +1,15 @@
+## 1. Implementation
+- [x] 1.1 Text buffer that stays fast with very large files (measured, docs/specs/code-editor.md, How long it takes: typing has a longest frame of 9 ms at 20 and at 49 MB, best of three runs; known limit: at 49 MB opening stops the window 0.9 to 1.6 s and saving 0.8 to 1.3 s; test_session.LargeTextTest)
+- [x] 1.2 Multiple cursors and column selection (test_code.CaretTest, test_workbench.CaretTest)
+- [x] 1.3 Find and replace: case, word, regular expression, in selection (test_code.FindInTextTest, test_workbench.FindInFileTest)
+- [x] 1.4 Folding, bracket matching, auto close, indent guides (test_code.FoldTest, PairTest, GuideTest, test_workbench.FoldTest, PairTest)
+- [x] 1.5 Highlighting for the languages in use: C++, Python, TypeScript, Rust, Zig, JSON, Markdown, HTML, CSS, YAML, shell, SQL (test_code.ColorTest, a test for each language)
+- [x] 1.6 Minimap, word wrap, sticky scroll, line numbers, whitespace (test_code.FoldTest, test_code.TextTest, test_workbench.LeadTest, test_workbench.SpaceTest, test_workbench.WrapTest)
+- [x] 1.7 Line commands: move, copy, comment, join, sort, in the palette and with their keys (test_code.LineTest, test_workbench.LineCommandTest)
+- [x] 1.8 Every option in the settings with the VS Code name (decided otherwise: the settings keep names of our own and the import from VS Code translates five of them; docs/specs/code-editor.md, Names of the settings)
+- [x] 1.9 Tests for the buffer and for each command (test_code: TextTest, CursorTest, LineTest, FindInTextTest; test_workbench.LineCommandTest)
+
+## 2. Tail (docs + tests — check or waive with tailWaiver)
+- [x] 2.1 Update or create documentation covering the implementation (user-visible change: a `rulebook changelog add` fragment, never CHANGELOG.md edits) (docs/specs/code-editor.md; .rulebook/changes/large-unsaved-text.md)
+- [x] 2.2 Write tests covering the new behavior (test_code, test_workbench, test_session.LargeTextTest)
+- [x] 2.3 Run tests and confirm they pass (build_test.py code session workbench: 292 tests passed; test_code three times, with FoldTest.test_a_long_block_costs_little)

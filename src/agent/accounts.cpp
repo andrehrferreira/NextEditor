@@ -16,6 +16,8 @@ namespace fs = std::filesystem;
 constexpr const char* kOwnFolder = ".claude";
 constexpr const char* kOtherFolders = ".claude-accounts";
 constexpr const char* kOfServices = ".claude-";
+/// Seconds between two readings of the limits of an account.
+constexpr int64_t kUsageEvery = 300;
 
 bool IsFolder(const fs::path& folder) {
     std::error_code problem;
@@ -93,7 +95,7 @@ std::string AgoText(int64_t time) {
 }
 
 std::string LimitName(const std::string& kind) {
-    constexpr std::pair<std::string_view, const char*> kNames[] = {{"five_hour", "Session, 5 hours"}, {"seven_day", "Week"}, {"seven_day_opus", "Week, Opus"}, {"seven_day_sonnet", "Week, Sonnet"}, {"overage", "Extra usage"}};
+    constexpr std::pair<std::string_view, const char*> kNames[] = {{"five_hour", "Session, 5 hours"}, {"seven_day", "Week"}, {"seven_day_opus", "Week, Opus"}, {"seven_day_sonnet", "Week, Sonnet"}, {"month", "Month"}, {"month_code", "Month, coding"}, {"overage", "Extra usage"}};
     const auto known = std::ranges::find(kNames, std::string_view(kind), &std::pair<std::string_view, const char*>::first);
     return known == std::end(kNames) ? kind : known->second;
 }
@@ -134,9 +136,7 @@ void Accounts::Open(const fs::path& home, bool isOwnHome, const Json& saved) {
     m_all.clear(), m_inUse = 0;
     for (const Json& each : PartOf(saved, "accounts")) {
         Add(PathFrom(TextOf(each, "folder")), TextOf(each, "name"));
-        m_all.back()->isOn = PartOf(each, "on").is_null() || FlagOf(each, "on");
-        m_all.back()->isNew = FlagOf(each, "new");
-        m_all.back()->service = TextOf(each, "service"), m_all.back()->model = TextOf(each, "model");
+        Take(*m_all.back(), each);
     }
     if (m_all.empty()) {
         const fs::path given = isOwnHome ? GivenFolder() : fs::path();
@@ -146,11 +146,50 @@ void Accounts::Open(const fs::path& home, bool isOwnHome, const Json& saved) {
     isAutomatic = FlagOf(saved, "automatic");
 }
 
+void Accounts::Take(Account& account, const Json& saved) {
+    if (const std::string name = TextOf(saved, "name"); !name.empty()) account.name = name;
+    account.isOn = PartOf(saved, "on").is_null() || FlagOf(saved, "on");
+    account.isNew = FlagOf(saved, "new"), account.isTakenOut = false;
+    account.service = TextOf(saved, "service"), account.model = TextOf(saved, "model");
+    account.loginEnded = static_cast<int64_t>(NumberOf(saved, "login"));
+}
+
+void Accounts::Follow(const Json& saved, const std::function<bool(const Account&)>& isUsed) {
+    if (PartOf(saved, "automatic").is_boolean()) isAutomatic = FlagOf(saved, "automatic");
+    const Json& list = PartOf(saved, "accounts");
+    if (!list.is_array() || list.empty()) return;
+    const Account* const used = &InUse();
+    std::vector<std::unique_ptr<Account>> all;
+    for (const Json& each : list) {
+        const fs::path folder = InList(PathFrom(TextOf(each, "folder")));
+        auto known = std::ranges::find_if(m_all, [&](const auto& account) { return account && account->folder == folder; });
+        if (known == m_all.end()) Add(folder, TextOf(each, "name")), known = m_all.end() - 1;
+        Account& account = **known;
+        const std::string model = account.model;
+        const int64_t login = account.loginEnded;
+        Take(account, each);
+        if (!model.empty() && (&account == used || isUsed(account))) account.model = model;
+        if (account.loginEnded > login && account.state != Account::State::Unknown) AskAfterLogin(account);
+        all.push_back(std::move(*known));
+    }
+    for (auto& account : m_all)
+        if (account) account->isTakenOut = true, all.push_back(std::move(account));
+    m_all = std::move(all);
+    m_inUse = static_cast<size_t>(std::ranges::find(m_all, used, &std::unique_ptr<Account>::get) - m_all.begin());
+}
+
+void Accounts::Drop(const std::function<bool(const Account&)>& isUsed) {
+    const Account* const used = &InUse();
+    std::erase_if(m_all, [&](const auto& account) { return account->isTakenOut && account.get() != used && !account->isLoggingIn && !account->isLoggingOut && !isUsed(*account); });
+    m_inUse = static_cast<size_t>(std::ranges::find(m_all, used, &std::unique_ptr<Account>::get) - m_all.begin());
+}
+
 Json Accounts::Saved() const {
     Json list = Json::array();
     for (const auto& account : m_all) {
         list.push_back({{"name", account->name}, {"folder", account->Id()}, {"on", account->isOn}});
         if (account->isNew) list.back()["new"] = true;
+        if (account->loginEnded) list.back()["login"] = account->loginEnded;
         if (!account->service.empty()) list.back()["service"] = account->service, list.back()["model"] = account->model;
     }
     return {{"accounts", std::move(list)}, {"automatic", isAutomatic}};
@@ -163,7 +202,16 @@ Account* Accounts::Find(const std::string& id) const {
 
 void Accounts::Use(const Account& account) {
     const auto found = std::ranges::find_if(m_all, [&](const auto& each) { return each.get() == &account; });
-    if (found != m_all.end()) m_inUse = static_cast<size_t>(found - m_all.begin());
+    if (found == m_all.end()) return;
+    if (InUse().service.empty()) m_lastOfClaude = InUse().Id();
+    m_inUse = static_cast<size_t>(found - m_all.begin());
+}
+
+const Account* Accounts::OfClaude() const {
+    if (InUse().service.empty()) return &InUse();
+    if (const Account* last = Find(m_lastOfClaude); last && last->service.empty()) return last;
+    const auto first = std::ranges::find_if(m_all, [](const auto& each) { return each->service.empty(); });
+    return first == m_all.end() ? nullptr : first->get();
 }
 
 fs::path Accounts::FolderOf(const Account& account) const {
@@ -187,11 +235,12 @@ std::vector<fs::path> Accounts::Offers() const {
     return offers;
 }
 
+fs::path Accounts::InList(const fs::path& folder) const { return m_isOwnHome && IsSame(folder, m_home / kOwnFolder) ? fs::path() : folder; }
+
 void Accounts::Add(const fs::path& folder, std::string name) {
     auto account = std::make_unique<Account>();
-    const bool isOwn = m_isOwnHome && IsSame(folder, m_home / kOwnFolder);
-    account->folder = isOwn ? fs::path() : folder;
-    account->name = !name.empty() ? std::move(name) : folder.empty() || isOwn ? "Claude Code" : PathText(folder.filename());
+    account->folder = InList(folder);
+    account->name = !name.empty() ? std::move(name) : account->folder.empty() ? "Claude Code" : PathText(folder.filename());
     m_all.push_back(std::move(account));
 }
 
@@ -256,7 +305,8 @@ void Accounts::ReadStatus(Account& account) {
     account.isAskingStatus = false;
     const Json said = Json::parse(text, nullptr, false);
     if (!said.is_object()) return account.state = Account::State::Failed, void(account.detail = "Claude Code did not tell who this is");
-    account.state = FlagOf(said, "loggedIn") ? Account::State::In : Account::State::Out;
+    if (!FlagOf(said, "loggedIn")) account.isLoginLost = false; // it knows by itself now
+    account.state = FlagOf(said, "loggedIn") && !account.isLoginLost ? Account::State::In : Account::State::Out;
     if (account.state == Account::State::In) account.isNew = false;
     if (const std::string plan = TextOf(said, "subscriptionType"); !plan.empty() || account.state == Account::State::Out) account.plan = plan;
     account.detail = account.state == Account::State::Out ? "" : Joined({TextOf(said, "email"), TextOf(said, "orgName"), TextOf(said, "subscriptionType")});
@@ -278,6 +328,10 @@ void Accounts::AskUsage(Account& account) {
         TakeUsage(account, answer);
         account.isAskingUsage = false;
     });
+}
+
+void Accounts::Freshen(Account& account) {
+    if (account.state == Account::State::In && !account.IsBusy() && Now() - std::max(account.limitsRead, account.limitsAsked) >= kUsageEvery) AskUsage(account);
 }
 
 void Accounts::TakeUsage(Account& account, const Json& usage) {
@@ -311,12 +365,24 @@ void Accounts::TakeRefusal(Account& account) {
     ++m_refusals;
 }
 
+void Accounts::TakeLostLogin(Account& account) {
+    account.isLoginLost = true;
+    account.state = Account::State::Out;
+    ++m_refusals;
+}
+
 void Accounts::Login(Account& account, bool isLogin) {
     if (m_program.empty() || !account.service.empty()) return;
     account.login.Kill();
     const bool isOpen = OpenLogin(account.login, m_program, account.folder, isLogin);
     account.isLoggingIn = isOpen && isLogin, account.isLoggingOut = isOpen && !isLogin;
     if (!isOpen) account.state = Account::State::Failed, account.detail = "The login of Claude Code could not be opened";
+}
+
+void Accounts::AskAfterLogin(Account& account) {
+    account.limits.clear(), account.limitsRead = 0;
+    account.isSpent = account.isLoginLost = false;
+    AskStatus(account);
 }
 
 void Accounts::CancelLogin(Account& account) {
@@ -338,9 +404,8 @@ void Accounts::Update(const fs::path& program) {
         if (!account->isAskingUsage && account->usage.IsRunning()) account->usage.End();
         if ((account->isLoggingIn || account->isLoggingOut) && !account->login.IsRunning()) {
             account->isLoggingIn = account->isLoggingOut = false;
-            account->limits.clear(), account->limitsRead = 0;
-            account->isSpent = false;
-            AskStatus(*account);
+            account->loginEnded = Now();
+            AskAfterLogin(*account);
         }
         if (!account->isSpent) continue;
         if (!account->spentUntil) account->spentUntil = account->FullUntil(Now()); // told only after the refusal
@@ -355,7 +420,7 @@ bool Accounts::IsBusy() const {
 std::vector<Account*> Accounts::WithRoom(const Account& other) const {
     std::vector<Account*> rested;
     for (const auto& account : m_all)
-        if (account.get() != &other && account->service.empty() && account->isOn && account->state != Account::State::Out && !account->FullUntil(Now())) rested.push_back(account.get());
+        if (account.get() != &other && account->service.empty() && account->isOn && !account->isTakenOut && account->state != Account::State::Out && !account->FullUntil(Now())) rested.push_back(account.get());
     return rested;
 }
 

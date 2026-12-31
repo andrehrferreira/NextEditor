@@ -126,10 +126,19 @@ struct Service {
     std::vector<Kind> ready = {};
     /// "https://api.example.com/": where its key may go, and the first one is where its requests go.
     std::vector<std::string> addresses = {};
+    /// The names that programs give to its key, for the import from .env files.
+    std::vector<const char*> variables = {};
     /// It works without a key too.
     bool isKeyOptional = false;
+    /// The kinds that want the key also then.
+    std::vector<Kind> withKey = {};
+    /// The kinds whose credit is the plan of the model. Its end counts for that request alone and says nothing of the other kinds,
+    /// nor theirs of it.
+    std::vector<Kind> ofPlan = {};
     /// The model of each kind, until the person says another one.
     std::map<Kind, const char*> models = {};
+    /// Why this model cannot be chosen, empty when it can. Null when every name is taken.
+    std::string (*whyNotModel)(Kind kind, const std::string& model) = nullptr;
     /// Every request costs money, with no plan and no credit that was bought before. The person is asked before each of them.
     bool isPaidByUse = false;
     /// Every request takes from a credit that was bought before.
@@ -151,6 +160,8 @@ struct Service {
     std::optional<Credit> (*credit)(const WebReply& reply) = nullptr;
 
     bool Can(Kind kind) const;
+    bool WantsKey(Kind kind) const;
+    bool IsOfPlan(Kind kind) const;
     /// The person is asked before each request, and not only above the limit of an hour.
     bool AsksFirst() const { return isPaidByUse || (takesCredit && kCreditAsksFirst); }
 };

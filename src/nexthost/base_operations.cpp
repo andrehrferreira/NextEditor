@@ -15,7 +15,7 @@ std::vector<HostOperation> HostServer::Operations() {
              return Json{{"protocol", nexthost::kProtocol}, {"build", m_build}, {"isOlder", m_build < call.Get<std::string>("build", "")}};
          }, true},
         {"report", "All that a window does now.",
-         R"({"folder": {"type": "string"}, "project": {"type": "string"}, "process": {"type": "integer"}, "inFront": {"type": "boolean"}, "conversations": {"type": "array"}})", {}, RemoteEffect::Reads, kWindow,
+         R"({"folder": {"type": "string"}, "project": {"type": "string"}, "process": {"type": "integer"}, "inFront": {"type": "boolean"}, "conversations": {"type": "array"}, "accounts": {"type": "array"}})", {}, RemoteEffect::Reads, kWindow,
          [this](HostBase&, HostCall& call) -> std::optional<Json> {
              m_windows.Report(call.process, call.parameters);
              m_hasChanged = true;

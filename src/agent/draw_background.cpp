@@ -23,16 +23,18 @@ ImU32 TintOf(const BackgroundTask& task) { return task.state == State::Failed ? 
 
 } // namespace
 
-void AssistantView::DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height) {
-    const float side = Px(6), stop = Px(metric::kAction), text = Px(24);
+void AssistantView::DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height, bool isInColumn) {
+    const bool hasStop = !task.ended && task.canStop;
+    // The same room as in the row of an agent, so that the times stand in one line.
+    const float side = Px(6), stop = Px(metric::kAction), text = Px(24), buttons = (isInColumn ? stop : 0) + (hasStop ? stop : 0) + (isInColumn && hasStop ? Px(2) : 0);
     const ImVec2 from = ImGui::GetCursorScreenPos(), to{from.x + width, from.y + height};
     const std::string name = NameOf(task), state = StateText(task), time = LongText(SecondsOf(task));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    if (ImGui::InvisibleButton("##open", {width - stop - Px(metric::kGap), height})) m_task = task, m_taskText.clear(), m_taskSize = 0, m_taskLooks = 0, m_taskPlace = {}, m_page = Page::Task;
+    if (ImGui::InvisibleButton("##open", {width - buttons - Px(metric::kGap), height})) m_task = task, m_taskText.clear(), m_taskSize = 0, m_taskLooks = 0, m_taskPlace = {}, m_page = Page::Task;
     NameItem(name);
     Tooltip((name + "\n" + state + ", " + time + "\nClick to see what it writes").c_str());
     if (ImGui::IsItemHovered()) draw->AddRectFilled({from.x - side, from.y}, {to.x + side, to.y}, color::kHover, Px(metric::kSmallCorner));
-    const float right = to.x - stop - Px(metric::kGap), first = from.y + Px(2), second = first + Px(metric::kLine);
+    const float right = to.x - buttons - Px(metric::kGap), first = from.y + Px(2), second = first + Px(metric::kLine);
     const char* const image = task.state == State::Done ? icon::kCircleCheck : task.state == State::Failed ? icon::kCircleX : task.state == State::Stopped ? icon::kSquare : icon::kTerminal;
     const ImVec2 center{from.x + Px(9), first + Px(metric::kLine) / 2};
     PushText(nullptr, task.ended ? metric::kText : metric::kTinyText);
@@ -54,7 +56,7 @@ void AssistantView::DrawTaskRow(Conversation& tab, const BackgroundTask& task, f
     const float nameTo = timeFrom - Px(metric::kMargin);
     ImGui::RenderTextEllipsis(draw, {from.x + text, first + ImFloor((Px(metric::kLine) - ImGui::GetFontSize()) / 2)}, {nameTo, second}, nameTo, name.c_str(), nullptr, nullptr);
     ImGui::SetCursorScreenPos({to.x - stop, from.y + ImFloor((height - stop) / 2)});
-    if (!task.ended && IconButton("stop", icon::kSquare, "Stop this command", false, !task.isStopping)) tab.StopTask(std::string(task.id));
+    if (hasStop && IconButton("stop", icon::kSquare, "Stop this command", false, !task.isStopping)) tab.StopTask(std::string(task.id));
     ImGui::SetCursorScreenPos({from.x, to.y});
 }
 
@@ -70,7 +72,7 @@ void AssistantView::DrawTask(Conversation& tab) {
     const float side = Px(kSide), whole = ImGui::GetContentRegionAvail().x;
     const ImVec2 button{whole - Px(metric::kAction) - Px(metric::kMargin), ImGui::GetCursorPosY() + Px((metric::kPanelTitle - metric::kAction) / 2 - 1)};
     DrawPageTitle(NameOf(m_task).c_str());
-    if (now && !now->ended) {
+    if (now && !now->ended && now->canStop) {
         const ImVec2 back = ImGui::GetCursorPos();
         ImGui::SetCursorPos(button);
         if (IconButton("stop", icon::kSquare, "Stop this command", false, !now->isStopping)) tab.StopTask(std::string(now->id));
@@ -92,7 +94,7 @@ void AssistantView::DrawTask(Conversation& tab) {
     place.page.Begin();
     ImGui::SetCursorPos({side, Px(metric::kMargin)});
     const float width = ImGui::GetContentRegionAvail().x - side;
-    if (m_taskText.empty()) place.page.Draw({{.text = "It wrote nothing yet", .tint = color::kFaint, .size = metric::kSmallText}}, width);
+    if (m_taskText.empty()) place.page.Draw({{.text = m_task.canStop ? "It wrote nothing yet" : "Its agent does not tell what it writes", .tint = color::kFaint, .size = metric::kSmallText}}, width);
     else place.page.Draw({{.text = m_taskText, .tint = color::kMuted, .face = GetFonts().mono, .size = metric::kSmallText}}, width);
     ImGui::Dummy({0, Px(20)});
     place.page.End();

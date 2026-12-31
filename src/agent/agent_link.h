@@ -38,7 +38,11 @@ struct ProviderSpec {
     /// Arguments passed to the CLI to open an interactive login in a terminal.
     std::vector<std::string> loginArgs;
     std::vector<std::string> logoutArgs;
+    /// Arguments that make the CLI say if it is logged in. Each one says it in its own words, which ProviderLogin knows. Empty when it has no such command.
+    std::vector<std::string> statusArgs;
     bool isCustom = false;
+    /// True when the provider CLI reads AGENTS.md / AGENTS.override.md on its own.
+    bool readsAgentsFile = false;
 };
 
 /// How any agent starts: all that Claude Code gets, which so goes to it whole, and what only the others need.
@@ -48,14 +52,21 @@ struct LinkStart : ClaudeStart {
     std::string envHomeVar;
     /// The screen already shows this conversation, so an agent that tells it again when it goes on is not heard.
     bool hasLines = false;
+    /// How long Kimi waits between two questions about what works in its background, in seconds.
+    double asksTasksEvery = 15;
 };
 
 /// If an agent in this mode does everything with no question. The protocols have no field that says so: it is a guess from the words of its id, name and
 /// description. One that only changes files without a question is not such a mode.
+/// The words of a command. Quotes hold words with spaces together.
+std::vector<std::string> SplitCommandLine(std::string_view text);
 bool NeverAsks(std::string_view id, std::string_view name = {}, std::string_view description = {});
 
 /// The agents that the editor knows by itself, still without the place of their program.
 std::vector<ProviderSpec> KnownProviders();
+
+/// Grok as that list has it.
+ProviderSpec GrokProvider();
 
 /// The answer to a request of an agent that the editor does not know, on one line. Without one the agent waits for ever, and its turn too.
 std::string AnswerToUnknown(const Json& request);
@@ -121,7 +132,7 @@ public:
     const std::string& LastWords() const override { return m_link.LastWords(); }
 
     void SendPrompt(const Json& content, const std::string& uuid = {}) override;
-    void Interrupt() override { m_link.Ask({{"subtype", "interrupt"}}); }
+    void Interrupt() override { m_link.Ask({{"subtype", "interrupt"}, {"spare_background_tasks", true}}); }
     void SetModel(const std::string& model) override { m_link.Ask({{"subtype", "set_model"}, {"model", model.empty() ? "default" : model}}); }
     void SetMode(const std::string& mode) override { m_link.Ask({{"subtype", "set_permission_mode"}, {"mode", mode}}); }
     void SetEffort(const std::string& effort) override { m_link.Ask({{"subtype", "apply_flag_settings"}, {"settings", {{"effortLevel", effort.empty() ? Json() : Json(effort)}}}}); }

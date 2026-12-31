@@ -39,4 +39,8 @@ const Service* Find(const std::vector<Service>& services, std::string_view id) {
 
 bool Service::Can(Kind kind) const { return begin && std::ranges::contains(ready, kind); }
 
+bool Service::WantsKey(Kind kind) const { return !isKeyOptional || std::ranges::contains(withKey, kind); }
+
+bool Service::IsOfPlan(Kind kind) const { return std::ranges::contains(ofPlan, kind); }
+
 } // namespace next::services

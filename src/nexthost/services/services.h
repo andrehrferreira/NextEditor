@@ -35,6 +35,12 @@ private:
     std::vector<HostOperation> Tools();
     /// The operations of the page.
     std::vector<HostOperation> OfPage();
+    /// Those that bring keys from .env files.
+    std::vector<HostOperation> OfImport();
+    /// After the key of a service was typed, brought or forgotten, which `how` says for the log.
+    void KeyChanged(HostBase& host, const Service& service, const char* how);
+    /// The answer to what the person did, which is on the disk by then.
+    Json Changed(HostBase& host);
     /// The tool of a kind of work.
     HostOperation Maker(Kind kind, const char* name, const char* description, const char* parameters, std::vector<std::string> required);
     std::optional<Json> Make(HostBase& host, HostCall& call, Kind kind);
@@ -56,6 +62,8 @@ private:
     /// A host that nobody sees has only the services that its check stands for, on this computer.
     void TakeStandIns(const std::filesystem::path& file);
     void Send(HostBase& host, const Service& service, WebRequest request, std::function<void(Outcome)> done);
+    /// Takes the keys that a window wrote by itself, such as the one of OpenRouter for its conversations.
+    void LookAtKeys(HostBase& host);
     /// Does `work` on a thread of its own, with the keys of the service, and what it returns in an Update.
     void Run(HostBase& host, const Service& service, std::function<std::function<void()>(const WebKeys&)> work);
     /// Asks the services what is left, while somebody looks at the page and not more often than it changes.
@@ -69,6 +77,9 @@ private:
     std::vector<Service> m_services = KnownServices();
     Choices m_choices;
     KeyBook m_keys;
+    /// When the file of the keys was looked at, in steady seconds, and what was wrong with it then.
+    double m_lookedAt = 0;
+    std::string m_keysProblem;
     std::unique_ptr<Jobs> m_jobs;
     /// What services/jobs.json has.
     std::string m_kept;

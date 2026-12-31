@@ -2,6 +2,7 @@
 
 Build first (zig build), then: python -m unittest test_update.py
 """
+import contextlib
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
@@ -23,11 +24,12 @@ from editor import (
     connect,
     nexteditor,
     on_windows,
+    play,
     remove,
     wait_until,
 )
 from fake_claude import GO_ON
-from test_agent import CLAUDE, SEND, AgentTest, agent
+from test_agent import CLAUDE, ENDS, OPEN, SEND, AgentTest, agent, say
 
 # Without --size, which would choose the size and leave the place to Windows.
 UNSIZED = [each for i, each in enumerate(HIDDEN) if each != "--size" and (i == 0 or HIDDEN[i - 1] != "--size")]
@@ -276,6 +278,36 @@ class UpdateTest(InstalledTest):
         self.opened_again(editors)
         self.opened_again(editors, other)
 
+    def test_windows_without_a_folder_come_back_after_a_new_build(self):
+        self.newer_build()
+        files = [str(self.write(name, name)).replace("\\", "/") for name in ("one.txt", "two.txt")]
+        editors = []
+        for file in files:
+            line = [str(self.current / "nexteditor.exe"), "--empty", *HIDDEN, "--settings", str(self.store)]
+            process = subprocess.Popen(line, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            editors.append(connect(process.pid, self))
+            editors[-1].open(path=file)
+        before = {editor.process for editor in editors}
+        wait_until(lambda: "newBuild" in editors[1].status(), 10)
+        editors[1].command("app.restart")
+
+        def texts():
+            entries = {}
+            for file in (self.store / "windows").iterdir():
+                try:
+                    entries[file.read_text(encoding="utf-8")] = int(file.name)
+                except (FileNotFoundError, PermissionError, ValueError):
+                    pass
+            return entries if set(entries) == {"", "--empty=2"} and not before & set(entries.values()) and set(entries.values()) <= set(nexteditor.processes()) else None
+        entries = wait_until(texts, 50, "they did not open again")
+        again = [connect(entries[text], self) for text in ("", "--empty=2")]
+        for editor in again:
+            self.addCleanup(self.close, editor)
+        wait_until(self.updater_ended, 50, "the updater did not end")
+        self.assertEqual([[Path(each["path"]).name for each in editor.documents()] for editor in again], [["one.txt"], ["two.txt"]])
+
 
 class WorkingWindowsTest(InstalledTest, AgentTest):
     """Two windows, each with Claude in the middle of its work. The first one opens the second, as an agent or a person in a
@@ -422,6 +454,17 @@ class WorkingWindowsTest(InstalledTest, AgentTest):
             self.went_on(folder, session)
 
 
+class TwoWithoutAFolderTest(AgentTest):
+    def test_each_window_without_a_folder_has_its_own_conversations(self):
+        (self.home / ".mcp.json").write_text("{}", encoding="utf-8")  # another folder with this file is asked about first
+        words = {"--empty": "first", "--empty=2": "second"}
+        for number, word in words.items():
+            self.assertEqual(play(*OPEN, *say(f"say {word}"), ENDS, "state", extra=self.options(number))[-1]["agentLast"], word)
+        self.assertEqual(sorted(name.rpartition("/")[2] for name in self.stored()["projects"]), ["home", "home (2)"])
+        for number, word in words.items():
+            self.assertEqual(play(*OPEN, "wait 20", "state", extra=self.options(number))[-1]["agentLast"], word)
+
+
 class LateServerTest(FolderTest):
     """The Claude of the checks says why it ends, instead of waiting for ever for a program that does not answer."""
     def test_fake_claude_ends_when_the_server_does_not_answer(self):
@@ -491,8 +534,10 @@ class ReturnTest(InstalledTest):
         return connect(process.pid, self)
 
     def are_open(self, *folders):
-        """Waits until exactly these folders are open, each one in a window that answers. Returns the editors, by folder."""
-        wanted = sorted(folder.resolve().as_posix() if folder else "" for folder in folders)
+        """Waits until exactly these folders are open, each one in a window that answers. Returns the editors, by folder. None is the
+        first window without a folder, and "--empty=2" the second."""
+        texts = {folder: folder.resolve().as_posix() if isinstance(folder, Path) else folder or "" for folder in folders}
+        wanted = sorted(texts.values())
 
         def look():
             running = set(nexteditor.processes())
@@ -505,11 +550,10 @@ class ReturnTest(InstalledTest):
         time.sleep(1)  # one more would come now
         self.assertTrue(look(), self.seen(wanted))
         editors = {}
-        for process in self.entries():
-            editor = connect(process, self)
-            editors[editor.status()["folder"] or ""] = editor
-        self.assertEqual(sorted(Path(each).resolve().as_posix() if each else "" for each in editors), wanted)
-        return {folder: next(editor for name, editor in editors.items() if nexteditor.is_same(name, folder) or (not name and not folder)) for folder in folders}
+        for process, text in self.entries().items():
+            editors[text] = connect(process, self)
+            self.assertEqual(Path(editors[text].status()["folder"] or "").as_posix(), Path("" if text.startswith("--") else text).as_posix())
+        return {folder: editors[text] for folder, text in texts.items()}
 
     def seen(self, wanted):
         """Which windows there are and which there should be, for the message of a check that failed."""
@@ -609,6 +653,135 @@ class ReturnTest(InstalledTest):
         self.is_gone(editor.process)
         self.person(self.folder)
         self.are_open(self.folder, None)
+
+    def test_the_icon_opens_another_window_when_the_last_folder_is_open(self):
+        kept = self.window(self.folder)
+        time.sleep(6)  # two clicks, one after the other, are for one window
+        self.person()
+        editors = self.are_open(self.folder, None)
+        self.assertEqual(editors[self.folder].process, kept.process)
+        time.sleep(6)
+        self.person()
+        again = self.are_open(self.folder, None, "--empty=2")
+        self.assertEqual((again[self.folder].process, again[None].process), (kept.process, editors[None].process))
+        self.person()  # a double click
+        self.assertEqual(self.are_open(self.folder, None, "--empty=2")["--empty=2"].process, again["--empty=2"].process)
+
+    def test_the_icon_opens_another_window_when_only_another_folder_is_open(self):
+        kept = self.window(self.folder)
+        last = self.window(self.folders["closed"])
+        send(last.process, CLOSE)
+        self.is_gone(last.process)
+        time.sleep(6)
+        self.person()
+        self.assertEqual(self.are_open(self.folder, None)[self.folder].process, kept.process)
+
+    def names(self, editor):
+        return [Path(each["path"]).name for each in editor.documents()]
+
+    def test_two_windows_without_a_folder_keep_their_own_work(self):
+        files = [str(self.write(name, name)).replace("\\", "/") for name in ("one.txt", "two.txt")]
+        windows = []
+        for file in files:
+            windows.append(connect(self.begin(None, "--empty").pid, self))
+            windows[-1].open(path=file)
+        self.assertEqual(sorted(self.entries().values()), ["", "--empty=2"])
+        self.assertTrue(all(self.kept_file(name, text) for name, text in (("no-folder", "one.txt"), ("no-folder-2", "two.txt"))))
+        for editor in windows:
+            end(editor.process)
+            self.is_gone(editor.process)
+        self.person(self.folder)
+        editors = self.are_open(self.folder, None, "--empty=2")
+        self.assertEqual([self.names(editors[key]) for key in (None, "--empty=2")], [[Path(file).name] for file in files])
+
+    def kept_file(self, name, text):
+        """Waits until the session of that name speaks of a text."""
+        file = self.store / "sessions" / f"{name}.json"
+        return wait_until(lambda: file.exists() and text in file.read_text(encoding="utf-8"), 10)
+
+    def test_new_window_keeps_only_what_is_not_saved(self):
+        clean, changed = (str(self.write(name, "one\n")).replace("\\", "/") for name in ("clean.txt", "changed.txt"))
+        file = self.store / "sessions/no-folder.json"
+        place = [120, 90, 1520, 910]
+        file.write_text(json.dumps({"window": {"place": place, "maximized": False}, "panels": {"side": False}, "openFolders": [], "active": 0,
+                                    "tabs": [{"name": clean}, {"name": changed, "unsaved": "not saved", "version": ""}], "terminals": {"list": [{"shell": "cmd"}]}}), encoding="utf-8")
+        editor = connect(self.begin(None, "--new-window").pid, self)
+        self.assertEqual((self.names(editor), editor.read(changed)), (["changed.txt"], "not saved\n"))
+        self.assertEqual(editor.window()["place"], place)
+        kept = json.loads(file.read_text(encoding="utf-8"))
+        self.assertEqual([each["name"] for each in kept["tabs"]], [changed])
+        self.assertEqual(kept.get("terminals", {}).get("list", []), [])
+        second = connect(self.begin(None, "--new-window").pid, self)
+        self.assertEqual((self.names(second), sorted(self.entries().values())), ([], ["", "--empty=2"]))
+
+    def test_new_window_after_one_that_was_cut_off_is_that_one(self):
+        file = str(self.write("one.txt", "one")).replace("\\", "/")
+        editor = connect(self.begin(None, "--empty").pid, self)
+        editor.open(path=file)
+        self.kept_file("no-folder", "one.txt")
+        end(editor.process)
+        self.is_gone(editor.process)
+        self.begin(None, "--new-window", "--apart")
+        self.assertEqual(self.names(self.are_open(None)[None]), ["one.txt"])
+
+    def shut(self, editor):
+        """As the person closes it."""
+        send(editor.process, CLOSE)
+        self.is_gone(editor.process)
+
+    def first_recent(self):
+        return json.loads((self.store / "recent.json").read_text(encoding="utf-8"))[0]
+
+    def test_the_icon_opens_what_the_last_window_had(self):
+        empty = connect(self.begin().pid, self)  # nothing was opened before
+        self.assertEqual(empty.status()["folder"], "")
+        file = str(self.write("one.txt", "one")).replace("\\", "/")
+        empty.open(path=file)
+        folder = self.window(self.folder)
+        self.shut(folder)
+        self.shut(empty)
+        self.assertEqual(self.first_recent(), "--empty")
+        self.person()
+        empty = self.are_open(None)[None]
+        self.assertEqual(self.names(empty), ["one.txt"])
+        folder = self.window(self.folder)
+        self.shut(empty)
+        self.shut(folder)
+        self.person()
+        self.are_open(self.folder)
+
+    def test_the_icon_opens_the_second_window_without_a_folder_when_it_closed_last(self):
+        windows = [connect(self.begin(None, "--new-window").pid, self) for _ in range(2)]
+        for editor in windows:
+            self.shut(editor)
+        self.assertEqual(self.first_recent(), "--empty=2")
+        self.person()
+        self.are_open("--empty=2")
+
+    def test_new_window_stays_beside_the_one_that_opened_it(self):
+        editor = self.window(self.folder)
+        editor.command("file.new-window")
+        editors = self.are_open(self.folder, None)
+        self.assertEqual(editors[self.folder].process, editor.process)
+        editors[None].command("file.new-window")
+        self.are_open(self.folder, None, "--empty=2")["--empty=2"].command("file.new-window")  # its own number does not go on
+        self.are_open(self.folder, None, "--empty=2", "--empty=3")
+
+    def test_close_folder_goes_to_a_window_without_one(self):
+        editor = self.window(self.folder)
+        self.leave_unsaved(editor)
+        editor.command("file.close-folder")
+        wait_until(lambda: "asksThePerson" in editor.status(), 10)
+        time.sleep(1)
+        self.assertEqual(list(self.entries()), [editor.process])
+        editor.save()
+        self.shut(editor)
+        editor = self.window(self.folder)
+        with contextlib.suppress(nexteditor.EditorGone):  # it can be gone before it answers
+            editor.command("file.close-folder")
+        self.is_gone(editor.process)
+        self.assertEqual(self.names(self.are_open(None)[None]), [])
+        self.assertEqual(self.first_recent(), "--empty")  # the window that closed did not write after the new one
 
     def test_shutdown_that_was_cancelled_changes_nothing(self):
         editor = self.window(self.folder)

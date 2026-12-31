@@ -42,6 +42,8 @@ uint64_t KeptProcess::LastLine() const { return 0; }
 uint64_t KeptProcess::LastBefore() const { return 0; }
 void KeptProcess::Have(uint64_t) {}
 bool KeptProcess::IsTaken() const { return false; }
+bool KeptProcess::IsRefused() const { return false; }
+bool KeptProcess::EndRefused(const std::string&) { return false; }
 bool KeptProcess::TakesInput() const { return false; }
 std::string KeptProcess::Problem() const { return kProblem; }
 

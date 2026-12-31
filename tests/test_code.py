@@ -331,6 +331,8 @@ class CursorTest(unittest.TestCase):
         text = "a(b[1]\n(c))"
         self.assertEqual(self.places(text, ["select", 0, 1, 0, 1], ["bracket"], ["bracket"], ["select", 0, 4, 0, 4], ["bracket"], ["select", 0, 0, 0, 0], ["bracket"])[1:],
                          [[1, 3], [0, 1], [0, 4], [0, 5], [0, 0], [0, 0]])
+        far = "(" + "." * 100 + "\n)"
+        self.assertEqual(self.places(far, ["bracket", 101], ["bracket", 102]), [[0, 0], [1, 0]], "the pair is looked for only in as many letters")
 
     def test_new_line_keeps_the_indent_and_goes_deeper_after_an_opening(self):
         self.assertEqual(after("  a", ["select", 0, 3, 0, 3], ["new line"]), "  a\n  ")
@@ -351,8 +353,93 @@ class CursorTest(unittest.TestCase):
     def test_indent_less(self):
         self.assertEqual(after("      a\n  b\nc", ["all"], ["indent", True]), "  a\nb\nc")
 
+    def test_many_changes_are_one_step(self):
+        steps = run("one two\nthree", ["select", 0, 7, 0, 7], ["replace many", [[1, 0, 1, 5, "3"], [0, 0, 0, 3, "a\nb"], [0, 0, 0, 0, "# "]]], ["undo"], ["redo"], ["replace many", [[0, 0, 0, 3, "x"], [0, 2, 0, 3, "y"]]])
+        self.assertEqual([step["text"] for step in steps[1:]], ["# a\nb two\n3", "one two\nthree", "# a\nb two\n3", "# a\nb two\n3"])
+        self.assertEqual(steps[1]["selection"], [1, 5, 1, 5])
+
     def test_redo(self):
         self.assertEqual(after("a", ["type", "b"], ["undo"], ["redo"]), "ba")
+
+
+class CaretTest(unittest.TestCase):
+    """Several cursors at once. A place is [line, column of the anchor, line, column of the cursor]."""
+    @staticmethod
+    def at(*places):
+        return ["carets", *[[*place, *place] for place in places]]
+
+    def shows(self, text, *steps):
+        last = run(text, *steps)[-1]
+        return last["text"], last["carets"]
+
+    def test_typing_and_undo_are_one_step(self):
+        start = self.at((0, 1), (0, 2), (2, 0))
+        states = run("abc\n\nd", start, ["type", "x"], ["type", "yz"], ["undo"], ["redo"])
+        self.assertEqual([state["text"] for state in states[1:]], ["axbxc\n\nxd", "axyzbxyzc\n\nxyzd", "abc\n\nd", "axyzbxyzc\n\nxyzd"])
+        self.assertEqual(states[3]["carets"], states[0]["carets"])
+        self.assertEqual(states[4]["carets"], [[0, 4, 0, 4], [0, 8, 0, 8], [2, 3, 2, 3]])
+
+    def test_lines_that_come_and_go_move_the_ones_below(self):
+        self.assertEqual(self.shows("ab\ncd", self.at((0, 1), (1, 1)), ["type", "1\n2"]), ("a1\n2b\nc1\n2d", [[1, 1, 1, 1], [3, 1, 3, 1]]))
+        self.assertEqual(self.shows("ab\ncd\nef", self.at((1, 0), (2, 0)), ["erase", False, False]), ("abcdef", [[0, 2, 0, 2], [0, 4, 0, 4]]))
+        self.assertEqual(self.shows("  a\n  b", self.at((0, 3), (1, 3)), ["new line"], ["type", "x"])[0], "  a\n  x\n  b\n  x")
+
+    def test_what_one_takes_away_is_gone_for_the_other(self):
+        self.assertEqual(self.shows("one two", self.at((0, 1), (0, 2)), ["erase", True, True]), ("otwo", [[0, 1, 0, 1]]))
+        self.assertEqual(self.shows("ab   cd", self.at((0, 3), (0, 5)), ["erase", False, True]), ("cd", [[0, 0, 0, 0]]))
+
+    def test_ones_that_meet_become_one(self):
+        self.assertEqual(run("abc", self.at((0, 1), (0, 0), (0, 1)))[0]["carets"], [[0, 1, 0, 1], [0, 0, 0, 0]])
+        self.assertEqual(run("abcd", ["carets", [0, 0, 0, 2], [0, 2, 0, 4], [0, 1, 0, 1]])[0]["carets"], [[0, 0, 0, 2], [0, 2, 0, 4]])
+        self.assertEqual(run("abcd", ["carets", [0, 3, 0, 1], [0, 2, 0, 4]])[0]["carets"], [[0, 4, 0, 1]])
+
+    def test_a_click_adds_one_and_takes_it_away(self):
+        states = run("abc", ["toggle", 0, 2], ["toggle", 0, 3], ["toggle", 0, 0], ["toggle", 0, 2])
+        self.assertEqual([len(state["carets"]) for state in states], [2, 3, 2, 1])
+
+    def test_pairs(self):
+        typed = self.at((0, 0), (1, 0)), ["pair", "(", ")"], ["type", "x"]
+        self.assertEqual(self.shows("\n", *typed, ["over", ")"], ["type", ";"])[0], "(x);\n(x);")
+        self.assertEqual(self.shows("\n", *typed[:2], ["erase", False, False])[0], "\n")
+        self.assertEqual(self.shows("a b", ["carets", [0, 0, 0, 1], [0, 2, 0, 3]], ["around", "[", "]"]), ("[a] [b]", [[0, 1, 0, 2], [0, 5, 0, 6]]))
+
+    def test_next_same_word(self):
+        states = run("on one on\non", ["select", 0, 1, 0, 1], *[["select next"]] * 4)
+        self.assertEqual([state["carets"] for state in states[1:]], [[[0, 0, 0, 2]], [[0, 0, 0, 2], [0, 7, 0, 9]], [[0, 0, 0, 2], [0, 7, 0, 9], [1, 0, 1, 2]], [[0, 0, 0, 2], [0, 7, 0, 9], [1, 0, 1, 2]]])
+        self.assertEqual(self.shows("on one On", ["select", 0, 0, 0, 2], ["select next"])[1], [[0, 0, 0, 2], [0, 3, 0, 5]])
+
+    def test_capital_letters_of_the_same_text(self):
+        """After a word they count, and after a selection only when Find is told so."""
+        text, chosen = "on On on", ["select", 0, 0, 0, 2]
+        self.assertEqual(self.shows(text, ["select", 0, 0, 0, 0], ["select next"], ["select next"])[1], [[0, 0, 0, 2], [0, 6, 0, 8]])
+        self.assertEqual(self.shows(text, chosen, ["select next"], ["select next"])[1], [[0, 0, 0, 2], [0, 3, 0, 5], [0, 6, 0, 8]])
+        self.assertEqual(self.shows(text, chosen, ["select next", "case"])[1], [[0, 0, 0, 2], [0, 6, 0, 8]])
+        self.assertEqual(self.shows(text, chosen, ["select same"], ["type", "x"])[0], "x x x")
+        self.assertEqual(self.shows(text, chosen, ["select same", "case"], ["type", "x"])[0], "x On x")
+        self.assertEqual(self.shows(text, ["select", 0, 0, 0, 0], ["select same"], ["type", "x"])[0], "x On x")
+        self.assertEqual(self.shows("a\nb\nA\nB", ["select", 0, 0, 1, 1], ["select same"], ["type", "x"])[0], "x\nx")
+
+    def test_all_the_same(self):
+        self.assertEqual(self.shows("on one on\non", ["select", 0, 8, 0, 8], ["select same"], ["type", "x"])[0], "x one x\nx")
+        self.assertEqual(self.shows("a\nb\na\nb", ["select", 0, 0, 1, 1], ["select same"], ["type", "x"])[0], "x\nx")
+
+    def test_copy_cut_and_paste(self):
+        chosen = ["carets", [1, 0, 1, 1], [0, 0, 0, 1]]
+        self.assertEqual(run("ab\ncd", chosen)[0]["copied"], "a\nc")
+        self.assertEqual(self.shows("ab\ncd", chosen, ["paste", "1\n2\n"])[0], "1b\n2d")
+        self.assertEqual(self.shows("ab\ncd", chosen, ["paste", "1"])[0], "1b\n1d")
+        states = run("a\nb\nc", self.at((0, 0), (0, 1), (1, 0)), ["cut"], ["undo"])
+        self.assertEqual((states[0]["copied"], states[1]["text"], states[2]["text"]), ("a\nb\n", "c", "a\nb\nc"))
+
+    def test_line_commands(self):
+        two = self.at((0, 1), (0, 0), (1, 1))
+        for step, wanted in ((["comment"], "// a\n// b\nc"), (["indent", False], "    a\n    b\nc"), (["copy", 1], "a\na\nb\nb\nc"), (["move", 1], "c\na\nb"), (["join"], "a b\nc"), (["sort", True], "b\na\nc")):
+            states = run("a\nb\nc", two, step, ["undo"])
+            self.assertEqual((states[1]["text"], states[2]["text"]), (wanted, "a\nb\nc"), step)
+        self.assertEqual(self.shows("a\nb\nc", two, ["comment"])[1], [[0, 4, 0, 4], [0, 3, 0, 3], [1, 4, 1, 4]])
+
+    def test_moves(self):
+        self.assertEqual(self.shows("abcd\n\nabcd", self.at((0, 3), (0, 1)), ["go by", 3, False], ["go by", 3, False])[1], [[2, 3, 2, 3]])
 
 
 class LineTest(unittest.TestCase):

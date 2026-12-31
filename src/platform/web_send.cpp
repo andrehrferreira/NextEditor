@@ -1,4 +1,5 @@
 #include "platform/web_send.h"
+#include "platform/web_keys.h"
 #include <algorithm>
 #include <cctype>
 #include <format>
@@ -11,7 +12,6 @@ namespace next {
 namespace {
 
 constexpr int kConnect = 15000, kSend = 120000; // milliseconds
-constexpr std::string_view kHidden = "[key]";
 /// The longest line of an answer that comes little by little.
 constexpr size_t kMostHeld = 32u << 20;
 
@@ -57,72 +57,18 @@ std::string Named(DWORD problem) {
 /// These come before the request does.
 bool IsBeforeSending(DWORD problem) { return problem == ERROR_WINHTTP_CANNOT_CONNECT || problem == ERROR_WINHTTP_NAME_NOT_RESOLVED || problem == ERROR_WINHTTP_SECURE_FAILURE; }
 
-/// The places of keys in a value: from, to and the name between the braces.
-struct Place {
-    size_t from, size;
-    std::string name;
-};
-std::vector<Place> PlacesOf(const std::string& value) {
-    std::vector<Place> places;
-    for (size_t from = value.find('{'); from != std::string::npos; from = value.find('{', from + 1)) {
-        const size_t end = value.find('}', from);
-        if (end == std::string::npos) break;
-        places.push_back({from, end - from + 1, value.substr(from + 1, end - from - 1)});
-    }
-    return places;
-}
-
 /// Adds the headers to a request, one by one, so that a key is open only here.
 bool AddHeaders(void* web, const WebRequest& request, const WebKeys& keys) {
     for (const auto& [name, value] : request.headers) {
         if ((name + value).find_first_of("\r\n") != std::string::npos) return false;
-        const std::vector<Place> places = PlacesOf(value);
-        size_t size = name.size() + value.size() + 2;
-        bool isWhole = true;
-        for (const Place& place : places) {
-            const auto key = keys.keys.find(place.name);
-            if (key == keys.keys.end()) isWhole = false;
-            else size += key->second->Size();
-        }
-        if (!isWhole) continue;
         Wiped line;
-        line.text.reserve(size); // it never moves to more room, which would leave a copy behind
-        line.text.append(name).append(": ");
-        size_t at = 0;
-        for (const Place& place : places) {
-            line.text.append(value, at, place.from - at);
-            keys.keys.at(place.name)->AppendTo(line);
-            at = place.from + place.size;
-        }
-        line.text.append(value, at);
+        if (!WriteHeader(name, value, keys, line)) continue;
         std::vector<wchar_t> wide(line.text.begin(), line.text.end());
         const BOOL isAdded = WinHttpAddRequestHeaders(web, wide.data(), static_cast<DWORD>(wide.size()), WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
         SecureZeroMemory(wide.data(), wide.size() * sizeof(wchar_t));
         if (!isAdded) return false;
     }
     return true;
-}
-
-void Replace(std::string& text, std::string_view what, std::string_view with) {
-    if (what.empty()) return;
-    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + with.size())) text.replace(at, what.size(), with);
-}
-
-/// Every way in which a service could write the key back: as it is, inside of JSON and inside of an address.
-void HideKeys(std::string& text, const WebKeys& keys) {
-    for (const auto& [name, key] : keys.keys) {
-        constexpr std::string_view kDigits = "0123456789ABCDEF";
-        Wiped plain, json, web;
-        plain.text.reserve(key->Size()), json.text.reserve(key->Size() * 2), web.text.reserve(key->Size() * 3);
-        key->AppendTo(plain);
-        for (const char letter : plain.text) {
-            if (letter == '/' || letter == '"' || letter == '\\') json.text += '\\';
-            json.text += letter;
-            if (std::isalnum(static_cast<unsigned char>(letter)) || std::string_view("-_.~").contains(letter)) web.text += letter;
-            else web.text += '%', web.text += kDigits[static_cast<unsigned char>(letter) >> 4], web.text += kDigits[static_cast<unsigned char>(letter) & 15];
-        }
-        for (const Wiped* each : {&plain, &json, &web}) Replace(text, each->text, kHidden);
-    }
 }
 
 std::map<std::string, std::string> HeadersOf(void* web) {
@@ -206,18 +152,19 @@ template <typename Read>
 WebReply Send(const WebRequest& request, const WebKeys& keys, Read read) {
     const std::optional<Parts> parts = PartsOf(request.address);
     if (!parts) return {.problem = "That address is not understood"};
-    const bool hasKey = std::ranges::any_of(request.headers, [](const auto& header) { return !PlacesOf(header.second).empty(); });
+    const bool hasKey = std::ranges::any_of(request.headers, [](const auto& header) { return HasPlaceOfKey(header.second); });
     if (hasKey && !IsUnder(request.address, keys.addresses)) return {.problem = "The key of a service goes only to its own addresses"};
 
     const WebHandle session(WinHttpOpen(L"NextEditor/1.0", IsOwn(*parts) ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return {.problem = Named(GetLastError())};
-    WinHttpSetTimeouts(session.get(), kConnect, kConnect, kSend, static_cast<int>(request.seconds * 1000));
+    const int connects = request.connects > 0 ? static_cast<int>(request.connects * 1000) : kConnect;
+    WinHttpSetTimeouts(session.get(), connects, connects, kSend, static_cast<int>(request.seconds * 1000));
     const WebHandle connection(WinHttpConnect(session.get(), parts->host.c_str(), parts->port, 0));
     const std::wstring method(request.method.begin(), request.method.end());
     const WebHandle web(connection ? WinHttpOpenRequest(connection.get(), method.c_str(), parts->path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, parts->isSafe ? WINHTTP_FLAG_SECURE : 0) : nullptr);
     if (!web) return {.problem = Named(GetLastError())};
     // Another address in an answer is not followed with a key, and nothing of the login of Windows goes out.
-    DWORD follows = hasKey ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, without = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+    DWORD follows = hasKey || request.staysThere ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, without = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(web.get(), WINHTTP_OPTION_REDIRECT_POLICY, &follows, sizeof follows) || !WinHttpSetOption(web.get(), WINHTTP_OPTION_DISABLE_FEATURE, &without, sizeof without)) return {.problem = Named(GetLastError())};
     // Windows gives up on the headers of an answer after 90 seconds, which is less than a picture takes.
     if (DWORD patience = static_cast<DWORD>(request.seconds * 1000); !WinHttpSetOption(web.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &patience, sizeof patience)) return {.problem = Named(GetLastError())};

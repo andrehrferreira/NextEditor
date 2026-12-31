@@ -211,7 +211,9 @@ private:
     /// Runs the push of one repository until it ends, also when that takes hours. The variables are for this push only.
     GitEnd Git(const Repository& repository, const std::vector<std::wstring>& own) {
         // Another revision of a submodule than one of its remote is refused. A rehearsal sent none of them before.
-        std::vector<std::string> arguments = {"push", "--porcelain", m_isRehearsal ? "--recurse-submodules=no" : "--recurse-submodules=check"};
+        std::vector<std::string> arguments;
+        if (const std::string ssh = AwakeSsh(repository); !ssh.empty()) arguments = {"-c", "core.sshCommand=" + ssh};
+        arguments.insert(arguments.end(), {"push", "--porcelain", m_isRehearsal ? "--recurse-submodules=no" : "--recurse-submodules=check"});
         if (m_isRehearsal) arguments.emplace_back("--dry-run");
         // The branch by its name on both sides, so that no setting of the repository adds others or a "+" to it.
         arguments.insert(arguments.end(), {"--", repository.remote, "refs/heads/" + repository.branch + ":" + repository.target});
@@ -231,6 +233,19 @@ private:
         }
         end.code = git.ExitCode();
         return end;
+    }
+
+    /// The ssh of the person, told to say something every half minute. Git connects before the hooks run, and a server
+    /// closes a connection that is quiet for the minutes that they take. Empty when it is another program than ssh.
+    std::string AwakeSsh(const Repository& repository) const {
+        if (!Variable("GIT_SSH_COMMAND").empty() || !Variable("GIT_SSH").empty()) return "";
+        const ProgramResult said = RunProgram(m_git, {"config", "--get", "core.sshCommand"}, repository.root, {}, QuietGit());
+        std::string command = said.started && !said.code ? said.output.substr(0, said.output.find_first_of("\r\n")) : "";
+        if (command.empty()) command = "ssh";
+        const bool isQuoted = command.front() == '"' || command.front() == '\'';
+        const std::string program = isQuoted ? command.substr(1, command.find(command.front(), 1) - 1) : command.substr(0, command.find(' '));
+        const std::string file = program.substr(program.find_last_of("/\\") + 1);
+        return file == "ssh" || file == "ssh.exe" ? command + " -o ServerAliveInterval=30" : "";
     }
 
     std::string AddressOf(const Repository& repository) const {

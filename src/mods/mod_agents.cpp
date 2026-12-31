@@ -16,7 +16,7 @@ Json Told(const Conversation& tab, const RunningAgent& agent, const char* state,
 
 /// Those that work, in the order in which they began, and then the ones that ended, the last one first.
 Json AgentsOf(const App& app, const Conversation& tab) {
-    constexpr const char* kEnds[] = {"done", "failed", "stopped"};
+    constexpr const char* kEnds[] = {"done", "failed", "stopped", "ended"};
     Json agents = Json::array();
     for (const RunningAgent& agent : tab.Lines().Agents()) agents.push_back(Told(tab, agent, "working", DoingOf(app, agent, tab.Lines().FindTool(agent.tool), false), agent.started));
     for (const EndedAgent& ended : tab.Lines().Ended() | std::views::reverse) agents.push_back(Told(tab, ended.agent, kEnds[static_cast<int>(ended.end)], "", ended.time));

@@ -13,7 +13,6 @@
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -48,18 +47,6 @@ MarkLook PageLook() {
 
 bool IsSlash(char letter) { return letter == '/' || letter == '\\'; }
 bool IsOnTheWeb(std::string_view address) { return address.starts_with("https://") || address.starts_with("http://"); }
-
-/// "%20" as the letter that it means.
-std::string Decoded(std::string_view text) {
-    std::string plain;
-    for (size_t i = 0; i < text.size(); ++i) {
-        unsigned int letter = 0;
-        const char* const digits = text.data() + i + 1;
-        if (text[i] == '%' && i + 2 < text.size() && std::from_chars(digits, digits + 2, letter, 16).ptr == digits + 2) plain += static_cast<char>(letter), i += 2;
-        else plain += text[i];
-    }
-    return plain;
-}
 
 std::string PlainText(const MarkText& text) {
     std::string plain;

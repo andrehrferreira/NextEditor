@@ -26,6 +26,7 @@
 #define GLFW_EXPOSE_NATIVE_X11
 #include <GLFW/glfw3native.h>
 #include <X11/cursorfont.h>
+#undef Status // a macro of X, and a member of the textures of ImGui
 
 /// Not in the header of the backend, which is why it is named here.
 ImGuiKey ImGui_ImplGlfw_KeyToImGuiKey(int keycode, int scancode);
@@ -43,6 +44,10 @@ constexpr auto kUnseenFrame = std::chrono::milliseconds(15); // a window that is
 constexpr long long kAwake = 1000;                           // milliseconds
 /// A driver that does not wait for the monitor must not draw as fast as the processor can.
 constexpr double kShortestFrame = 0.004; // seconds
+/// The same for a hidden window with steps, which count frames: the programs and threads that they wait for need time too.
+constexpr double kHurriedFrame = 0.002; // seconds
+/// How often a hidden window draws all the same: the driver keeps a picture that is gone until the next drawing.
+constexpr long long kUnseenPicture = 250; // milliseconds
 /// A signal does not end the wait of GLFW, so a minimized window looks for one this often.
 constexpr double kSignalLook = 0.2; // seconds
 constexpr double kDoubleClick = 0.4; // seconds
@@ -84,6 +89,18 @@ std::string Utf8Of(const wchar_t* text) {
     return {letters.begin(), letters.end()};
 }
 
+/// If a window that ImGui made fits what is asked. Theirs come after the one of the editor.
+template <typename Check> bool HasOtherWindow(Check fits) {
+    const ImVector<ImGuiViewport*>& all = ImGui::GetPlatformIO().Viewports;
+    return std::any_of(all.begin() + std::min(all.Size, 1), all.end(), [&](const ImGuiViewport* each) {
+        auto* const window = static_cast<GLFWwindow*>(each->PlatformHandle);
+        return window && fits(window);
+    });
+}
+
+/// The window that has the keyboard in a check, where the desktop gives it to none.
+ImGuiID g_checkedFocus = 0;
+
 void* ViewOf(GLuint texture) { return reinterpret_cast<void*>(static_cast<uintptr_t>(texture)); }
 void DeleteView(void* view) {
     const auto texture = static_cast<GLuint>(reinterpret_cast<uintptr_t>(view));
@@ -107,10 +124,13 @@ struct Host::State {
     float scale = 1;
     bool hidden = false;
     bool isPaced = false;
+    long long nextUnseen = 0;
     /// The one of the window.
     std::thread::id thread = std::this_thread::get_id();
     /// Until when a minimized window draws.
     std::atomic<long long> awakeUntil = 0;
+    /// When it does that next by itself, 0 for never.
+    long long wakesAt = 0;
     /// The window is on the screen, and what was asked for.
     bool isShown = false;
     bool shows = true;
@@ -122,6 +142,8 @@ struct Host::State {
     bool closing = false;
     /// Files that came from the file manager and nobody took yet.
     std::vector<fs::path> dropped;
+    /// What a hidden window takes for the next place of a new file.
+    std::optional<fs::path> place;
     /// Drawn in the place of the window while nobody sees it, because the pixels of such a window are not kept.
     GLuint offscreen = 0;
     GLuint offscreenColor = 0;
@@ -142,6 +164,7 @@ struct Host::State {
 
     bool CreateWindowFor(const Options& options, const fs::path& icon);
     void InitBackends();
+    void FollowWindows();
     void ShutdownBackends();
     /// Makes everything on the card again after LoseCard.
     void HoldDevice();
@@ -151,6 +174,7 @@ struct Host::State {
     void Frame();
     void FollowShow();
     void FollowPlace();
+    void FollowTextures();
     void SaveCapture(int width, int height);
     void LimitSize();
     /// The direction to resize for a point of the window, or -1 where it is not an edge.
@@ -345,6 +369,33 @@ void Host::State::InitBackends() {
         const fs::path opener = FindInPath("xdg-open");
         return !opener.empty() && OpenProgram(opener, {address});
     };
+    FollowWindows();
+}
+
+/// What the windows of ImGui need besides what its backend does.
+void Host::State::FollowWindows() {
+    ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+    static void (*create)(ImGuiViewport*) = nullptr;
+    create = platform.Platform_CreateWindow;
+    if (!create) return;
+    ImGui::GetMainViewport()->PlatformHandleRaw = window;
+    platform.Platform_CreateWindow = [](ImGuiViewport* viewport) {
+        create(viewport);
+        viewport->PlatformHandleRaw = viewport->PlatformHandle; // the backend gives none here, and the workbench asks for it
+    };
+    static void (*focus)(ImGuiViewport*) = nullptr;
+    focus = platform.Platform_SetWindowFocus;
+    platform.Platform_SetWindowFocus = [](ImGuiViewport* viewport) {
+        if (auto* const window = static_cast<GLFWwindow*>(viewport->PlatformHandle); glfwGetWindowAttrib(window, GLFW_ICONIFIED)) glfwRestoreWindow(window);
+        focus(viewport);
+    };
+    if (!hidden) return;
+    // A check has the windows, and nobody sees them. They take no keyboard from the person, and do not ask where the mouse of the person is.
+    if (!g_checkedFocus) g_checkedFocus = ImGui::GetMainViewport()->ID;
+    platform.Platform_ShowWindow = [](ImGuiViewport*) {};
+    platform.Platform_SetWindowFocus = [](ImGuiViewport* viewport) { g_checkedFocus = viewport->ID; };
+    platform.Platform_GetWindowFocus = [](ImGuiViewport* viewport) { return viewport->ID == g_checkedFocus; };
+    ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasMouseHoveredViewport;
 }
 
 void Host::State::ShutdownBackends() {
@@ -384,6 +435,9 @@ bool Host::State::BindOffscreen(int width, int height) {
 void Host::State::HoldDevice() {
     if (!std::exchange(isLossAsked, false)) return;
     ShutdownBackends(); // closes the windows of ImGui too
+    // The backend asks each window of this list about its keyboard before ImGui makes them again.
+    ImVector<ImGuiViewport*>& all = ImGui::GetPlatformIO().Viewports;
+    all.resize(std::min(all.Size, 1));
     ClearPictures();
     ClearOffscreen();
     ++g_card;
@@ -403,6 +457,8 @@ void Host::State::Frame() {
     for (ImGuiViewport* viewport : platform.Viewports) ImGui::GetBackgroundDrawList(viewport)->AddCallback(platform.DrawCallback_SetSamplerFromTex, nullptr);
     drawFrame();
     ImGui::Render();
+    if (hidden && !capture && Now() < nextUnseen) return FollowTextures();
+    nextUnseen = Now() + kUnseenPicture;
 
     const bool isUnseen = hidden || !isShown || glfwGetWindowAttrib(window, GLFW_ICONIFIED);
     int width = 0, height = 0;
@@ -417,11 +473,23 @@ void Host::State::Frame() {
     if (capture) SaveCapture(width, height);
     if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
         ImGui::UpdatePlatformWindows();
-        ImGui::RenderPlatformWindowsDefault();
+        if (!hidden) ImGui::RenderPlatformWindowsDefault();
         glfwMakeContextCurrent(window);
     }
     if (isUnseen) glFlush();
     else glfwSwapBuffers(window);
+}
+
+/// Of a frame that nobody sees, only what the next ones need goes to the card. Without a graphics card the processors draw, and
+/// the first new letter waited for all the frames of before.
+void Host::State::FollowTextures() {
+    if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+        ImGui::UpdatePlatformWindows();
+        glfwMakeContextCurrent(window);
+    }
+    for (ImTextureData* texture : ImGui::GetPlatformIO().Textures)
+        if (texture->Status != ImTextureStatus_OK) ImGui_ImplOpenGL3_UpdateTexture(texture);
+    glFlush();
 }
 
 void Host::State::SaveCapture(int width, int height) {
@@ -466,7 +534,7 @@ bool Host::Open(const Options& options, const fs::path& icon) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    if (!options.hidden) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (!options.hidden || options.hasWindows) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     state.InitBackends();
     return true;
@@ -550,8 +618,10 @@ void Host::Run(const std::function<void()>& drawFrame) {
         }
         state.FollowShow();
         const bool isMinimized = !state.hidden && glfwGetWindowAttrib(state.window, GLFW_ICONIFIED);
-        if (isMinimized && Now() > state.awakeUntil) {
-            glfwWaitEventsTimeout(kSignalLook);
+        if (state.wakesAt && Now() >= state.wakesAt) state.wakesAt = 0, state.awakeUntil = Now() + kAwake;
+        if (isMinimized && Now() > state.awakeUntil && !HasOtherWindow([](GLFWwindow* each) { return glfwGetWindowAttrib(each, GLFW_VISIBLE) && !glfwGetWindowAttrib(each, GLFW_ICONIFIED); })) {
+            const double rest = state.wakesAt ? static_cast<double>(std::max(state.wakesAt - Now(), 1LL)) / 1000 : kSignalLook;
+            glfwWaitEventsTimeout(std::min(rest, kSignalLook));
             continue;
         }
         const double began = glfwGetTime();
@@ -559,7 +629,7 @@ void Host::Run(const std::function<void()>& drawFrame) {
         state.FollowPlace();
         if (state.hidden && state.isPaced) glfwWaitEventsTimeout(std::chrono::duration<double>(kUnseenFrame).count()); // what Wake brings ends it
         else if (!state.hidden && (!state.isShown || isMinimized)) std::this_thread::sleep_for(kUnseenFrame);
-        else if (const double left = kShortestFrame - (glfwGetTime() - began); !state.hidden && left > 0) std::this_thread::sleep_for(std::chrono::duration<double>(left));
+        else if (const double left = (state.hidden ? kHurriedFrame : kShortestFrame) - (glfwGetTime() - began); left > 0) std::this_thread::sleep_for(std::chrono::duration<double>(left));
     }
     state.drawFrame = nullptr;
 }
@@ -654,6 +724,11 @@ void Host::Wake() const {
     glfwPostEmptyEvent();
 }
 
+void Host::WakeIn(double seconds) const {
+    const long long at = Now() + static_cast<long long>(seconds * 1000);
+    if (!m_state->wakesAt || at < m_state->wakesAt) m_state->wakesAt = at;
+}
+
 void Host::SetPaced(bool on) { m_state->isPaced = on; }
 
 void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
@@ -662,18 +737,27 @@ void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
 }
 
 void Host::Minimize() { glfwIconifyWindow(m_state->window); }
-void Host::ToggleMaximize() { IsMaximized() ? glfwRestoreWindow(m_state->window) : glfwMaximizeWindow(m_state->window); }
+void Host::ToggleMaximize() {
+    if (!m_state->hidden) return IsMaximized() ? glfwRestoreWindow(m_state->window) : glfwMaximizeWindow(m_state->window);
+    int left = 0, top = 0, width = 0, height = 0; // to maximize a hidden window would show it
+    if (GLFWmonitor* const screen = glfwGetPrimaryMonitor()) glfwGetMonitorWorkarea(screen, &left, &top, &width, &height);
+    if (width > 0 && height > 0) glfwSetWindowSize(m_state->window, width, height);
+}
+void Host::Maximize(void* window) const {
+    if (!m_state->hidden) glfwMaximizeWindow(static_cast<GLFWwindow*>(window));
+}
+bool Host::IsMaximized(void* window) const { return glfwGetWindowAttrib(static_cast<GLFWwindow*>(window), GLFW_MAXIMIZED); }
 bool Host::IsMaximized() const { return glfwGetWindowAttrib(m_state->window, GLFW_MAXIMIZED); }
 
 // ─── Dialogs ────────────────────────────────────────────────────────────────
 
 namespace {
 
-enum class Ask { File, SaveFile, Files, Folder };
+enum class Ask { File, Place, Files, Folder };
 
 /// What the person chooses in a dialog of zenity, or of kdialog. Not on the thread of the window, which goes on drawing.
-/// `patterns` are those of Windows, such as "*.png;*.jpg".
-std::vector<fs::path> AskForItems(Ask what, const std::string& name, std::string patterns) {
+/// `patterns` are those of Windows, such as "*.png;*.jpg". `proposed` is only for a place.
+std::vector<fs::path> AskForItems(Ask what, const std::string& name, std::string patterns, const fs::path& proposed = {}) {
     std::ranges::replace(patterns, ';', ' ');
     if (patterns == "*.*") patterns = "*"; // here it would leave out names without a point
     std::vector<std::string> arguments;
@@ -682,12 +766,12 @@ std::vector<fs::path> AskForItems(Ask what, const std::string& name, std::string
     if (!program.empty()) {
         arguments = {"--file-selection"};
         if (!name.empty()) arguments.push_back("--title=" + name), arguments.push_back("--file-filter=" + name + " | " + patterns);
-        if (what == Ask::SaveFile) arguments.insert(arguments.end(), {"--save", "--confirm-overwrite"});
+        if (what == Ask::Place) arguments.insert(arguments.end(), {"--save", "--confirm-overwrite", "--filename=" + PathText(proposed)});
         if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separator=//"});
         if (what == Ask::Folder) arguments.push_back("--directory");
     } else if (program = FindInPath("kdialog"); !program.empty()) {
-        const char* const kind = what == Ask::SaveFile ? "--getsavefilename" : what == Ask::Folder ? "--getexistingdirectory" : "--getopenfilename";
-        arguments = {kind, PathText(HomeFolder())};
+        const char* const kind = what == Ask::Place ? "--getsavefilename" : what == Ask::Folder ? "--getexistingdirectory" : "--getopenfilename";
+        arguments = {kind, PathText(what == Ask::Place ? proposed : HomeFolder())};
         if (what != Ask::Folder) arguments.push_back(name + " (" + patterns + ")");
         if (what == Ask::Files) arguments.insert(arguments.end(), {"--multiple", "--separate-output"}), between = "\n";
         if (!name.empty()) arguments.insert(arguments.end(), {"--title", name});
@@ -718,9 +802,21 @@ void Host::PickFile(Later<fs::path>& result, const wchar_t* name, const wchar_t*
     result.Start([name = Utf8Of(name), pattern = Utf8Of(pattern)] { return AskForPath(Ask::File, name, pattern); });
 }
 
-void Host::PickSaveFile(Later<fs::path>& result, const wchar_t* name, const wchar_t* pattern) const {
-    result.Start([name = Utf8Of(name), pattern = Utf8Of(pattern)] { return AskForPath(Ask::SaveFile, name, pattern); });
+void Host::PickPlace(Later<fs::path>& result, const fs::path& proposed, const wchar_t* name, const wchar_t* pattern) const {
+    result.Start([isHidden = m_state->hidden, answer = std::exchange(m_state->place, {}), proposed, name = Utf8Of(name), pattern = Utf8Of(pattern)] {
+        std::error_code problem;
+        if (isHidden && answer) return *answer;
+        if (isHidden) return fs::exists(proposed, problem) ? fs::path() : proposed;
+        const std::vector<fs::path> chosen = AskForItems(Ask::Place, name, pattern, proposed);
+        if (chosen.empty()) return fs::path();
+        fs::path place = chosen.front();
+        // The dialog asked about the name without an ending, so nothing may be at the one with it.
+        if (pattern != "*.*" && !place.has_extension() && !fs::exists(fs::path(place) += proposed.extension(), problem)) place += proposed.extension();
+        return place;
+    });
 }
+
+void Host::AnswerPlace(fs::path place) { m_state->place = std::move(place); }
 
 void Host::PickFolder(Later<fs::path>& result) const {
     result.Start([] { return AskForPath(Ask::Folder, "", ""); });
@@ -761,7 +857,7 @@ void Host::CallPerson() const {
     if (!IsFocused()) glfwRequestWindowAttention(m_state->window);
 }
 
-bool Host::IsFocused() const { return m_state->hidden || !m_state->isShown || glfwGetWindowAttrib(m_state->window, GLFW_FOCUSED); }
+bool Host::IsFocused() const { return m_state->hidden || !m_state->isShown || glfwGetWindowAttrib(m_state->window, GLFW_FOCUSED) || HasOtherWindow([](GLFWwindow* each) { return glfwGetWindowAttrib(each, GLFW_FOCUSED) != 0; }); }
 
 float Host::Scale() const { return m_state->scale; }
 

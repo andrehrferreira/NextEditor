@@ -1,5 +1,6 @@
 #include "platform/move_files.h"
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -40,7 +41,7 @@ std::string CopyFile(const fs::path& from, const fs::path& to, CopyWork& work) {
         for (ssize_t done = 0; done < read;) {
             const ssize_t written = write(target.number, block.data() + done, static_cast<size_t>(read - done));
             if (written < 0 && errno != EINTR) return std::strerror(errno);
-            if (written > 0) done += written;
+            if (written > 0) done += written, work.bytes += static_cast<uint64_t>(written);
         }
     }
     // As Windows does, the copy has the time of the file. A disk without permissions refuses the first one, and the copy is whole all the same.

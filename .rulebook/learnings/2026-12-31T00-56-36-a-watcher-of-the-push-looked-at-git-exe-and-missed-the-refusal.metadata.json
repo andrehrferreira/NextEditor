@@ -1,0 +1,12 @@
+{
+  "id": "2026-12-31T00-56-36-a-watcher-of-the-push-looked-at-git-exe-and-missed-the-refusal",
+  "title": "A watcher of the push looked at git.exe and missed the refusal",
+  "content": "Cause: git.exe of other windows runs all the time, so 'git still runs' never became false, and the refused push stood unnoticed for 35 minutes. Fix: watch the process whose command line ends in scripts/gate.py, then compare origin/main once; push_state tells the reason. Also run every test class that reads a state text after changing that text: only the full suite found test_mods.",
+  "source": "manual",
+  "tags": [],
+  "createdAt": "2026-12-31T00:56:36.661Z",
+  "occurrences": 1,
+  "lastSeenAt": "2026-12-31T00:56:36.661Z",
+  "technique": "release",
+  "check": "The watcher names one process of this push, and reports its end for both good and bad."
+}

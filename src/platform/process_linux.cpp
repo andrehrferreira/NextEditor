@@ -4,12 +4,16 @@
 #include "platform/spawn_linux.h"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <fcntl.h>
+#include <mutex>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 namespace next {
@@ -21,6 +25,39 @@ namespace fs = std::filesystem;
 constexpr int kPipeSize = 1 << 20;
 constexpr std::size_t kMaxReadPerFrame = 1 << 18;
 constexpr int kBehind = 5;
+
+constexpr std::chrono::seconds kLongestFind(3);
+
+/// What GiveVariables gives. Its thread can outlive the window, so both hold it.
+struct Given {
+    std::mutex mutex;
+    std::condition_variable isFound;
+    std::function<GivenVariables(const GivenVariables&)> find;
+    GivenVariables found;
+    /// Of the last look. What an earlier one finds after it counts no more.
+    int turn = 0;
+    bool isLooking = false;
+    std::chrono::steady_clock::time_point patience;
+};
+
+const std::shared_ptr<Given>& GetGiven() {
+    static const auto given = std::make_shared<Given>();
+    return given;
+}
+
+/// To call with the mutex held.
+void Look(const std::shared_ptr<Given>& given) {
+    given->isLooking = true;
+    given->patience = std::chrono::steady_clock::now() + kLongestFind;
+    std::thread([given, turn = ++given->turn, find = given->find, before = given->found] {
+        GivenVariables found = find(before);
+        const std::scoped_lock lock(given->mutex);
+        if (turn != given->turn) return;
+        given->found = std::move(found);
+        given->isLooking = false;
+        given->isFound.notify_all();
+    }).detach();
+}
 
 /// UTF-8 as the wide text of the headers. A byte that is not UTF-8 is kept as one of U+DC80 to U+DCFF, which Utf8 puts back.
 std::wstring Wide(std::string_view text) {
@@ -77,6 +114,8 @@ bool IsInsideEditor() {
     return false;
 }
 
+std::vector<std::string> LinesFor(const std::wstring& variables) { return LinesOfVariables(variables.empty() ? OwnVariables() : variables); }
+
 pid_t StartAlone(const fs::path& program, const std::vector<std::string>& arguments, const fs::path& folder) {
     return StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = {}, .isApart = true, .hold = {}});
 }
@@ -99,15 +138,33 @@ std::vector<std::string> LinesOfVariables(const std::wstring& variables) {
     return lines;
 }
 
+void GiveVariables(std::function<GivenVariables(const GivenVariables&)> find) {
+    const std::shared_ptr<Given>& given = GetGiven();
+    const std::scoped_lock lock(given->mutex);
+    given->find = std::move(find);
+    given->found.clear();
+    Look(given);
+}
+
+std::wstring OwnVariables() { return VariablesWith({}, {}); }
+
 std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::vector<std::wstring>& more) {
+    const std::shared_ptr<Given>& given = GetGiven();
+    std::unique_lock lock(given->mutex);
+    if (!given->isLooking && !given->found.empty()) Look(given);
+    const bool isKnown = given->isFound.wait_until(lock, auto(given->patience), [&] { return !given->isLooking; });
+    const GivenVariables found = isKnown ? given->found : GivenVariables();
+    lock.unlock();
+    // Linux takes the first of two with one name, so a new value takes the old one out.
+    const auto isIn = [&more](const std::wstring_view name) { return std::ranges::any_of(more, [&](const std::wstring& other) { return std::wstring_view(other).substr(0, other.find(L'=')) == name; }); };
     std::wstring all;
     for (char** each = environ; *each; ++each) {
         const std::wstring line = Wide(*each);
         const std::wstring_view name = std::wstring_view(line).substr(0, line.find(L'='));
-        // Linux takes the first of two with one name, so a new value takes the old one out.
-        const bool isReplaced = std::ranges::any_of(more, [&](const std::wstring& other) { return std::wstring_view(other).substr(0, other.find(L'=')) == name; });
-        if (!isReplaced && std::ranges::find(without, name) == without.end()) all.append(line).push_back(L'\0');
+        if (!isIn(name) && std::ranges::find(without, name) == without.end() && std::ranges::find(found, name, &GivenVariables::value_type::first) == found.end()) all.append(line).push_back(L'\0');
     }
+    for (const auto& [name, value] : found)
+        if (!isIn(name)) all.append(name).append(L"=").append(value).push_back(L'\0');
     for (const std::wstring& each : more) all.append(each).push_back(L'\0');
     return all;
 }
@@ -180,7 +237,7 @@ bool ChildProcess::Begin(const fs::path& program, const std::vector<std::string>
     pid_t process = -1;
     if (OpenPipe(childInput, input) && OpenPipe(m_state->output, childOutput)) {
         fcntl(input, F_SETPIPE_SZ, kPipeSize);
-        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesOfVariables(variables), .input = childInput, .output = childOutput, .errors = childOutput,
+        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesFor(variables), .input = childInput, .output = childOutput, .errors = childOutput,
                               .endSignal = SIGTERM, // when the editor breaks, the program can still end what it started
                               .hold = [hold](pid_t child) { hold(HandleOf(child)); }});
     }
@@ -218,14 +275,12 @@ bool ChildProcess::StartInTerminal(const fs::path& program, const std::vector<st
     }
     // A terminal of the desktop can have variables of its own, so the ones that differ are said to it too. Not all of them, because
     // everybody on the computer can read the arguments of a program.
-    const std::vector<std::string> wanted = LinesOfVariables(variables), own = AllVariables();
+    const std::vector<std::string> wanted = LinesFor(variables), own = AllVariables();
     words.emplace_back("/usr/bin/env");
-    if (!wanted.empty()) {
-        for (const std::string& each : own)
-            if (std::ranges::none_of(wanted, [&](const std::string& other) { return NameOf(other) == NameOf(each); })) words.insert(words.end(), {"-u", std::string(NameOf(each))});
-        for (const std::string& each : wanted)
-            if (std::ranges::find(own, each) == own.end()) words.push_back(each);
-    }
+    for (const std::string& each : own)
+        if (std::ranges::none_of(wanted, [&](const std::string& other) { return NameOf(other) == NameOf(each); })) words.insert(words.end(), {"-u", std::string(NameOf(each))});
+    for (const std::string& each : wanted)
+        if (std::ranges::find(own, each) == own.end()) words.push_back(each);
     words.push_back(program.string());
     words.insert(words.end(), arguments.begin(), arguments.end());
     m_state = std::make_unique<State>();
@@ -283,7 +338,7 @@ ProgramResult RunProgram(const fs::path& program, const std::vector<std::string>
     int childInput = -1, toChild = -1, output = -1, childOutput = -1, errors = -1, childErrors = -1;
     pid_t process = -1;
     if (OpenPipe(childInput, toChild) && OpenPipe(output, childOutput) && OpenPipe(errors, childErrors))
-        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesOfVariables(variables), .input = childInput, .output = childOutput, .errors = childErrors, .hold = {}});
+        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesFor(variables), .input = childInput, .output = childOutput, .errors = childErrors, .hold = {}});
     CloseDescriptor(childInput), CloseDescriptor(childOutput), CloseDescriptor(childErrors);
     result.started = process > 0;
     if (result.started) {

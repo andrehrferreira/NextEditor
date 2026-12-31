@@ -26,6 +26,8 @@ constexpr size_t kMostQuestions = 50, kMostOptions = 50, kFewestLevels = 2, kMos
 /// Bytes of an answer that a session gets: about 3 thousand tokens, which it reads again with each of its steps.
 constexpr size_t kLongestAnswer = 12 << 10;
 constexpr HostRoles kSessions = kPersonRoles | HostRole::Assistant | HostRole::Agent;
+/// The assistant spends no money: it would be the word of a model and not of the person.
+constexpr HostRoles kPaying = kPersonRoles | HostRole::Agent;
 
 int64_t Now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
@@ -174,8 +176,9 @@ Json Services::Standings() const {
         Json& list = all[words.id] = Json::array();
         for (const std::string& id : m_choices.Order(m_services, words.kind)) {
             const Service& service = *Find(m_services, id);
-            Json each = {{"service", id}, {"name", service.name}, {"state", NameOf(m_choices.Of(service, words.kind, m_keys.Has(id), now))}};
-            if (const std::optional<Mark> mark = m_choices.MarkOf(id, now)) each["since"] = mark->since, each["until"] = mark->until;
+            const Standing standing = m_choices.Of(service, words.kind, m_keys.Has(id), now);
+            Json each = {{"service", id}, {"name", service.name}, {"state", NameOf(standing)}};
+            if (const std::optional<Mark> mark = m_choices.MarkOf(id, now); mark && standing != Standing::Ready) each["since"] = mark->since, each["until"] = mark->until;
             if (service.AsksFirst()) each["asksFirst"] = true;
             list.push_back(std::move(each));
         }
@@ -184,7 +187,7 @@ Json Services::Standings() const {
 }
 
 HostOperation Services::Maker(Kind kind, const char* name, const char* description, const char* parameters, std::vector<std::string> required) {
-    return {name, description, parameters, std::move(required), RemoteEffect::Changes, kSessions, [this, kind](HostBase& host, HostCall& call) { return IsAnswer(kind) ? AskFor(host, call, kind) : Make(host, call, kind); }};
+    return {name, description, parameters, std::move(required), RemoteEffect::Changes, kPaying, [this, kind](HostBase& host, HostCall& call) { return IsAnswer(kind) ? AskFor(host, call, kind) : Make(host, call, kind); }};
 }
 
 std::vector<HostOperation> Services::Tools() {
@@ -234,7 +237,7 @@ std::vector<HostOperation> Services::Tools() {
                   "levels": {"type": "array", "items": {"type": "string"}, "description": "Or 2 to 10 steps, the lowest first: the answer is a number from 0 to 1"}})",
               {"questions"}),
         {"job", "How something is that a service makes, such as a picture. Waits up to a minute for its end. Without an id: all that was asked for in this project in the last hour, also before the editor ended.",
-         R"({"id": {"type": "string"}, "seconds": {"type": "number", "description": "How long to wait, 60 by default and at most"}})", {}, RemoteEffect::Reads, kSessions,
+         R"({"id": {"type": "string"}, "seconds": {"type": "number", "description": "How long to wait, 60 by default and at most"}})", {}, RemoteEffect::Reads, kPaying,
          [this](HostBase&, HostCall& call) { return WaitForJob(call); }},
         {"services", "The AI services of the person for each kind of work, in their order, and how each one is: ready, no credit, no key, off or not here yet. Never a key.", "{}", {}, RemoteEffect::Reads, kSessions,
          [this](HostBase&, HostCall&) -> std::optional<Json> { return Standings(); }},
@@ -272,10 +275,23 @@ Json Services::Questions() const {
     return all;
 }
 
-std::vector<HostOperation> Services::OfPage() {
+void Services::KeyChanged(HostBase& host, const Service& service, const char* how) {
+    m_choices.TakeMark(service.id);
+    m_left.erase(service.id); // so the page asks at once, and says if the key is good
+    host.Log(LogLevel::Info, "services", std::format("The key of {} was {}", service.id, how));
+}
+
+Json Services::Changed(HostBase& host) {
     // What the person did is on the disk before they are told that it was done. A page that waits for news gets it now, and not at
     // the next turn of the host, which can be a second later.
-    const auto done = [this](HostBase& host) -> std::optional<Json> { return Write(host), m_board = Board(), host.Wake(), Json{{"version", ++m_version}}; };
+    Write(host);
+    m_board = Board();
+    host.Wake();
+    return {{"version", ++m_version}};
+}
+
+std::vector<HostOperation> Services::OfPage() {
+    const auto done = [this](HostBase& host) -> std::optional<Json> { return Changed(host); };
     return {
         {"services.list", "What the page shows. With the number of the last one it waits until something changes.", R"({"after": {"type": "integer"}, "seconds": {"type": "number"}})", {}, RemoteEffect::Reads, kPersonRoles,
          [this](HostBase&, HostCall& call) -> std::optional<Json> {
@@ -293,7 +309,12 @@ std::vector<HostOperation> Services::OfPage() {
         {"services.set", "Turns a service on or off, or gives it another model for a kind of work.", R"({"service": {"type": "string"}, "isOn": {"type": "boolean"}, "models": {"type": "object"}})", {"service"}, RemoteEffect::Changes, kPersonRoles,
          [this, done](HostBase& host, HostCall& call) {
              const Service& service = Named(call);
-             for (const auto& [kind, model] : call.Get<Json>("models", Json::object()).items()) m_choices.SetModel(service.id, KindNamed(kind), model.get<std::string>());
+             for (const auto& [id, given] : call.Get<Json>("models", Json::object()).items()) {
+                 const Kind kind = KindNamed(id);
+                 const std::string model = given.get<std::string>();
+                 if (const std::string why = service.whyNotModel && !model.empty() ? service.whyNotModel(kind, model) : ""; !why.empty()) throw std::runtime_error(why);
+                 m_choices.SetModel(service.id, kind, model);
+             }
              if (call.Has("isOn")) m_choices.Turn(service.id, call.Get<bool>("isOn", true));
              return done(host);
          }, true},
@@ -303,9 +324,7 @@ std::vector<HostOperation> Services::OfPage() {
              if (!service.begin && service.addresses.empty()) throw std::runtime_error(std::format("{} is not here yet, so its key has no use", service.name));
              if (call.Has("sealed")) m_keys.Set(service.id, call.Get<std::string>("sealed", ""));
              else m_keys.Forget(service.id);
-             m_choices.TakeMark(service.id);
-             m_left.erase(service.id); // so the page asks at once, and says if the key is good
-             host.Log(LogLevel::Info, "services", std::format("The key of {} was {}", service.id, call.Has("sealed") ? "typed" : "forgotten"));
+             KeyChanged(host, service, call.Has("sealed") ? "typed" : "forgotten");
              return done(host);
          }, true},
         {"services.asks", "What the person is asked before a service is paid. With the number of the last one it waits until something changes.", R"({"after": {"type": "integer"}, "seconds": {"type": "number"}})", {}, RemoteEffect::Reads, kPersonRoles,
@@ -332,6 +351,7 @@ std::vector<HostOperation> Services::OfPage() {
 std::vector<HostOperation> Services::Operations() {
     std::vector<HostOperation> all = Tools();
     std::ranges::move(OfPage(), std::back_inserter(all));
+    std::ranges::move(OfImport(), std::back_inserter(all));
     return all;
 }
 

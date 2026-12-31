@@ -1,5 +1,6 @@
 // The parts of the AI services that know no network, and the sender of requests, for test_services.py. Each command takes a file of
 // JSON and prints what came of it.
+#include "nexthost/services/env_files.h"
 #include "nexthost/services/jobs.h"
 #include "nexthost/services/project_files.h"
 #include "platform/secrets.h"
@@ -174,6 +175,27 @@ Json Keys(const Json& scene) {
     return {{"names", names}, {"texts", texts}};
 }
 
+/// Looks for keys in a folder and, for each of `read`, if the key there is the one that the test wrote.
+Json Env(const Json& scene) {
+    const std::vector<Service> services = KnownServices();
+    const std::filesystem::path folder = PathFrom(scene["folder"]);
+    Json keys = Json::array(), read = Json::array();
+    try {
+        const EnvLook look = LookForKeys(folder, services);
+        for (const EnvKey& key : look.keys) keys.push_back({key.file, key.variable, key.service, key.same, key.isOfServer});
+        for (const Json& each : scene.value("read", Json::array())) try {
+                Wiped key;
+                ReadEnvKey(folder, each["file"], each["variable"], *Find(services, each["service"].get<std::string>()), key);
+                read.push_back(key.text == each["key"].get<std::string>());
+            } catch (const std::runtime_error& wrong) {
+                read.push_back(wrong.what());
+            }
+        return {{"keys", keys}, {"files", look.files}, {"others", look.others}, {"withoutKey", look.withoutKey}, {"isCut", look.isCut}, {"read", read}};
+    } catch (const std::runtime_error& wrong) {
+        return {{"problem", wrong.what()}};
+    }
+}
+
 } // namespace
 
 int main(int count, char** arguments) {
@@ -186,6 +208,7 @@ int main(int count, char** arguments) {
     else if (command == "write") said = Write(scene);
     else if (command == "send") said = Send(scene);
     else if (command == "keys") said = Keys(scene);
+    else if (command == "env") said = Env(scene);
     else return 2;
     std::printf("%s\n", said.dump(-1, ' ', false, Json::error_handler_t::replace).c_str());
     return 0;

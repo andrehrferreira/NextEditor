@@ -4,6 +4,7 @@ The editor starts this file in a process of its own and talks to it by lines of 
 \\t, \\n and \\\\ escaped. A plugin that fails or never answers ends here, and the editor goes on.
 """
 import os
+import re
 import sys
 import traceback
 
@@ -15,19 +16,9 @@ def emit(*fields):
 
 
 def split(line):
-    marks = {"t": "\t", "n": "\n", "\\": "\\"}
-    fields, position = [""], 0
-    while position < len(line):
-        letter = line[position]
-        if letter == "\t":
-            fields.append("")
-        elif letter == "\\" and position + 1 < len(line):
-            position += 1
-            fields[-1] += marks.get(line[position], line[position])
-        else:
-            fields[-1] += letter
-        position += 1
-    return fields
+    """Each field in one go, because a file or an id can have a million letters."""
+    marks = {"t": "\t", "n": "\n"}
+    return [re.sub(r"\\(.)", lambda mark: marks.get(mark[1], mark[1]), field) for field in line.split("\t")]
 
 
 class Log:

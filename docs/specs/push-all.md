@@ -22,7 +22,7 @@ When something did not go, the page keeps the whole result: those that went with
 - **A submodule that cannot go holds back every repository around it**, up to the project. The others go on.
 - **What went stays.** Git cannot take back a push, so there is no "all or nothing". After the cause is gone, Push All sends the rest.
 - **Only commits.** What is not committed is listed in the answer to Claude, and never committed by the push.
-- **Never with force and never without the hooks**, whatever the repository has in `remote.<name>.push`. The hooks may take hours: there is no limit of time.
+- **Never with force and never without the hooks**, whatever the repository has in `remote.<name>.push`. The hooks may take hours: there is no limit of time. Git connects before they run, so ssh says something every 30 seconds, or the server would close the quiet connection. An ssh of another maker and `GIT_SSH_COMMAND` stay as they are.
 - **Nothing is guessed.** These are not sent, and the reason says what to do: a branch without an upstream, commits outside of a branch, no remote, and a remote with commits that are not here.
 - **One question for the key.** With no answer to it, the other repositories do not ask again.
 - **GitHub without a login for https** goes by ssh for that push. The configuration of the repository does not change.

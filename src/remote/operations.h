@@ -9,6 +9,7 @@
 namespace next {
 
 class App;
+class Conversation;
 
 /// What an operation knows about the request. One that has to wait returns nothing, and is called again in the next frame.
 struct RemoteCall {
@@ -17,6 +18,8 @@ struct RemoteCall {
     std::string client;
     /// Its process, 0 when it is not known.
     unsigned long process = 0;
+    /// Id of the conversation whose own server asks, empty for anybody else.
+    std::string conversation;
     /// Frames and seconds since the first call.
     int frames = 0;
     double seconds = 0;
@@ -75,9 +78,14 @@ std::vector<RemoteOperation> HostOperations();
 std::vector<RemoteOperation> PushOperations();
 std::vector<RemoteOperation> ReportOperations();
 std::vector<RemoteOperation> BoardOperations();
+std::vector<RemoteOperation> StepsOperations();
+std::vector<RemoteOperation> WorkOperations();
+std::vector<RemoteOperation> AgentOperations();
 
 // ─── Shared by them ─────────────────────────────────────────────────────────
 
+/// The conversation of this window whose tool is at work with these parameters, also in one of its agents. Null for none.
+Conversation* AskerOf(App& app, std::string_view tool, const Json& parameters);
 /// Messages of the log from this number on, each one in a line of text.
 Json MessagesSince(const App& app, long long number, LogLevel lowest, size_t limit);
 /// Letters and digits in lower case, so that "text_size" finds "Text size".

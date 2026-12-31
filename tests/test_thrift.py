@@ -103,7 +103,7 @@ class LongConversationTest(AgentTokensTest):
 
     def test_claude_gets_the_window_and_the_longest_output_and_the_person_can_leave_them_to_it(self):
         settings = self.settings()
-        self.assertEqual((settings["autoCompactWindow"], settings["bashOutputMaxChars"]), (200000, 12000))
+        self.assertEqual((settings["autoCompactWindow"], settings["bashOutputMaxChars"]), (530000, 12000))
         self.choose(compact_at=50, longest_output=20)
         settings = self.settings()
         self.assertEqual((settings["autoCompactWindow"], settings["bashOutputMaxChars"]), (100000, 20000))
@@ -140,106 +140,19 @@ class LongConversationTest(AgentTokensTest):
 
     def test_size_is_told_from_the_answers_and_a_summary_makes_it_small(self):
         read = self.talk(self.LONG, ENDS)[-1]
-        self.assertEqual((read["agentSize"], read["agentIsLong"]), (163000, True))
+        self.assertEqual(read["agentSize"], 163000)
         summed = self.talk(self.LONG + "|compact", ENDS)[-1]
-        self.assertEqual((summed["agentSize"], summed["agentIsLong"]), (0, False))
+        self.assertEqual(summed["agentSize"], 0)
         after = self.talk(self.LONG + "|compact|say done", ENDS)[-1]
-        self.assertEqual((after["agentSize"], after["agentIsLong"]), (1100, False))
+        self.assertEqual(after["agentSize"], 1100)
 
-    AFRESH = ("see Begin afresh", "type the next task", "wait 5", 'click "Begin afresh"', "wait 10")
-    STILL = "It stood still for more than an hour"
-    DONE = "What was asked here is done."
-
-    def age(self, session, hours=2):
-        """The conversation of the file was so long ago."""
-        file = next((self.home / ".claude").glob(f"projects/*/{session}.jsonl"))
-        ago = (datetime.now(UTC) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        file.write_text(re.sub(r'"timestamp": ?"[^"]*"', f'"timestamp": "{ago}"', file.read_text(encoding="utf-8")), encoding="utf-8")
-
-    def back(self, *steps):
-        """The same conversation in an editor that starts again."""
-        return self.panel('until "agentSize":1', "wait 5", *steps)[-1]
-
-    def test_person_begins_afresh_with_a_note_and_what_is_typed(self):
-        """Without a journal the note has the words of the conversation itself."""
-        steps = {"todos": [{"content": "Paint the tower", "status": "in_progress"}, {"content": "Build the wall", "status": "completed"}]}
-        words = "word \u00e1 " * 300
-        fresh = self.talk(f"tool TodoWrite {json.dumps(steps)}|" + "context 163000|say " + words, ENDS, *self.AFRESH)[-1]
-        self.assertEqual((fresh["agentSize"], fresh["agentAfresh"], fresh["agentTabs"], fresh["agentMessages"]), (0, "", 2, 0))
-        draft = fresh["agentDraft"]
-        self.assertRegex(draft, r"(?s)^This goes on from an earlier conversation\..*I asked first:\n- do t\nSteps still open:\n- Paint the tower\nThe last answer was:\n- word \u00e1 .*\.\.\.\nAll of it is in (?!//)\S.*\.jsonl: .*\n\nthe next task$")
-        self.assertNotIn("Build the wall", draft)
-        self.assertLess(len(draft), 4000)
-
-    def test_note_is_short_for_a_conversation_with_many_words(self):
-        words = "word \u00e1 " * 200
-        self.scripts(t=self.LONG)
-        many = [step for number in range(5) for step in (*say(f"say {number} {words}"), ENDS)]
-        steps = {"todos": [{"content": f"{number} {words}", "status": "pending"} for number in range(20)]}
-        deep = self.folder / ("deep/" * 18)
-        deep.mkdir(parents=True)
-        for number in range(20):
-            (deep / f"{number}.txt").write_text("one", encoding="utf-8")
-        files = "|".join("tool Read " + json.dumps({"file_path": str(deep / f"{number}.txt")}) for number in range(20))
-        self.scripts(last=f"tool TodoWrite {json.dumps(steps)}|{files}|{self.LONG} {words}")
-        draft = self.panel(*say("do t"), ENDS, *many, *say("do last"), ENDS, *self.AFRESH)[-1]["agentDraft"]
-        self.assertLess(len(draft.encode()), 4500)
-        self.assertIn("I asked first:\n- do t\nI said last:\n- say 3 word", draft)
-
-    def test_note_names_the_journal(self):
-        first = self.talk(self.LONG, ENDS)[-1]
-        self.journal(first["agentSession"], open=[{"id": "r7", "text": "Paint"}])
-        draft = self.back(*self.AFRESH)["agentDraft"]
-        self.assertIn(f'What is open is in .rulebook/sessions/{first["agentSession"]}.todo.json, and the lines with "e":"keep" in {first["agentSession"]}.jsonl beside it', draft)
-        self.assertTrue(draft.endswith("\n\nthe next task"), draft)
-        self.assertLess(len(draft), 700)
-
-    def test_long_pause_offers_it_once(self):
-        said = self.talk("context 101000|say read", ENDS)[-1]
-        self.assertEqual(said["agentAfresh"], "")
-        self.age(said["agentSession"])
-        rested = self.back("see Not now")["agentAfresh"]
-        self.assertIn("has 101k tokens", rested)
-        self.assertIn(self.STILL, rested)
-        self.assertEqual(self.back('click "Not now"', "wait 5")["agentAfresh"], "")
-        self.assertEqual(self.back()["agentAfresh"], "", "the person was asked about this pause")
-        self.age(said["agentSession"], 5)
-        self.assertIn(self.STILL, self.back()["agentAfresh"], "another pause costs again")
-        self.choose(fresh_at=0)
-        self.assertEqual(self.back()["agentAfresh"], "")
-
-    def test_work_that_is_done_offers_it(self):
-        def steps(state):
-            return "tool TodoWrite " + json.dumps({"todos": [{"content": "Paint", "status": state}]})
-
-        self.assertEqual(self.talk(steps("in_progress") + "|context 101000|say read", ENDS)[-1]["agentAfresh"], "")
-        self.assertEqual(self.talk(steps("completed") + "|context 99000|say read", ENDS)[-1]["agentAfresh"], "")
-        [working, done] = self.talk(steps("completed") + "|context 101000|say read|pause 4", 'until "agentLast":"read"', "wait 5", "state", ENDS)
-        self.assertEqual(working["agentAfresh"], "")
-        self.assertIn(self.DONE, done["agentAfresh"])
-        self.assertNotIn(self.STILL, done["agentAfresh"])
-
-    def test_journal_with_nothing_open_offers_it(self):
-        said = self.talk("context 101000|say read", ENDS)[-1]
-        for opened, closed, isDone in ([], [], False), ([{"id": "r2"}], [{"id": "r1"}], False), ([], [{"id": "r1"}], True):
-            with self.subTest(opened=opened, closed=closed):
-                self.journal(said["agentSession"], open=opened, done=closed)
-                self.assertEqual(self.DONE in self.back()["agentAfresh"], isDone)
-
-    def test_card_that_was_refused_comes_back_after_a_third_more_and_not_after_a_restart(self):
-        self.scripts(t=self.LONG, more="context 200000|say read", most="context 220000|say read")
-        refused = self.panel(*say("do t"), ENDS, "see Not now", 'click "Not now"', "wait 5")[-1]
-        self.assertFalse(refused["agentIsLong"])
-        again = self.panel('until "agentSize":163000', "wait 5")[-1]
-        self.assertEqual((again["agentSize"], again["agentIsLong"]), (163000, False))
-        self.assertFalse(self.panel(*say("do more"), ENDS)[-1]["agentIsLong"])
-        self.assertTrue(self.panel(*say("do most"), ENDS)[-1]["agentIsLong"])
-
-    def test_person_chooses_when_it_is_long(self):
-        self.choose(warn_at=170)
-        self.assertFalse(self.talk(self.LONG, ENDS)[-1]["agentIsLong"])
-        self.choose(warn_at=0)
-        self.assertFalse(self.talk(self.LONG, ENDS)[-1]["agentIsLong"])
+    def test_settings_of_the_card_that_is_gone_do_no_harm(self):
+        self.choose(warn_at=120, fresh_at=100, compact_at=300)
+        self.assertEqual(self.settings()["autoCompactWindow"], 300000)
+        read = self.talk(self.LONG, ENDS, "wait 5", "names", "state")
+        self.assertEqual(read[-1]["agentSize"], 163000)
+        self.assertFalse({"Begin afresh", "Not now"} & {each[1] for each in read[0]["names"]})
+        self.assertEqual(json.loads((self.store / "settings.json").read_text(encoding="utf-8"))["agent.warn-at"], 120)
 
 
 class SpendingTest(AgentTokensTest):

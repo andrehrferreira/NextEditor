@@ -36,8 +36,12 @@ struct RulebookInstall {
     std::vector<std::string> changed;
 };
 /// Installs the rulebook in a folder, which takes some seconds. The text that the person has in CLAUDE.md, AGENTS.md and the
-/// other files stays: where the program could lose it, nothing is written and `problem` says why.
-RulebookInstall InstallRulebook(const RulebookProgram& program, const std::filesystem::path& folder);
+/// other files stays: where the program could lose it, nothing is written and `problem` says why. The folder of what the editor
+/// remembers, `store`, has a note while it runs, for FinishInstalls. Empty is none.
+RulebookInstall InstallRulebook(const RulebookProgram& program, const std::filesystem::path& folder, const std::filesystem::path& store);
+/// Takes back the permissions of installs that ended together with their editor, in every folder, and lets them count as not
+/// done. To call before an agent starts. Returns what to tell the person.
+std::vector<std::string> FinishInstalls(const std::filesystem::path& store);
 
 /// Runs a command of the program in a folder and gives what it wrote, empty when it failed.
 std::string AskRulebook(const RulebookProgram& program, const std::filesystem::path& folder, const std::vector<std::string>& arguments);

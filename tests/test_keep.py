@@ -21,7 +21,16 @@ import uuid
 
 from editor import FOLDERS, ROOT, FolderTest, nexteditor, on_windows, wait_until
 from host import HOST, pipe_of
-from test_ceiling import Extended, Job, is_running, kernel, opened, priority_of
+from test_ceiling import (
+    Extended,
+    Job,
+    Person,
+    is_running,
+    kernel,
+    left_out,
+    opened,
+    priority_of,
+)
 from test_update import InstalledTest
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -460,6 +469,17 @@ class FenceTest(KeptTest):
         self.assertEqual(priority_of(program), BELOW_NORMAL)
         self.slow(job)  # as the guard does, from a window
         wait_until(lambda: priority_of(program) == IDLE and priority_of(child) == IDLE, 5, "the guard does not slow it down")
+
+    @unittest.skipUnless((os.cpu_count() or 1) in range(8, 65), "a small computer leaves the same at all times, and a big one nothing")
+    def test_half_of_the_processors_is_of_the_person_also_while_no_window_is_there(self):
+        person, half = Person.of(self.store, self), os.cpu_count() // 2
+        person.rest(60)
+        self.start(limits={"processor": 40, "away": 10})[2].leave()
+        job = Job(self.store, self)
+        self.assertLess(left_out(job.fence()[1]), half)
+        for minutes, there in ((0, True), (11, False)):
+            person.rest(minutes)
+            wait_until(lambda there=there: (left_out(job.fence()[1]) == half) == there, 6, f"nobody looked after {minutes} minutes")
 
     def memory(self):
         status = (ctypes.c_uint64 * 8)()

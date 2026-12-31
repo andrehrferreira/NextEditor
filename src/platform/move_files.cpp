@@ -46,9 +46,9 @@ std::string CopyFolder(const fs::path& from, const fs::path& to, CopyWork& work)
 
 std::string CopyInside(const fs::path& from, const fs::path& to, CopyWork& work) {
     if (work.isStopped) return "it was canceled";
-    const DWORD kind = GetFileAttributesW(Wide(from).c_str());
-    if (kind == INVALID_FILE_ATTRIBUTES) return Problem(GetLastError());
-    if (kind & FILE_ATTRIBUTE_DIRECTORY) return CopyFolder(from, to, work);
+    WIN32_FILE_ATTRIBUTE_DATA kind;
+    if (!GetFileAttributesExW(Wide(from).c_str(), GetFileExInfoStandard, &kind)) return Problem(GetLastError());
+    if (kind.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return CopyFolder(from, to, work);
     const auto isStopped = [](LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE, void* data) -> DWORD {
         return static_cast<CopyWork*>(data)->isStopped ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
     };
@@ -57,6 +57,7 @@ std::string CopyInside(const fs::path& from, const fs::path& to, CopyWork& work)
         return code == ERROR_REQUEST_ABORTED ? "it was canceled" : Problem(code);
     }
     ++work.files;
+    work.bytes += static_cast<uint64_t>(kind.nFileSizeHigh) << 32 | kind.nFileSizeLow;
     return "";
 }
 

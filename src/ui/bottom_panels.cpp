@@ -1,8 +1,10 @@
 #include "app/app.h"
+#include "app/commands.h"
 #include "app/panels.h"
 #include "code/editor_code.h"
 #include "ui/file_icons.h"
 #include "ui/icons.h"
+#include "ui/item_names.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <format>
@@ -30,6 +32,17 @@ void DrawProblems(App& app) {
     bool hasAny = false;
     std::string file;
     int line = 0;
+    for (const LanguageServers::Notice& notice : app.servers.Notices()) {
+        constexpr const char* kTrust = "Trust This Folder...";
+        const float button = notice.isTrust ? ImGui::CalcTextSize(kTrust).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x : 0;
+        ClippedText(notice.text.c_str(), std::max(1.0f, ImGui::GetContentRegionAvail().x - button), color::kMuted); // the mouse over it shows all
+        NameItem(notice.text);
+        if (!notice.isTrust) continue;
+        ImGui::SameLine();
+        ImGui::PushID(notice.text.c_str());
+        if (ImGui::SmallButton(kTrust)) RunCommand(app, "agent.trust");
+        ImGui::PopID();
+    }
     for (const Document& document : app.documents) {
         const CodeEditor* code = dynamic_cast<const CodeEditor*>(document.editor.get());
         if (!code || code->Problems().empty()) continue;
@@ -44,7 +57,9 @@ void DrawProblems(App& app) {
             const CodeProblem& problem = code->Problems()[i];
             ImGui::PushID(static_cast<int>(i));
             ImGui::Indent(Px(metric::kTwistie));
-            Tinted(icon::kCircleX, color::kRed);
+            if (problem.level == ProblemLevel::Error) Tinted(icon::kCircleX, color::kRed);
+            else if (problem.level == ProblemLevel::Warning) Tinted(icon::kTriangleAlert, color::kGold);
+            else Tinted(icon::kInfo, color::kBlue);
             ImGui::SameLine();
             if (ImGui::Selectable(std::format("{}   {} [Ln {}]", problem.text, problem.source, problem.line).c_str())) file = document.path, line = problem.line;
             ImGui::Unindent(Px(metric::kTwistie));

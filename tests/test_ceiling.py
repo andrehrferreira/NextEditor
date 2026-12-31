@@ -7,10 +7,12 @@ import ctypes
 from ctypes import wintypes
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 import unittest
 
@@ -31,6 +33,11 @@ def opened(process):
 
 
 def is_running(process):
+    if os.name != "nt":
+        try:
+            return Path(f"/proc/{process}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0] != "Z"
+        except (FileNotFoundError, ProcessLookupError):
+            return False
     handle, code = opened(process), wintypes.DWORD()
     known = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
     kernel.CloseHandle(handle)
@@ -122,7 +129,7 @@ class Job:
 
     def __init__(self, store, test):
         kernel.OpenJobObjectW.restype = wintypes.HANDLE
-        name = "Local\\NextEditor-agents-" + hashlib.sha256(store.resolve().as_posix().lower().encode()).hexdigest()[:16]
+        name = name_of("agents", store)
         self.handle = wintypes.HANDLE(kernel.OpenJobObjectW(4, False, name))  # only to ask about it
         test.assertTrue(self.handle, f"there is no job {name}")
         test.addCleanup(kernel.CloseHandle, self.handle)
@@ -161,6 +168,30 @@ class Job:
         return bool(answer)
 
 
+def name_of(kind, store):
+    return f"Local\\NextEditor-{kind}-" + hashlib.sha256(store.resolve().as_posix().lower().encode()).hexdigest()[:16]
+
+
+class Person(ctypes.Structure):
+    """What the windows with one ceiling know together about the person. Here a test says how long they did nothing, so it needs no mouse."""
+    _fields_ = [("is_set", ctypes.c_int), ("is_given", ctypes.c_int), ("away", ctypes.c_double), ("rested", ctypes.c_double)]
+
+    @classmethod
+    def of(cls, store, test):
+        kernel.CreateFileMappingW.restype = wintypes.HANDLE
+        kernel.CreateFileMappingW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR]
+        kernel.MapViewOfFile.restype = ctypes.c_void_p
+        memory = kernel.CreateFileMappingW(wintypes.HANDLE(-1), None, 4, 0, ctypes.sizeof(cls), name_of("person", store))
+        seen = kernel.MapViewOfFile(wintypes.HANDLE(memory), 0xF001F, 0, 0, ctypes.sizeof(cls))
+        test.assertTrue(seen, "the memory of the windows does not open")
+        test.addCleanup(kernel.CloseHandle, wintypes.HANDLE(memory))
+        test.addCleanup(kernel.UnmapViewOfFile, ctypes.c_void_p(seen))
+        return cls.from_address(seen)
+
+    def rest(self, minutes):
+        self.rested, self.is_given = minutes * 60, 1
+
+
 @on_windows
 class WindowsTest(AgentTest):
     """Two windows of two folders, which remember in the same one, as those of a person do."""
@@ -170,11 +201,13 @@ class WindowsTest(AgentTest):
         self.other = self.place / "other"
         self.other.mkdir()
         (self.other / "notes.txt").write_text("one\n", encoding="utf-8")
+        self.person = Person.of(self.store, self)
+        self.person.rest(0)
 
-    def choose(self, percent, **others):
+    def choose(self, percent, away=10, **others):
         """As the person does in the settings."""
         self.store.mkdir(exist_ok=True)
-        (self.store / "settings.json").write_text(json.dumps({"agent.cpu-limit": percent, **{"agent." + name + "-limit": value for name, value in others.items()}}), encoding="utf-8")
+        (self.store / "settings.json").write_text(json.dumps({"agent.cpu-limit": percent, "agent.cpu-away": away, **{"agent." + name + "-limit": value for name, value in others.items()}}), encoding="utf-8")
 
     def window(self, folder, *steps, extra=()):
         """Without steps no field has the keyboard, and only then a window reads the settings that another program wrote."""
@@ -182,7 +215,9 @@ class WindowsTest(AgentTest):
         process = subprocess.Popen(command(*after, folder=folder, extra=[*self.options(), *extra]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
-        return process, connect(process.pid, self)
+        editor = connect(process.pid, self)
+        editor.status()  # its pipe is there before its fence, and an answer comes only after both
+        return process, editor
 
     def busy(self, folder, extra=()):
         """A window whose agent keeps two processors busy, and the processes that do it."""
@@ -271,10 +306,10 @@ class FenceTest(WindowsTest):
         if os.cpu_count() > 7:
             self.assertGreaterEqual(left_out(processors), 2)
             self.assertFalse(processors & 1, "the first processor is for the person")
-        self.assertEqual(said["processors"], processors)
+        inside = seen_as(processors)
+        self.assertIn(said["processors"], inside)
         self.assertEqual((said["loosens the job that it is in"], said["child leaves"], said["priority"]), (False, False, BELOW_NORMAL))
-        self.assertEqual(said["processors after it chose"], [processors, processors])
-        self.assertEqual(said["processors after a job of its own"], processors)
+        self.assertLessEqual({*said["processors after it chose"], said["processors after a job of its own"]}, inside)
         self.assertTrue(job.holds(said["id"]))
         self.assertTrue(0 < said["blocks"] < 12, f"it took {said['blocks']} blocks of 50 MB under a limit of 600")
         self.assertTrue(0 < said["children"] < 25, f"it started {said['children']} programs under a limit of 25")
@@ -296,7 +331,7 @@ class FenceTest(WindowsTest):
 
     def test_the_fence_of_an_older_editor_gets_what_it_did_not_have(self):
         self.choose(10, memory=50)
-        name = "Local\\NextEditor-agents-" + hashlib.sha256(self.store.resolve().as_posix().lower().encode()).hexdigest()[:16]
+        name = name_of("agents", self.store)
         kernel.CreateJobObjectW.restype = wintypes.HANDLE
         old = wintypes.HANDLE(kernel.CreateJobObjectW(None, name))
         self.addCleanup(kernel.CloseHandle, old)
@@ -323,6 +358,221 @@ class FenceTest(WindowsTest):
         self.assertEqual((programs, round(most / memory() * 100)), (800, 75))
         self.choose(10, memory=0, program=100)
         wait_until(lambda: job.fence() == (100, processors, None), 10, "the change never counted")
+
+
+def processors_of(process):
+    handle, own, all = opened(process), ctypes.c_size_t(), ctypes.c_size_t()
+    kernel.GetProcessAffinityMask(handle, ctypes.byref(own), ctypes.byref(all))
+    kernel.CloseHandle(handle)
+    return own.value
+
+
+def seen_as(processors):
+    """What a program in this fence can have. An agent runs the tests in a job too, which can be narrower and come while they run, for the
+    programs of the test or only for the test itself."""
+    return {processors, processors & processors_of(os.getpid())}
+
+
+# A program of an agent with jobs of its own inside of the fence, as Assets3D makes them for its crowds of workers, and one with a thread on
+# a processor that it chose. It writes the processes, and then they all work a little, again and again. Never more than 3 at once: on the
+# computer of the owner a watcher of Assets3D puts more of them, of any project, into a job with the last 4 processors.
+CROWDS = """
+import ctypes, json, os, subprocess, sys, time
+from ctypes import wintypes
+sys.path.insert(0, TESTS)
+from test_ceiling import Extended, kernel
+kernel.CreateJobObjectW.restype = kernel.GetCurrentThread.restype = wintypes.HANDLE
+WORKS = "import time\\nwhile True: sum(range(20000)); time.sleep(0.05)"
+PINNED = "import ctypes; from ctypes import wintypes; k = ctypes.WinDLL('kernel32'); k.GetCurrentThread.restype = wintypes.HANDLE; k.SetThreadAffinityMask(wintypes.HANDLE(k.GetCurrentThread()), ctypes.c_size_t(%d))\\n" % PIN
+made, jobs = {}, []
+for name, processors in CHOSEN.items():
+    jobs.append(wintypes.HANDLE(kernel.CreateJobObjectW(None, None)))
+    limits = Extended()
+    limits.basic.flags, limits.basic.processors = 0x10, processors
+    assert kernel.SetInformationJobObject(jobs[-1], 9, ctypes.byref(limits), ctypes.sizeof(limits))
+    worker = subprocess.Popen([sys.executable, "-c", WORKS])
+    assert kernel.AssignProcessToJobObject(jobs[-1], wintypes.HANDLE(int(worker._handle)))
+    made[name] = worker.pid
+made["pinned"] = subprocess.Popen([sys.executable, "-c", PINNED + WORKS]).pid
+made["plain"] = os.getpid()
+with open("crowds.part", "w") as file:
+    json.dump(made, file)
+os.replace("crowds.part", "crowds.json")
+time.sleep(120)
+"""
+
+
+@unittest.skipUnless((os.cpu_count() or 1) in range(8, 65), "a small computer leaves the same at all times, and a big one nothing")
+class PersonTest(WindowsTest):
+    """Half of the processors is of the person while they are at the computer, or less when they chose a higher limit. A test never moves a mouse: it says how long they did nothing."""
+
+    def now(self, job):
+        return job.fence()[1]
+
+    def comes(self, job, there, seconds=6):
+        """Until the agents have what they get while the person is there, or away. Gives the processors."""
+        half = os.cpu_count() // 2
+        right = (lambda left: left == half) if there else (lambda left: 0 < left < half)
+        return wait_until(lambda: (now := self.now(job)) and right(left_out(now)) and now, seconds, f"never what they get while the person is {'there' if there else 'away'}: {self.now(job):x}")
+
+    def stays(self, job, processors, seconds=5):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.assertEqual(self.now(job), processors, "the windows do not agree")
+            time.sleep(0.005)
+
+    def test_half_is_of_the_person_until_ten_minutes_without_input(self):
+        self.choose(10)
+        _, _, its = self.busy(self.folder)
+        _, _, of_other = self.busy(self.other)
+        job, all = Job(self.store, self), its + of_other
+        half = self.comes(job, there=True)
+        self.assertFalse(half & 1, "the first processor is for the person")
+        for minutes, there in ((9.9, True), (10.1, False), (0, True), (600, False), (0, True)):
+            self.person.rest(minutes)
+            if minutes != 9.9:
+                processors = self.comes(job, there)
+                self.assertEqual(half & ~processors, 0, "the half of the agents is a part of what they get later")
+            else:
+                processors = half
+            self.stays(job, processors)
+            self.assertLessEqual({processors_of(each) for each in all}, seen_as(processors))
+        self.assertEqual([is_running(each) for each in all], [True] * 4)
+        self.assertEqual((job.limit(), job.fence()[0]), (10, 800))
+
+    def test_the_minutes_count_at_once_for_all_the_windows_and_0_never_keeps_the_half(self):
+        self.choose(10)
+        self.window(self.folder)
+        self.window(self.other, "wait 1")  # it does not read the change, and it does not undo it
+        job = Job(self.store, self)
+        self.person.rest(20)
+        self.comes(job, there=False)
+        for away, there in ((30, True), (15, False), (0, False), (30, True)):
+            self.choose(10, away=away)
+            self.stays(job, self.comes(job, there, 10), 4)
+        self.choose(10, away=0)
+        self.comes(job, there=False, seconds=10)
+        self.person.rest(0)
+        self.stays(job, self.now(job))
+        self.comes(job, there=False)
+
+    def test_a_limit_above_the_half_is_what_they_reach_while_the_person_is_there(self):
+        self.choose(40)
+        self.window(self.folder)
+        self.window(self.other)
+        job = Job(self.store, self)
+        half = self.comes(job, there=True, seconds=10)
+        self.choose(0)
+        most = self.comes(job, there=False, seconds=10)
+
+        def is_right(processors, percent):
+            asked = math.ceil(os.cpu_count() * (percent or 100) / 100)
+            return 0 <= processors.bit_count() - min(asked, most.bit_count()) < 2 if asked > half.bit_count() else processors == half  # whole cores
+
+        for percent in (80, 100, 60, 50, 0, 80, 40):
+            self.choose(percent)
+            wait_until(lambda percent=percent: job.limit() == (percent or None) and is_right(self.now(job), percent), 10, f"{percent}% never counted")
+            processors = self.now(job)
+            self.assertEqual((half & ~processors, processors & ~most), (0, 0), "they get more of the half of the person, and never the first cores")
+            if percent != 50 and percent != 40:
+                self.person.rest(60)  # the minutes change nothing here
+            self.stays(job, processors, 3)
+            self.person.rest(0)
+
+    def test_an_editor_of_before_does_not_take_the_processors_back_again_and_again(self):
+        self.choose(40)
+        self.window(self.folder)
+        job = Job(self.store, self)
+        half = self.comes(job, there=True)
+        self.person.rest(60)
+        most = self.comes(job, there=False)
+        self.person.rest(0)
+        self.comes(job, there=True)
+        before = wintypes.HANDLE(kernel.OpenJobObjectW(6, False, name_of("agents", self.store)))
+        self.addCleanup(kernel.CloseHandle, before)
+        ends, changes = threading.Event(), []
+
+        def follow():
+            """What such an editor does, which knows only the half and all but the first cores."""
+            while not ends.wait(0.5):
+                limits, wanted = job.ask(9, Extended()), half if self.person.rested < self.person.away * 60 else most
+                if limits.basic.processors != wanted:
+                    limits.basic.processors = wanted
+                    kernel.SetInformationJobObject(before, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+                    changes.append(wanted)
+
+        thread = threading.Thread(target=follow)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(ends.set)
+        self.choose(80)
+        for away in (10, 15):
+            self.person.away = away  # it also writes the minutes that the person chose
+            wait_until(lambda: job.limit() == 80 and self.now(job) == most, 10, "the limit never counted beside it")
+            time.sleep(3)
+            count = len(changes)
+            self.stays(job, most, 6)
+            self.assertEqual(len(changes), count)
+        self.choose(40)
+        self.stays(job, self.comes(job, there=True, seconds=10))
+        for minutes, there in ((16, False), (14, True)):  # and the minutes are still those
+            self.person.rest(minutes)
+            self.stays(job, self.comes(job, there), 3)
+
+    def test_a_job_of_a_program_inside_of_the_fence_goes_on(self):
+        self.choose(10)
+        self.person.rest(60)
+        job_of = {"first": 0xF0, "last": 0xF << (os.cpu_count() - 4)}
+        values = {"TESTS": repr(str(Path(__file__).parent)), "CHOSEN": repr(job_of), "PIN": str(1 << 5)}
+        self.write("crowds.py", re.sub(r"\b(TESTS|CHOSEN|PIN)\b", lambda word: values[word[0]], CROWDS))
+        self.write("t", "program crowds.py|wait")
+        self.window(self.folder, *say("do t"))
+        file = self.folder / "crowds.json"
+        made = json.loads(wait_until(lambda: file.is_file() and file.read_text(encoding="utf-8"), 60, "the program made no jobs"))
+        job = Job(self.store, self)
+        for there in (False, True, False, True):
+            self.person.rest(0 if there else 60)
+            # Windows gives a job the whole fence when some of its processors are outside of it, and its own again later.
+            wanted = [{name: chosen if not chosen & ~fence else fence for name, chosen in job_of.items()} | {"pinned": fence, "plain": fence} for fence in seen_as(self.comes(job, there))]
+            self.assertIn({name: processors_of(each) for name, each in made.items()}, wanted)
+            self.assertTrue(all(is_running(each) and job.holds(each) for each in made.values()))
+
+    def test_a_minimized_window_gives_the_half_back_too(self):
+        self.choose(10)
+        self.person.rest(60)
+        process, _ = self.window(self.folder)
+        job = Job(self.store, self)
+        self.comes(job, there=False)
+        user, found = ctypes.WinDLL("user32", use_last_error=True), []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def look(window, _):
+            owner = wintypes.DWORD()
+            user.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(owner))
+            if owner.value == process.pid:
+                found.append(window)
+            return True
+
+        user.EnumWindows(look, 0)
+        user.GetWindowLongW.argtypes, user.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int], [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        for window in found:
+            user.SetWindowLongW(window, -16, user.GetWindowLongW(window, -16) | 0x20000000)  # minimized for the editor, and never shown
+        self.assertTrue(any(user.IsIconic(wintypes.HWND(window)) for window in found))
+        time.sleep(3)
+        self.person.rest(0)
+        self.comes(job, there=True)
+
+    def test_windows_says_how_long_the_person_did_nothing(self):
+        self.choose(10, away=240)
+        self.person.is_given = 0
+        self.window(self.folder)
+
+        class Last(ctypes.Structure):
+            _fields_ = [("size", wintypes.UINT), ("time", wintypes.DWORD)]
+        last = Last(8)
+        self.assertTrue(ctypes.WinDLL("user32").GetLastInputInfo(ctypes.byref(last)))
+        minutes = ((kernel.GetTickCount() - last.time) & 0xFFFFFFFF) / 60000
+        self.comes(Job(self.store, self), there=minutes < 240)
 
 
 if __name__ == "__main__":

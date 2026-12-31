@@ -1,6 +1,6 @@
 # The host: one process for all the windows
 
-Built in part: the base (the pipe, its messages, its life and `replace`), the first AI services and the keepers. The assistant, with its bar and its voice, is not built, so `take_order` is not either. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
+Built in part: the base (the pipe, its messages, its life and `replace`), the first AI services and the keepers. Of the [assistant](assistant.md) the bar is built. Its talk and its voice are not, so `take_order` is not either. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
 
 ## Goal
 
@@ -16,10 +16,14 @@ Something of the editor is alive while no window is: it knows what every window 
 | It falls | The first window that notices starts it again, and it reads its files. After 3 falls in 5 minutes nobody starts it, and the status bar says so. The editor works without it |
 | A window has a newer build | The window calls `replace`. The host takes no new work, waits up to 2 minutes for requests that cannot be asked again, writes its files, starts the new one and ends |
 | The new build does not answer in 5 s | The window starts the copy of before, which stays in its folder until another one works |
+| The bar falls | The host opens it again, hidden or shown as it was and without the keyboard. After 3 falls in 5 minutes it stays closed until `show_bar` or a change of the settings; `status` has it in `bar` |
+| The host falls while no window is open | The bar starts it again, as a window does |
 | `nextupdate.exe` swaps the editor | Nothing here is in its way: no program runs from the folder of the editor, except the bar, which closes with the windows and is opened again by the host |
 | The person signs in to Windows | The host starts, when the assistant and `host.with-windows` are on: a value in `HKCU\...\Run`, and no scheduled task |
 
 A frame of the window never waits for the host. `HostLink` works on a thread of its own.
+
+The status bar of each window shows the host: **Host starts**, **Host** or, with the assistant on, **Assistant**, which puts the bar on the screen, and **Host stopped**, which starts it again. With `host.enabled` off there is nothing.
 
 ## Files
 
@@ -41,7 +45,7 @@ The host takes who asks from Windows (process of the pipe, and its program), and
 |------|-----|-----|
 | `window`, `bar` | `nexteditor.exe` of a build that the host knows, not hidden and not played by steps | Everything |
 | `voice` | `nextvoice.exe` that the host started | Tell what was heard |
-| `assistant` | The MCP server that the host started for the assistant | The tools of the assistant |
+| `assistant` | The Claude Code that the host started for the talk, and its MCP server (`nexteditor_mcp.py --host-only`) | The tools of the assistant, `windows` and `services`. Nothing that spends money |
 | `agent` | Any other program of the user | The tools of the services, and `status` |
 
 Only a `bar` and the `voice` bring words of the person, and only a `bar` or a `window` answers a question, confirms or touches a key. `window_input` is refused for the bar, as it is for the panel of the agent.
@@ -73,6 +77,7 @@ Only a `bar` and the `voice` bring words of the person, and only a `bar` or a `w
 ```json
 {"method": "report", "parameters": {
   "folder": "C:/Work/Game", "project": "Game", "process": 4120, "inFront": true,
+  "accounts": [{"name": "work", "folder": "D:/Accounts/work", "isUsed": true}],
   "conversations": [{
     "session": "0c1f…", "title": "Fix the tests", "account": "work", "model": "opus", "state": "waits for the person",
     "active": true, "since": 1798394000, "tokens": {"input": 81000, "cache": 2400000, "output": 9100}, "context": 164000,
@@ -82,6 +87,21 @@ Only a `bar` and the `voice` bring words of the person, and only a `bar` or a `w
 ```
 
 The states are those of [messages between windows](messages-between-windows.md). `question` is there only while one is open; `kind` is `permission`, `plan` or `choice`. `isRisky` is true for every permission except the ones that the window knows to be harmless, such as reading a file of the folder.
+
+`accounts` are those of Claude that are logged in, for the talk of the [assistant](assistant.md); an empty `folder` is the login that Claude Code uses by itself. The host takes them out of the report before it keeps it: `windows` never shows them, and `state.json` and the log never have them.
+
+The messages of the assistant:
+
+| Operation | Who | Parameters → answer |
+|-----------|-----|---------------------|
+| `bar_state` | bar | `{"after": 12}` → the state of the bar and its `version`. Waits until it is another one |
+| `show_bar` | window, bar | `{}` → `{"process": 4120}` |
+| `hide_bar`, `open_window` | bar | `{}`, or `{"process": 4120, "session": "0c1f…"}` → `{}` |
+| `say` | bar | `{"text": "..."}` → `{}`. The words of the person, kept as they came |
+| `confirm`, `cancel` | bar | `{"id": "order-1"}` → `{}`. Only for the order that is on the bar |
+| `last_answer`, `show`, `news`, `tell`, `remember`, `forget` | assistant | Its tools, see [assistant](assistant.md#tools-of-the-assistant) |
+
+`status` has `talk`: `{"isOpen", "answers", "model", "account", "tokens": {"input", "cache", "output"}}`.
 
 An event:
 
@@ -107,10 +127,11 @@ Through the pipe that each window already has, `NextEditor-<process>`, with inte
 
 | Operation | Parameters → answer |
 |-----------|---------------------|
-| `take_order` | `{"session": "0c1f…", "words": [{"text": "manda fazer o push", "source": "voice", "isConfirmed": true}], "note": "He means the branch of the tests."}` → `{"delivered": true, "state": "working"}` |
+| `take_order` | `{"session": "0c1f…", "sentences": [{"number": 3, "text": "manda fazer o push", "by": "typed", "time": 1798394122}], "note": "He means the branch of the tests.", "isConfirmed": true}` → `{}`. Not built in the window yet |
 | `answer_question` | `{"session": "0c1f…", "id": "toolu_01…", "choice": 0}` → `{}`. An error when that question is not the open one any more |
 | `last_answer` | `{"session": "0c1f…", "letters": 4000}` → `{"text": "…", "time": 1798394122}` |
 | `come_forward` | `{"session": "0c1f…"}` → `{}` |
+| `service_press` | `{"press": "9f3a…"}` → `{"isPressed": true}`, once for each press of the person. See [the import of keys](ai-services.md#import-from-env-files) |
 
 ## A part of the host
 
@@ -201,6 +222,8 @@ The terminals of the panel, with `keep.programs` on (`ShellConsole`, `src/termin
 - The session of the folder names the keeper of each terminal, with the process and the start of the window. A restart and a new build let go of them (`EndTerminals`), but only when the file was written. The person closes the terminal or the window: its program ends.
 - The next window begins with an empty screen of the size of then, reads what the keeper has, gives no answers to it, and then tells the size, always, so that a program of the whole screen draws itself again. Until that, the session keeps the lines of before.
 - When the keeper is gone, a new shell starts in the folder of then under the lines of before, and a line in the terminal says why.
+- Two windows that open at the same moment do not both take the programs: the first that asks has them until it ends (`IsWithAnother`, a name in Windows for each keeper).
+- A keeper lets in only the editor at the path that started it. An editor at another place gets a new shell. The notice in the terminal says that the old program still runs, and its button **End what still runs** ends it.
 - A second window with the same folder starts shells of its own. It keeps the terminals of the first in the file (`others`) while a keeper has them, so the window that comes after the first finds them.
 - A program that the keeper refuses starts without one, with what was typed meanwhile. Only the log says so.
 - It costs no tokens: nothing is said to a conversation.
@@ -208,8 +231,9 @@ The terminals of the panel, with `keep.programs` on (`ShellConsole`, `src/termin
 The chat, with `keep.programs` on (`Conversation::TakeProcess` and `ComeBack`):
 
 - The conversation is saved with its keeper and with the number of the last line when it was at rest: no answer, question, agent or message that waits. `have` is said only when that is in the file.
-- A window that opens again attaches after that line, and reads what works, what waits and what is asked out of the lines. A question of permission that nobody answered is among them, so it comes back. The requests that were answered since the rest are saved, so none is answered twice.
+- A window that opens again attaches after that line, and reads what works, what waits and what is asked out of the lines. A question of permission that nobody answered is among them, so it comes back. The requests that were answered since the rest are saved, so none is answered twice. An answer of the person is saved at once and not with the next look of each second, because a window that fell before that would let the next one ask it again.
 - The file of Claude Code can have the same turn already, so the screen is cut where the lines begin. Messages that Claude Code did not read are saved with their ids, so none is lost or sent twice.
+- A window that comes back waits for its keeper as long as that is there, also when the computer is too busy for it to answer, and draws meanwhile (`IsAwaited`). The panel says that it waits, and for how long. The wait has three ends: the keeper answers; it is gone or refuses the window, and a new process goes on as below; or the person stops it, which ends the program, and the next message starts a new one. A keeper that does not answer in 250 ms when the window lets go of it is ended itself, and its program with it. A change of account is done after the first answer, and a change of the agent is refused until then. Waiting costs no tokens.
 - When the keeper is gone, or the program did not begin yet, a new process goes on, which reads the conversation again and costs tokens. While the window that saved it still runs, a second one with the same folder leaves the program to it, and keeps what the file says of it for the next window. It knows that window by its process and the moment in which that started, because another window can get the same number later. A message that the person writes in the second one goes to a copy of the conversation.
 - A program that takes no input any more ends after its answer, and what the person writes meanwhile goes to a new one.
 - When a program ended because it was alone for too long, its keeper leaves an empty file, `host/keep/<id>.alone`. The next window then does not go on by itself, because that would read the whole conversation again and pay for it: it shows where the conversation stopped, says why, and waits for the next message. When the keeper fell, or there was none, the window goes on after a restart or a crash as it always did.
@@ -221,8 +245,20 @@ Not built yet:
 
 - `NEXTEDITOR` in a shell that went on is the number of the window that started it, so a script there does not find the window of now by itself. It can name the folder.
 - A conversation with a model of another company has no keeper, because its way to the model goes through the window.
-- The passphrases of SSH are still asked for at the window that started the program, so git with one fails in a program that went on without it. They move to the host, at an address that names no window ([ssh-keys](ssh-keys.md)).
+- The passphrases of SSH are still asked for at the window that started the program. In a program that went on after a restart, git with a passphrase fails with "NextEditor does not answer". This is left so for now: a token that lives longer than its window is good for longer to who steals it. The person pushes from the Source Control or from a new terminal, and an agent does it in a new conversation ([ssh-keys](ssh-keys.md)). Later they move to the host, at an address that names no window.
 - The person closes a window: its programs end, as today. The window restarts or crashes: they go on.
+
+### Kimi, Grok and Codex in a keeper (not built)
+
+Today they end with the window, and the next one starts them again with `session/load` or `thread/resume`. What follows was read in the code. What is marked with (?) was not tried with the true programs.
+
+- **Where they start:** `AcpLink::Start` and `CodexLink::Start`, both with `ChildProcess::Start`. They speak in lines, so the keeper needs no change. Each link needs the choice between `ChildProcess` and `KeptProcess` that `ClaudeLink` has, and `Attach` and `Kept`. In `Conversation`, `KeeperFor` is asked only for Claude, `TakeProcess` always makes a link for Claude, and `Restore` returns before it for the others.
+- **Said again after attaching:** nothing of the start. The program had `initialize` and has its session open, and a second one is probably refused (?). So the window has to save what it learned at the start: the id of the session or thread, the models and modes, the ids of the options for model, mode and effort, and the next number of a request, because one that is used twice gets the wrong answer.
+- **The difference from Claude:** an answer in JSON-RPC has only the number of its request. The end of a turn in ACP is the answer to `session/prompt`, so the number of the open request has to be saved at once, with what it was for. Codex says `turn/completed` by itself, but the id of the turn, which Stop needs, comes in the answer to `turn/start`. Questions of permission are requests in the lines, so they come back as those of Claude, and the answered ones are saved.
+- **The lines of before:** the file of Claude Code gives them, and these have none that the editor reads. Codex gives them with `thread/turns/list`, without tokens. ACP has only `session/load`, and it is not known if a program takes it for a session that it has open (?). Otherwise the editor keeps the lines itself.
+- **The tools of the editor:** the server of ACP gets `NEXTEDITOR`, the number of the window. It needs a name that stays, as `NEXTEDITOR_SESSION`, and a new session has no id yet when the server is named, so the editor makes one up.
+- **Size:** about 8 files (`acp_link`, `codex_link` and `conversation` with their headers, `agent_link.h`, `python/nexteditor_mcp.py`), and tests with `fake_acp.py` and `fake_codex.py`. Codex first, because it can give its lines and the end of its turn.
+- **Risk:** a request whose answer nobody knows leaves the conversation at work for ever, and one sent twice is paid twice. After an update of one of these programs the old one goes on until its conversation ends. Attaching costs no tokens, and `session/load` in a new process, as today, reads the conversation again.
 
 ## Settings
 
@@ -235,7 +271,7 @@ Not built yet:
 
 ## Tests
 
-- `--store <folder>` gives a host of its own, `--owner <process>` ends it with the test, `--hidden` is for the bar, `--break <file>` breaks it for real when that file is there, to look at its report. A hidden editor starts a host only when it has `--settings`, with itself as the owner.
+- `--store <folder>` gives a host of its own, `--owner <process>` ends it with the test, `--hidden` is for the bar, `--break <file>` breaks it for real when that file is there, to look at its report, `--claude <file>` stands for Claude Code in the talk (a check without it has none, and it is refused outside of a check), `--sign-in <key>` writes the start with Windows in a key of the registry of the check, under `Software\NextEditor checks\`. A hidden editor starts a host only when it has `--settings`, with itself as the owner.
 - A part is tested through the pipe by `tests/test_host.py` and one file for each part. `tests/fake_claude.py` stands for Claude, `tests/fake_services.py` for the services, and a file of sound for the microphone.
 - Nothing of a test looks for the folder of the person, so without `--store` a hidden program refuses to start.
 

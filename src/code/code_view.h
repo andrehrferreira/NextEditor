@@ -1,5 +1,6 @@
 #pragma once
 #include "code/blocks.h"
+#include "code/code_help.h"
 #include "code/syntax.h"
 #include "code/text_buffer.h"
 #include "code/text_find.h"
@@ -7,11 +8,14 @@
 #include <array>
 #include <imgui.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace next {
+
+enum class ProblemLevel { Error, Warning, Information, Hint };
 
 /// A line with something wrong in it.
 struct CodeProblem {
@@ -19,6 +23,11 @@ struct CodeProblem {
     std::string text;
     /// Who found it: "Python", "Plugin".
     std::string source;
+    ProblemLevel level = ProblemLevel::Error;
+    /// The exact letters. The whole line when both are the same.
+    Position from{};
+    Position to{};
+    bool operator==(const CodeProblem&) const = default;
 };
 
 /// Git diff mark on a line in the editor gutter.
@@ -49,7 +58,20 @@ public:
     bool HasKeys() const { return m_frameWithKeys >= ImGui::GetFrameCount() - 1; }
     size_t Suggestions() const { return m_suggestions.size(); }
     /// Find, or what can be closed, is not ready yet, so another frame is needed.
-    bool IsSearching() const { return m_find.IsWorking() || m_areFoldsOld || m_findingFolds.IsWorking(); }
+    bool IsSearching() const { return m_find.IsWorking() || m_areFoldsOld || m_findingFolds.IsWorking() || WaitsForHelp(); }
+    // ─── Help of a language server ───────────────────────────────────────
+    /// What the view wants to know, each question once. One about a text of before is left out.
+    std::vector<CodeQuestion> TakeQuestions();
+    /// The answers. `isWhole` when more letters need no other question. Places are of the text as it is now.
+    void OfferSuggestions(int number, std::vector<Suggestion> words, bool isWhole);
+    void OfferHover(int number, std::string text);
+    void OfferSignature(int number, std::optional<CodeSignature> signature);
+    /// Whether somebody can answer a question of this kind.
+    void SetHelps(CodeQuestion::Kind kind, bool helps) { m_helps[static_cast<size_t>(kind)] = helps; }
+    bool Helps(CodeQuestion::Kind kind) const { return m_helps[static_cast<size_t>(kind)]; }
+    void AskAtCursor(CodeQuestion::Kind kind) { Ask(kind, m_buffer.cursor, ""); }
+    /// For the tests.
+    std::string HelpState() const;
     /// Closes the smallest block around the cursor that is open, or opens the one that is closed there.
     void Fold(bool isClosed);
     void FoldAll(bool isClosed);
@@ -57,14 +79,18 @@ public:
     /// The first line on the screen, with the part of it that is above.
     float FirstLine() const;
     void ScrollTo(float line) { m_wantedLine = line; }
+    /// One more cursor for each one, a row higher for -1 and lower for 1.
+    void AddCursors(int direction);
+    /// The next place with the text of the selection, or all of them, as TextBuffer has it. Capital letters count when Find says so.
+    void SelectNext() { m_buffer.SelectNext(m_query.matchesCase); }
+    bool SelectAllSame() { return m_buffer.SelectAllSame(m_query.matchesCase); }
     /// How far the text begins under the top of its place, because the box of Find is there.
     float TextStart() const { return m_textStart; }
     /// The row where the cursor is drawn, counted from the top of the file, and how many there are.
-    int CursorRow() const;
+    int CursorRow() const { return RowOf(m_buffer.cursor, m_buffer.isAtRowEnd); }
     int Rows() const { return m_folds.Rows(); }
 
 private:
-    static constexpr Position kNowhere{-1, 0};
     /// A row of the text: a line, or a part of one that is wrapped.
     struct Row {
         /// Counted from the top of the file.
@@ -97,11 +123,15 @@ private:
     Layout Measured() const;
     /// Wraps the lines for this width when the setting is on, and keeps the first one at the top when that changes.
     void Wrap(float width);
+    int RowOf(Position place, bool isAtRowEnd) const;
+    int RowOf(const Caret& caret) const { return RowOf(caret.cursor, caret.isAtRowEnd); }
     Row PartAt(int line, int part) const;
     Row RowAt(int number) const;
     /// The columns from the left of a row to a letter of it.
     int ColumnsTo(const Row& row, int letter) const;
     Position PlaceIn(const Row& row, int columns) const;
+    /// The place this many rows further down, with the column that it goes back to.
+    Caret Lower(const Caret& caret, int rows) const;
     /// Takes the cursor to a column of a row, this many rows further down, or to the start or the end of its row and then of its line.
     void MoveIn(const Row& row, int columns, bool extend);
     void MoveByRows(int rows, bool extend);
@@ -135,14 +165,36 @@ private:
     void HandleText();
     void TypeLetter(std::string_view letter);
     void HandleMouse(const Layout& layout);
+    void Click(const Row& row, int columns, bool isOverText);
+    void Drag(const Row& row, int columns);
+    /// A selection in each row from the one of m_columnFrom to this one, between the same two columns.
+    void SelectColumn(const Row& row, int columns);
+    /// Puts the cursors that Alt keeps beside the one that the mouse has now.
+    void AddKept();
     void SelectLinesAt(int line);
     /// The row under the mouse, or the nearest one.
     Row Under(const Layout& layout, ImVec2 mouse) const;
     // ─── Completion ──────────────────────────────────────────────────────
-    void Suggest();
-    void Accept(const std::string& word);
+    void Ask(CodeQuestion::Kind kind, Position at, std::string letter);
+    bool TakeAwaited(CodeQuestion::Kind kind, int number);
+    /// Another frame is needed: for the mouse that rests over a word, or for who takes a question.
+    bool WaitsForHelp() const;
+    Position WordStart() const;
+    void CloseSuggestions();
+    void CloseSignature();
+    void FollowTyping(bool hasMoved);
+    void FindKnown();
+    void Suggest(const std::string& letter);
+    void Join();
+    std::string Replaced(const Suggestion& word) const;
+    void Accept(const Suggestion& word);
     bool HandleSuggestionKeys();
     void DrawSuggestions(ImVec2 below);
+    void DrawSignature(ImVec2 below);
+    std::optional<TextBuffer::Part> WordUnder(const Row& row, float columns) const;
+    void FollowMouse(std::optional<TextBuffer::Part> under);
+    bool GoesByClick() const;
+    void DrawHover(const Layout& layout) const;
     // ─── Find ────────────────────────────────────────────────────────────
     void DrawFind(ImVec2 corner, float width);
     void DrawFindButtons(int perRow, bool hasCount);
@@ -157,19 +209,25 @@ private:
     void Step(int direction);
     void ReplaceMatch();
     // ─── Drawing ─────────────────────────────────────────────────────────
-    void Scroll(const Layout& layout, float cursorX);
+    void Scroll(const Layout& layout);
+    /// Whether to go there, for the cursor that was added last or for the first one.
+    bool HasMoved() const { return m_buffer.cursor != m_lastCursor || m_buffer.Newest().cursor != m_lastNewest; }
+    bool IsOnScreen(const Caret& caret) const;
     void DrawText(const Layout& layout, const std::vector<CodeProblem>& problems, const CodeDiffMarks* diff);
     void DrawSelection(const Layout& layout, Position from, Position to, ImU32 tint) const;
     void DrawSelected(const Layout& layout, const Row& row, Position from, Position to, ImU32 tint) const;
     void DrawMatches(const Layout& layout) const;
     void DrawMarks(const Layout& layout, const CodeDiffMarks& diff) const;
+    void DrawBrackets(const Layout& layout, const std::vector<Caret>& carets);
     void DrawGuides(const Layout& layout);
     void DrawRow(const Layout& layout, const Row& row, float top);
     static void DrawNumber(const Layout& layout, int line, float top, ImU32 tint);
     /// The first lines of the blocks at the top, over the text. Returns the room that they take.
     float DrawLeads(const Layout& layout);
     /// A dot in each space and an arrow in each tab, in what is selected or in all.
-    void DrawSpaces(const Layout& layout);
+    void DrawSpaces(const Layout& layout, const std::vector<Caret>& carets);
+    void DrawSpaces(const Layout& layout, Position from, Position to);
+    void DrawCursor(const Layout& layout, const Caret& caret) const;
     const std::vector<int>& TabsOf(int line);
     /// The arrows beside the numbers, and how many lines are hidden after each closed block.
     void DrawFolds(const Layout& layout);
@@ -177,7 +235,7 @@ private:
     float EndOf(const Layout& layout, const Row& row) const;
     static std::string CountOf(const next::Fold& fold);
     static float CountWidth(const next::Fold& fold);
-    void DrawProblem(const Layout& layout, const CodeProblem& problem) const;
+    void DrawProblem(const Layout& layout, const CodeProblem& problem, bool hasMessage) const;
     void DrawMinimap(ImVec2 from, ImVec2 size, const std::vector<CodeProblem>& problems);
 
     TextBuffer& m_buffer;
@@ -193,6 +251,9 @@ private:
     /// The guide of the cursor, for this line, revision and indent.
     Guide m_guide;
     std::array<int, 3> m_guideOf{-1, -1, -1};
+    /// The brackets that are marked, and the revision and the cursors that they are of.
+    std::vector<Position> m_brackets;
+    std::pair<int, std::vector<Position>> m_bracketsOf{-1, {}};
 
     Folds m_folds;
     /// They are of a text of before, which changed last at this time.
@@ -202,8 +263,40 @@ private:
     /// The mouse is over an arrow, a count of lines or a line that stays at the top, so a click is not for the text.
     bool m_isOverButton = false;
 
-    std::vector<std::string> m_suggestions;
+    std::vector<Suggestion> m_suggestions;
     int m_suggestion = 0;
+    /// What a language server said for the word that begins there, and what the editor knows by itself.
+    struct Served {
+        std::vector<Suggestion> words;
+        Position start;
+        bool isWhole = false;
+    };
+    Served m_served;
+    std::vector<Suggestion> m_known;
+    /// The person went to one of the list with the arrows, so it stays the chosen one when the list changes.
+    bool m_hasChosen = false;
+    bool m_scrollsToChosen = false;
+    int m_shownFrame = -2;
+    bool m_isListAbove = false;
+    /// Ctrl+Space, also where no word begins.
+    bool m_wantsSuggestions = false;
+    /// The last one that the person typed in this frame.
+    std::string m_letter;
+    int m_helpRevision = 0;
+    std::optional<CodeSignature> m_signature;
+    /// The last question of each kind until somebody takes it, and the number of the one whose answer is wanted, 0 for none.
+    std::array<std::optional<CodeQuestion>, CodeQuestion::kKinds> m_questions;
+    std::array<int, CodeQuestion::kKinds> m_awaited{};
+    int m_lastQuestion = 0;
+    int m_askedFrame = -2;
+    /// The word under the mouse, since when, the text and the cursor of then, and what the server says about it.
+    std::optional<TextBuffer::Part> m_over;
+    double m_overSince = 0;
+    int m_overRevision = -1;
+    Position m_overCursor;
+    bool m_isHoverAsked = false;
+    std::string m_hover;
+    std::array<bool, CodeQuestion::kKinds> m_helps{};
     /// Only what the person types opens the list, not undo or a paste.
     bool m_typed = false;
 
@@ -219,9 +312,18 @@ private:
     bool m_wantsFocus = false;
     int m_frameWithKeys = -2;
     bool m_dragging = false;
+    /// The other cursors, which stay while the mouse has the one that Alt added, and where its selection began.
+    std::vector<Caret> m_kept;
+    Position m_dragAnchor;
+    /// Where the column that the mouse selects began, null for none.
+    std::optional<Position> m_columnFrom;
+    /// The text that these places are in.
+    int m_mouseRevision = 0;
     bool m_centersCursor = false;
     bool m_followCursor = false;
     Position m_lastCursor;
+    Position m_lastNewest;
+    size_t m_lastOthers = 0;
     double m_blinkStart = 0;
     float m_scrollY = 0;
     float m_scrollMax = 0;
@@ -237,11 +339,6 @@ private:
     int m_nextColumns = 0;
     double m_resizedAt = 0;
     bool m_isWrapSlow = false;
-    /// The place between two rows of a line is the start of the second one. Here the cursor is at the end of the first one.
-    Position m_rowEnd = kNowhere;
-    /// The column that Up and Down go back to after a shorter row, as long as the cursor is still where they left it.
-    int m_wantedColumn = 0;
-    Position m_wantedAt = kNowhere;
     /// Where the scroll was when the person took the slider of the minimap.
     float m_sliderStart = 0;
 };

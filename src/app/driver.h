@@ -23,6 +23,7 @@ class App;
 ///   scan <place>           press Ctrl and the key at this place of the keyboard, as 29 for the one left of 1
 ///   shot <file.png>        save the window
 ///   lose-card              do what a reset of the graphics card does to the window
+///   frames                 print how many frames there were since the last time, their seconds, and the milliseconds of the longest and the middle one
 ///   state                  print the state as one line of JSON
 ///   names                  print the names that can be a place, as one line of JSON
 class Driver {
@@ -32,9 +33,12 @@ public:
     void Advance(App& app);
     /// The step that plays waits, and nothing has changed for a moment, so the window can rest between two frames.
     bool Rests() const { return m_rests; }
+    /// How many milliseconds the frame took, without the wait for the screen.
+    void NoteFrame(float took) { m_took.push_back(took); }
 
 private:
     void Start(App& app, const std::string& step);
+    void PrintFrames();
 
     std::vector<std::string> m_steps;
     Hands m_hands;
@@ -49,6 +53,8 @@ private:
     /// The state at the last look of an "until", and when it was another one or the step began.
     std::string m_state;
     double m_changed = 0;
+    std::vector<float> m_took;
+    double m_tookSince = 0;
 };
 
 } // namespace next

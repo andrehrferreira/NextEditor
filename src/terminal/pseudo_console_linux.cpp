@@ -1,5 +1,5 @@
 #include "terminal/pseudo_console.h"
-#include "platform/places.h"
+#include "platform/process.h"
 #include "platform/programs.h"
 #include "platform/spawn_linux.h"
 #include <algorithm>
@@ -95,7 +95,7 @@ std::string PseudoConsole::Start(const std::filesystem::path& program, const std
     if (openpty(&state->terminal, &child, nullptr, nullptr, &size) < 0) return std::strerror(errno);
     fcntl(state->terminal, F_SETFD, FD_CLOEXEC), fcntl(child, F_SETFD, FD_CLOEXEC);
     // SIGHUP when the editor ends, which a shell passes on to what it left in the background.
-    state->process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = VariablesOfTerminal(variables.empty() ? AllVariables() : LinesOfVariables(variables)), .input = child, .output = child, .errors = child, .endSignal = SIGHUP, .isTerminal = true, .hold = {}});
+    state->process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = VariablesOfTerminal(LinesOfVariables(variables.empty() ? OwnVariables() : variables)), .input = child, .output = child, .errors = child, .endSignal = SIGHUP, .isTerminal = true, .hold = {}});
     const int problem = errno;
     CloseDescriptor(child);
     if (state->process < 0) return std::strerror(problem);

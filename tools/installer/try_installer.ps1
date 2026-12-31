@@ -125,6 +125,25 @@ function Test-Installer {
     Invoke-Msi '/i' $Old 1603
     Assert-Installed $Version 'After an older version, which is refused'
 
+    # As the button Upgrade does it: the updater runs from a copy, closes the window, installs and opens the window again.
+    Invoke-Msi '/x' $New
+    Invoke-Msi '/i' $Old
+    $keep = (New-Item -ItemType Directory -Force "$store\updates").FullName
+    Copy-Item "$folder\app\nextupdate.exe" $keep
+    $editor = Open-Editor
+    $given = '--app', "`"$folder\app`"", '--msi', "`"$New`"", '--keep', "`"$keep\before`"", '--windows', "`"$store\windows`"", '--quiet', 'yes', '--with', '--hidden', '--with', '--settings', '--with', "`"$store`""
+    $updater = Start-Process "$keep\nextupdate.exe" -ArgumentList $given -PassThru
+    $null = $updater.Handle
+    if (-not $updater.WaitForExit(180000)) { throw 'The updater did not end' }
+    if ($updater.ExitCode) { throw "The updater ended with $($updater.ExitCode)" }
+    if (-not $editor.HasExited) { throw 'The window of the old version is still open after the updater' }
+    $again = @(Get-Process nexteditor -ErrorAction Ignore | Where-Object Path -eq $program)
+    if ($again.Count -ne 1) { throw "$($again.Count) windows came back after the updater" }
+    $again | Stop-Process -Force
+    $again | Wait-Process -ErrorAction Ignore
+    Assert-Installed $Version 'After the updater'
+    Assert-Files 'After the updater'
+
     New-Item -ItemType File -Force "$folder\app\previous\left.txt" | Out-Null
     Invoke-Msi '/x' $New
     if (Test-Path $folder) { Get-ChildItem $folder -Recurse | Select-Object -First 20; throw 'The folder is still there' }

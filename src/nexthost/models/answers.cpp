@@ -20,6 +20,19 @@ std::string Small(std::string text) {
     return text;
 }
 
+/// The router of the person has the plans of the person, so nothing here is about money.
+std::string WordsOfRouter(int status, std::string_view type, const std::string& small, const std::string& message, const std::string& said, const std::string& model) {
+    if (type == "no-key") return "Your router has no key here yet. Type it in the page AI Services, at Local router";
+    if (!status) return "Your router did not answer to the end: " + message + ". Look if it runs and send the message again, or choose another model";
+    if (status == 401) return "Your router does not take the key. Type it again in the page AI Services, at Local router";
+    if (small.contains("no credentials for provider")) return std::format("Your router has no login for {}. Log in there, or choose another model", model);
+    if (status == 402 || status == 429 || small.contains("usage limit") || small.contains("quota")) return std::format("The plan behind {} is at its limit, or takes no more requests at this moment. Wait, or choose another model. No other one was used.{}", model, said);
+    if ((status == 404 || status == 400) && small.contains("tool")) return std::format("The model {} cannot use tools, and without them it cannot work on a project. Choose another model", model);
+    if (status == 404 || (status == 400 && small.contains("model"))) return std::format("Your router has no model {}. Choose another one.{}", model, said);
+    if (status >= 500) return std::format("The model {} is not answering at your router now. Send the message again, or choose another model.{}", model, said);
+    return std::format("Your router refused the request ({}).{}", status, said);
+}
+
 } // namespace
 
 std::string PlainModel(std::string name) {
@@ -57,8 +70,9 @@ AnswerReader::Read AnswerReader::End(int status) {
     return m_read;
 }
 
-std::string WordsOf(int status, std::string_view type, const std::string& message, const std::string& model) {
+std::string WordsOf(std::string_view service, int status, std::string_view type, const std::string& message, const std::string& model) {
     const std::string small = Small(message), said = message.empty() ? "" : " It said: " + message.substr(0, kLongestMessage);
+    if (service == "router") return WordsOfRouter(status, type, small, message, said, model);
     if (type == "no-key") return "There is no key of OpenRouter yet. Type it in the page AI Services";
     if (!status) return "OpenRouter did not answer to the end: " + message + ". Send the message again";
     if (status == 401) return "OpenRouter does not take the key. Type it again in the page AI Services";

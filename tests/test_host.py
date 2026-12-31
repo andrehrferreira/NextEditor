@@ -160,6 +160,16 @@ class LifeTest(HostTest):
         wait_until(lambda: not is_open(self.store), 20, "the host stayed without a window")
         self.assertEqual(self.host_process(), 0)
 
+    def test_server_inside_of_a_window_says_which_project_it_is_in(self):
+        """Its command line does not name the folder, so the services once said that no project was open."""
+        window, _ = self.window()
+        self.host_is_here()
+        with mock.patch.dict(os.environ, {"NEXTEDITOR": str(window.pid), "NEXTHOST": pipe_of(self.store).removeprefix("NextHost-")}):
+            server = nexteditor_mcp.Server(inside=True)
+            self.addCleanup(server.disconnect)
+            server.tools()
+            self.refuses("The person has to trust this folder first", server.use, "generate_image", {"prompt": "a door", "to": "door.png"})
+
     def test_comes_back_after_a_fall_and_no_window_waits(self):
         _, editor = self.window()
         before = self.host_is_here()
@@ -176,6 +186,19 @@ class LifeTest(HostTest):
         self.assertLess(longest, 0.5)
         self.assertEqual(self.knows(1)[0]["project"], "folder")
         self.assertEqual([each["kind"] for each in self.line("bar").call("events", after=0, seconds=1)["events"]], ["window.opened"], "the window was here all the time")
+
+    def test_a_fall_before_the_window_knows_it_is_only_a_fall(self):
+        """The window once took the build for one that does not start, and nobody started a host any more."""
+        self.window()
+        first = self.host_is_here()
+        self.knows(1)
+        os.kill(first, signal.SIGTERM)
+        give_up = time.monotonic() + 30
+        while not (is_open(self.store) and (second := self.host_process()) not in (0, first)):  # without a rest: the window says hello in some milliseconds
+            self.assertLess(time.monotonic(), give_up, "no host came")
+        os.kill(second, signal.SIGTERM)
+        self.host_is_here(second)
+        self.assertNotIn("does not start", self.life())
 
     def test_three_falls_stop_it_until_the_person_wants_it(self):
         _, editor = self.window()
