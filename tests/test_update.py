@@ -154,17 +154,13 @@ class InstalledTest(FolderTest):
     def opened_again(self, before, folder=None):
         """The editor that has the folder open now, which is not the one of before."""
         def look():
-            for process in set(nexteditor.processes()) - {each.process for each in before}:
-                editor = None
-                try:
-                    editor = nexteditor.connect(process=process, client="Test")
-                    if nexteditor.is_same(editor.status()["folder"], folder or self.folder):
-                        return editor
-                except nexteditor.EditorError:
-                    pass  # it is closing
-                if editor:
+            found = None
+            for editor, state in nexteditor.ask_all("Test"):  # a window of another check that does not answer holds up nothing
+                if not found and editor.process not in {each.process for each in before} and nexteditor.is_same(state["folder"], folder or self.folder):
+                    found = editor
+                else:
                     editor.disconnect()
-            return None
+            return found
         editor = wait_until(look, 50, "the editor did not open again")
         self.addCleanup(self.close, editor)
         wait_until(self.updater_ended, 50, "the updater did not end")

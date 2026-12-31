@@ -20,6 +20,7 @@
 #include "remote/channel.h"
 #include "remote/operations.h"
 #include "settings/settings.h"
+#include "terminal/terminal.h"
 #include "ui/item_names.h"
 #include "ui/theme.h"
 #include "update/update.h"
@@ -309,6 +310,14 @@ next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& st
     if (!places.hasNoAcp) places.acpProgram = next::PathFrom(arguments.acp);
     if (!places.hasNoCodex) places.codexProgram = next::PathFrom(arguments.codex);
     places.store = store;
+    if (arguments.window.hidden) {
+        const auto given = [&](const char* name) { // by the check, whose windows come and go
+            const auto found = std::ranges::find(arguments.host, name);
+            return found == arguments.host.end() || found + 1 == arguments.host.end() ? "" : (found + 1)->c_str();
+        };
+        places.keepersOwner = *given("--owner") ? std::strtoul(given("--owner"), nullptr, 10) : next::OwnId();
+        places.keepersIdle = std::strtod(given("--idle"), nullptr);
+    }
     places.goesOn = wasCutOff || !arguments.afterCrash.empty() || !arguments.ready.empty();
     return places;
 }
@@ -435,7 +444,7 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
         next::DrawWorkbench(app);
         app.remote.EndFrame(app);
         app.link.Update(app);
-        if (driver) driver->Advance(app);
+        if (driver) driver->Advance(app), host.SetPaced(driver->Rests());
         sessions.Follow(app, ImGui::GetTime());
         if (!isReady && ImGui::GetFrameCount() >= kFramesToReady) {
             isReady = true;
@@ -448,7 +457,11 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
     host.asksFirst = nullptr, host.mayClose = nullptr, host.sessionEnds = nullptr;
     app.link.Close();
     app.board.Keep();
-    sessions.Follow(app, 0, true);
+    // A program that the file does not name would be found by nobody, so it ends then.
+    const bool goesOn = sessions.Follow(app, 0, true) && host.reopens;
+    next::EndTerminals(goesOn);
+    if (!goesOn) sessions.Follow(app, 0, true); // the next window looks for none of them
+    if (host.reopens) app.chat.Leave();
     // The settings are written only while no field has the keyboard, so a change such as a zoom from the box of the agent may still wait.
     next::GetSettings().Update(0, true);
 }
@@ -488,7 +501,7 @@ int RunEditor(const std::vector<std::string>& given) {
     sessions.Remember(folder);
     sessions.Open(folder);
 
-    // Only a check hurries. A hidden editor of an agent stays open for long, and rests between two frames.
+    // Only a check hurries, and only while its steps do not wait. A hidden editor of an agent stays open for long, and rests between two frames.
     arguments.window.isPaced = arguments.window.hidden && arguments.steps.empty();
     Host host;
     if (!host.Open(arguments.window, arguments.root / "assets/icon.ico")) return Refuse(arguments, std::string("The window could not be created. ") + next::kSystemWords.graphics);

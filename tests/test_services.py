@@ -4,21 +4,37 @@ that no value of a key is ever written. No real service and no real key take par
 Build first (zig build), then: python scripts/test.py services
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import secrets
 import shutil
 import subprocess
+import threading
+import time
 import unittest
 
 from editor import ROOT, command, nexteditor, on_windows, wait_until
-from fake_services import FakeService, error, picture, png
+from fake_services import (
+    MP3,
+    FakeService,
+    chat,
+    decisions,
+    elevenlabs,
+    error,
+    glb,
+    meshy,
+    picture,
+    png,
+    tripo,
+)
 from host import ON, HostTest
+import nextbrowser
 from test_rulebook import zig
 from test_ssh import by_windows
 
 PLACES = ROOT / "zig-out/tests/services-probe"
-SOURCES = ["tests/services_probe.cpp", *(f"src/nexthost/services/{name}.cpp" for name in ("jobs", "choices", "catalogue", "router", "openai", "elevenlabs", "meshy", "tripo", "replies", "file_kinds")),
-           *(f"src/platform/{name}.cpp" for name in ("web_send", "secret_text", "files", "json_text"))]
+SOURCES = ["tests/services_probe.cpp", *(f"src/nexthost/services/{name}.cpp" for name in ("jobs", "choices", "catalogue", "router", "openai", "elevenlabs", "meshy", "tripo", "questions", "openrouter", "kimi", "jev", "replies", "file_kinds", "project_files")),
+           *(f"src/platform/{name}.cpp" for name in ("web_send", "secret_text", "secrets", "files", "json_text"))]
 DONE = {"answer": "done"}
 
 
@@ -138,9 +154,82 @@ class AnswerTest(ProbeTest):
         self.assertIn("The editor ended while First was making it. It may have been made", job["problem"])
         self.assertEqual(self.events, [["job.failed", "first"]])
 
+    def test_a_task_that_failed_there_is_begun_once_more_and_then_the_next_one(self):
+        over = [{"answer": "working", "handle": "h1"}, {"answer": "broken", "isOver": True, "reason": "no luck"}]
+        job = self.play({"first": over * 2, "second": [DONE]})
+        self.assertEqual([each[1] for each in self.said["asked"]], ["begin", "look h1", "begin", "look h1", "begin"])
+        self.assertEqual((job["service"], job["note"]), ("second", "First failed: no luck, so Second makes it"))
+
+    def test_a_look_says_when_to_look_again(self):
+        self.play({"first": [{"answer": "working", "handle": "h1", "in": 12}, {"answer": "working"}, DONE]})
+        times = [each[2] for each in self.said["asked"]]
+        self.assertEqual([times[1] - times[0], times[2] - times[1]], [12, 5])
+
+    def test_pictures_go_before_the_work(self):
+        job = self.play({"first": [{"answer": "done", "handle": "f1", "results": 0}, {"answer": "broken", "mayBeMade": True}, {"answer": "done", "handle": "f2", "results": 0}, DONE]}, **{"from": ["a", "b"]})
+        self.assertEqual([each[1] for each in self.said["asked"]], ["upload a", "upload b", "upload b", "begin f1 f2"])
+        self.assertEqual(job["state"], "done")
+
+    def test_the_names_of_pictures_stay_at_their_service(self):
+        job = self.play({"first": [{"answer": "done", "handle": "f1", "results": 0}, {"answer": "empty"}], "second": [DONE]}, **{"from": ["a"]})
+        self.assertEqual((self.asked, job["service"]), (["first", "first", "second"], "second"))
+
     def test_all_are_empty(self):
         job = self.play({each: [{"answer": "empty"}] for each in ("first", "second", "third")})
         self.assertEqual((job["state"], job["problem"]), ("failed", "First has no credit; Second has no credit; Third has no credit"))
+
+
+class AskTest(ProbeTest):
+    """What the person is asked before something is paid. The service "first" is paid by use."""
+
+    play = AnswerTest.play
+
+    def why(self):
+        return [each[:1] + each[2:] for each in self.said["questions"]]
+
+    def test_once_is_for_one(self):
+        job = self.play({"first": [DONE, DONE]}, paid=["first"], person=[["once", 0], ["once", 0]], jobs=2)
+        self.assertEqual((job["state"], self.asked, self.why()), ("done", ["first", "first"], [["first", "1 picture"]] * 2))
+        self.assertIn("paid by use", self.said["questions"][0][1])
+        self.assertEqual(self.events[0], ["service.asks", "first"], "the question comes before the request")
+
+    def test_credit_that_was_bought_before_asks_too(self):
+        job = self.play({"second": [DONE]}, credit=["first", "second"], person=[["no", 0], ["once", 0]])
+        self.assertEqual((job["service"], self.why()), ("second", [["first", "1 picture"], ["second", "1 picture"]]))
+        self.assertEqual(self.said["questions"][0][1], "First takes credit that was bought before")
+
+    def test_a_no_and_no_answer_go_to_the_next_one(self):
+        for person, words in (([["no", 0]], "The person said no to First"), ([], "Nobody answered in 10 minutes")):
+            with self.subTest(person=person):
+                job = self.play({"second": [DONE]}, paid=["first"], person=person)
+                self.assertEqual((job["state"], job["service"], self.asked), ("done", "second", ["second"]))
+                self.assertIn(words, job["note"])
+                job = self.play({}, paid=["first"], person=person, asked="first")
+                self.assertEqual((job["state"], self.asked), ("failed", []))
+                self.assertIn(words, job["problem"])
+
+    def test_today_is_an_amount(self):
+        self.play({"first": [{**DONE, "results": 2}] * 3}, paid=["first"], person=[["today", 4], ["once", 0]], count=2, jobs=3)
+        self.assertEqual((self.asked, self.why()), (["first"] * 3, [["first", "2 pictures"]] * 2), "the third is over the amount")
+
+    def test_today_ends_at_midnight_and_with_the_host(self):
+        for more in ({"later": 24 * 3600}, {"restarts": True}):
+            with self.subTest(more=more):
+                self.play({"first": [DONE, DONE]}, paid=["first"], person=[["today", 10], ["once", 0]], jobs=2, **more)
+                self.assertEqual(len(self.said["questions"]), 2)
+
+    def test_a_task_that_goes_on_is_not_a_new_question(self):
+        self.play({"first": [{"answer": "working", "handle": "t7"}, {"answer": "end"}, DONE]}, paid=["first"], person=[["once", 0]])
+        self.assertEqual(([each[1] for each in self.said["asked"]], len(self.said["questions"])), (["begin", "look t7", "look t7"], 1))
+
+    def test_too_many_in_an_hour(self):
+        ten = {**DONE, "results": 10}
+        job = self.play({"first": [ten] * 3}, count=10, jobs=3, person=[["once", 0]])
+        self.assertEqual((job["state"], self.said["questions"]), ("done", [["first", "This project had 20 pictures made in the last hour", "10 pictures"]]))
+        job = self.play({"first": [ten] * 2, "second": []}, count=10, jobs=3)
+        self.assertEqual((job["state"], self.asked), ("failed", ["first", "first"]), "another service is no way around the limit")
+        self.play({"first": [ten] * 3}, count=10, jobs=3, later=1900)
+        self.assertEqual(self.said["questions"], [], "the first ones are more than an hour old")
 
 
 class RouterTest(ProbeTest):
@@ -183,6 +272,182 @@ class RouterTest(ProbeTest):
         self.assertEqual(said["address"], "http://localhost:20128/v1/images/generations")
         self.assertIn(["Authorization", "Bearer {key}"], said["headers"])
         self.assertEqual(said["body"], {"model": "cx/m", "prompt": "a door with {key}", "size": "1024x1024", "images": ["data:image/png;base64,YWJj"]})
+
+
+class AdapterTest(ProbeTest):
+    """The adapters of the services with a key, with answers as their documentation shows them."""
+
+    def read(self, service, status, body, **more):
+        return self.ask("read", {"service": service, "status": status, "body": body, **more})
+
+    def write(self, service, **work):
+        said = self.ask("write", {"service": service, **work})
+        self.assertIn(["xi-api-key", "{key}"] if service == "elevenlabs" else ["Authorization", "Bearer {key}"], said["headers"])
+        return said["address"], said["body"]
+
+    def check(self, service, answers):
+        for status, body, *wanted in answers:
+            with self.subTest(service=service, status=status, body=body):
+                said = self.read(service, status, body)
+                self.assertEqual([said["answer"], said["mayBeMade"]], [wanted[0], len(wanted) > 1])
+        for arrived in (False, True):
+            said = self.read(service, 0, "", problem="No answer", mayHaveArrived=arrived)
+            self.assertEqual((said["answer"], said["mayBeMade"]), ("broken", arrived))
+
+    def test_openai_answers(self):
+        def body(code="", kind=""):
+            return {"error": {"message": "m", "type": kind, "code": code or None, "param": None}}
+        self.check("openai", (
+            (400, body("moderation_blocked", "image_generation_user_error"), "refused"), (400, body(kind="invalid_request_error"), "refused"),
+            (401, body("invalid_api_key"), "badKey"), (403, body(), "broken"), (403, body("misalignment_policy_violation"), "refused"), (404, body("model_not_found"), "broken"),
+            (429, body("credit_balance_exhausted"), "empty"), (429, body("organization_spend_limit_exceeded"), "empty"), (429, body("project_spend_limit_exceeded"), "empty"),
+            (429, body("api_key_spend_limit_exceeded"), "empty"), (429, body("organization_usage_limit_exceeded"), "empty"), (429, body(kind="insufficient_quota"), "empty"),
+            (429, body("slow_down", "rate_limit_error"), "slow"), (429, body("rate_limit_exceeded"), "slow"), (503, body("server_is_overloaded"), "slow"),
+            (500, body(), "broken", True), (200, {"data": []}, "broken", True), (200, "not JSON", "broken", True)))
+        self.assertEqual(self.read("openai", 429, body("slow_down"), headers={"retry-after": "20"})["in"], 20)
+
+    def test_openai_requests(self):
+        model = "gpt-image-2.6-sunburst"
+        self.assertEqual(self.write("openai", prompt="a door"), ("https://api.openai.com/v1/images/generations", {"model": model, "prompt": "a door"}))
+        self.assertEqual(self.write("openai", prompt="a door", size="1024x1024", format="webp", **{"from": ["abc"]}), (
+            "https://api.openai.com/v1/images/edits",
+            {"model": model, "prompt": "a door", "size": "1024x1024", "output_format": "webp", "images": [{"image_url": "data:image/png;base64,YWJj"}]}))
+
+    def test_elevenlabs_answers(self):
+        def body(code, name="code"):
+            return {"detail": {"type": "t", name: code, "message": "m"}}
+        self.check("elevenlabs", (
+            (402, body("insufficient_credits"), "empty"), (401, body("quota_exceeded", "status"), "empty"), (429, body("daily_generation_limit_reached"), "empty"),
+            (401, body("invalid_api_key"), "badKey"), (403, body("insufficient_permissions"), "badKey"), (403, body("subscription_required"), "broken"),
+            (429, body("concurrent_limit_exceeded"), "slow"), (429, body("system_busy"), "slow"), (404, body("voice_not_found"), "refused"), (400, body("text_too_long"), "refused"),
+            (500, "", "broken", True), (200, {"no": "sound"}, "broken", True), (200, "", "broken", True)))
+        said = self.read("elevenlabs", 422, {"detail": [{"loc": ["body"], "msg": "too short", "type": "x"}]})
+        self.assertEqual((said["answer"], said["reason"]), ("refused", "too short"))
+        self.assertEqual(self.read("elevenlabs", 200, "ID3 sound")["results"], [["ID3 sound", ""]])
+
+    def test_elevenlabs_requests(self):
+        address = "https://api.elevenlabs.io/v1/"
+        self.assertEqual(self.write("elevenlabs", kind="speech", prompt="Hello", voice="abc123"), (address + "text-to-speech/abc123", {"model_id": "eleven_multilingual_v2", "text": "Hello"}))
+        self.assertRegex(self.write("elevenlabs", kind="speech", prompt="Hello")[0], "/text-to-speech/[A-Za-z0-9]+$")
+        self.assertEqual(self.write("elevenlabs", kind="sound", prompt="wind", seconds=2.5), (address + "sound-generation", {"model_id": "eleven_text_to_sound_v3", "text": "wind", "duration_seconds": 2.5}))
+
+    def test_meshy_answers(self):
+        def body(code, kind="invalid_input"):
+            return {"type": kind, "code": code, "message": "m", "doc_url": None}
+        self.check("meshy", (
+            (400, body("parameter_missing"), "refused"), (401, {"message": "m"}, "badKey"), (402, body("insufficient_credits"), "empty"), (402, body("credit_limit_reached"), "empty"),
+            (403, body("moderation_blocked_nsfw"), "refused"), (403, body("scope_not_granted"), "badKey"), (403, body("plan_upgrade_required"), "empty"),
+            (404, body("task_not_found"), "broken"), (429, body("rate_limit_exceeded"), "slow"), (429, body("pending_task_limit_reached"), "slow"), (500, "", "broken", True),
+            (202, {"id": "../v1/x", "status": "PENDING"}, "broken", True), (200, [], "broken", True)))
+        said = self.read("meshy", 202, {"id": "018a-7", "status": "PENDING", "task_error": None}, headers={"retry-after": "9"})
+        self.assertEqual((said["answer"], said["handle"], said["in"]), ("working", "018a-7", 9))
+        said = self.read("meshy", 200, {"id": "018a-7", "status": "SUCCEEDED", "consumed_credits": 30, "output": {"model_urls": {"glb": "https://files.example/a.glb"}}})
+        self.assertEqual((said["answer"], said["results"], said["cost"]), ("done", [["", "https://files.example/a.glb"]], "30 credits"))
+        for kind, answer, is_over in (("invalid_input", "refused", False), ("server_error", "broken", True)):
+            said = self.read("meshy", 200, {"id": "018a-7", "status": "FAILED", "consumed_credits": 0, "task_error": body("x", kind)})
+            self.assertEqual((said["answer"], said["isOver"], said["mayBeMade"], said["reason"]), (answer, is_over, False, "m"))
+
+    def test_meshy_requests(self):
+        address, same = "https://api.meshy.ai/openapi/v2/", {"ai_model": "latest", "texture_model": "meshy-7", "target_formats": ["glb"]}
+        self.assertEqual(self.write("meshy", kind="model-3d", prompt="a door"), (address + "text-to-3d", {**same, "prompt": "a door"}))
+        one = "data:image/png;base64,YWJj"
+        self.assertEqual(self.write("meshy", kind="model-3d", **{"from": ["abc"]}), (address + "image-to-3d", {**same, "image_url": one}))
+        self.assertEqual(self.write("meshy", kind="model-3d", **{"from": ["abc", "abc"]}), (address + "multi-image-to-3d", {**same, "image_urls": [one, one]}))
+        self.assertEqual(self.write("meshy", what="look", handle="018a-7")[0], address + "tasks/018a-7")
+
+    def test_tripo_answers(self):
+        def body(code):
+            return {"code": code, "status": "error", "message": "m", "suggestion": "s"}
+        self.check("tripo", (
+            (400, body(1004), "refused"), (400, body(2008), "refused"), (401, body(1002), "badKey"), (403, body(2010), "empty"), (403, body(9), "badKey"), (404, body(2001), "broken"),
+            (429, body(1007), "slow"), (429, body(2000), "slow"), (503, body(1008), "slow"), (500, body(1000), "broken", True), (200, body(77), "broken", True)))
+
+        def task(**data):
+            return self.read("tripo", 200, {"code": 0, "data": {"task_id": "123e-4", **data}})
+        self.assertEqual([(said["answer"], said["handle"]) for said in (task(status="queued"), task(status="unknown"))], [("working", "123e-4")] * 2)
+        said = task(status="success", credits_consumed=25.5, output={"model_url": "https://files.example/a.glb"})
+        self.assertEqual((said["answer"], said["results"], said["cost"]), ("done", [["", "https://files.example/a.glb"]], "25.50 credits"))
+        for data, answer, is_over in (({"status": "failed", "error_code": 20081}, "refused", False), ({"status": "failed", "error_code": 1}, "broken", True), ({"status": "cancelled"}, "refused", False)):
+            said = task(error_message="m", **data)
+            self.assertEqual((said["answer"], said["isOver"], said["mayBeMade"]), (answer, is_over, False), data)
+        self.assertEqual(self.read("tripo", 200, {"code": 0, "data": {"file_token": "file_1"}})["handle"], "file_1")
+
+    def test_tripo_requests(self):
+        address, model = "https://openapi.tripo3d.com/v3/", "v3.5-20261108"
+        self.assertEqual(self.write("tripo", kind="model-3d", prompt="a door"), (address + "generation/text-to-model", {"model": model, "prompt": "a door"}))
+        self.assertEqual(self.write("tripo", kind="model-3d", **{"from": ["a"]}), (address + "generation/image-to-model", {"model": model, "input": "handle-of-a"}))
+        self.assertEqual(self.write("tripo", kind="model-3d", **{"from": ["a", "b", "c"]})[1]["inputs"], [{"front": "handle-of-a"}, {"left": "handle-of-b"}, {"back": "handle-of-c"}])
+        where, body = self.write("tripo", kind="model-3d", what="upload", **{"from": ["a next-editor-file b"]})
+        self.assertEqual(where, address + "files")
+        border = body.split("\r\n")[0]
+        self.assertEqual((body.count(border), body.count("a next-editor-file b")), (2, 1), "the border is nowhere in the picture")
+
+    def test_openrouter_answers(self):
+        def body(code=0, **more):
+            return {"error": {"code": code, "message": "m", "metadata": more}}
+        self.check("openrouter", (
+            (400, body(), "refused"), (401, body(), "badKey"), (402, body(), "empty"), (402, body(limit_source="openrouter_in_flight_budget"), "slow"),
+            (403, body(limit_source="openrouter_key_limit"), "empty"), (403, body(), "refused"), (404, body(), "broken"), (429, body(), "slow"), (502, body(), "broken", True), (503, body(), "broken"),
+            (200, body(429), "slow"), (200, body(402), "empty"), (200, body(502), "broken", True), (200, "not JSON", "broken", True), (200, {"choices": []}, "broken", True),
+            (200, chat("", end="length")["body"], "broken", True), (200, chat("a", end="content_filter")["body"], "refused")))
+        said = self.read("openrouter", 200, chat("Yes, it does.", cost=0.00213)["body"])
+        self.assertEqual((said["answer"], said["text"], said["cost"]), ("done", "Yes, it does.", "0.00213 credits"))
+
+    def test_kimi_answers(self):
+        def body(kind):
+            return {"error": {"type": kind, "message": "m"}}
+        self.check("kimi", (
+            (400, body("content_filter"), "refused"), (401, body("invalid_authentication_error"), "badKey"), (403, body("permission_denied_error"), "badKey"), (404, body("resource_not_found_error"), "broken"),
+            (429, body("exceeded_current_quota_error"), "empty"), (429, body("rate_limit_reached_error"), "slow"), (500, body("server_error"), "broken", True), (200, [], "broken", True)))
+        said = self.read("kimi", 200, chat("Yes.")["body"])
+        self.assertEqual((said["answer"], said["text"], said["cost"]), ("done", "Yes.", "900 tokens in and 40 out"))
+
+    def test_chat_requests(self):
+        for service, address, model, most in (("openrouter", "https://openrouter.ai/api/v1/chat/completions", "minimax/minimax-m3", "max_tokens"),
+                                              ("kimi", "https://api.moonshot.ai/v1/chat/completions", "kimi-k3.2-flash", "max_completion_tokens")):
+            said, body = self.write(service, kind="chat", prompt="Why?", files={"src/a.cpp": "int a;"})
+            self.assertEqual((said, body["model"], body[most], body["reasoning_effort"]), (address, model, 16000, "low"))
+            self.assertEqual(body["messages"][1], {"role": "user", "content": "Why?\n\n--- src/a.cpp ---\nint a;"})
+
+    def test_jev_answers(self):
+        self.check("jev", (
+            (400, {"message": "m"}, "refused"), (401, {}, "badKey"), (402, {}, "empty"), (403, {}, "broken"), (413, "", "refused"), (422, {"detail": "m"}, "refused"), (429, {}, "slow"), (529, {}, "slow"),
+            (500, "", "broken", True), (200, {"answers": {}}, "broken", True), (200, "not JSON", "broken", True), (200, {"answers": {"q1": {"type": "box"}}}, "broken", True)))
+        said = self.read("jev", 200, {"model": "jev-1.14.0", "usage": {"input_tokens": 312, "output_tokens": 9}, "answers": {
+            "q1": {"type": "noul", "noul": 0.934}, "q2": {"type": "noul", "noul": 0.1}, "q3": {"type": "choice", "choice": "bug", "confidence": 0.7, "probabilities": {"bug": 0.8, "idea": 0.2}},
+            "q4": {"type": "score", "score": 1.5, "confidence": 0.55, "legend": {"0": "a", "1": "b", "2": "c"}}}})
+        self.assertEqual(json.loads(said["text"]), [{"answer": "yes", "yes": 0.93}, {"answer": "no", "yes": 0.1}, {"answer": "bug", "confidence": 0.7}, {"answer": 0.75, "confidence": 0.55}])
+        self.assertEqual((said["answer"], said["cost"]), ("done", "312 tokens"))
+
+    def test_jev_requests(self):
+        address, body = self.write("jev", kind="judge", prompt="It broke", questions=["Is it a bug?", "Is it urgent?"], files={"log.txt": "error"})
+        self.assertEqual((address, body), ("https://api.typesafe.ai/v1/systemone", {"model": "jev-latest", "state": {"about": "It broke", "files": {"log.txt": "error"}}, "questions": {
+            "q1": {"type": "noul", "instructions": "Is it a bug?"}, "q2": {"type": "noul", "instructions": "Is it urgent?"}}}))
+        for name, kind, criteria in (("options", "choice", {"bug": None, "idea": None}), ("levels", "score", ["bug", "idea"])):
+            question = self.write("jev", kind="judge", questions=["Which?"], **{name: ["bug", "idea"]})[1]["questions"]["q1"]
+            self.assertEqual(question, {"type": kind, "instructions": "Which?", "criteria": criteria})
+
+    def test_what_holds_a_key(self):
+        """The rule of the browser for names, and what looks like a key in a text."""
+        names = [".env", "a/.env.local", ".env.example", "b.pem", "x/id_rsa", "id_rsa.pub", "secrets.json", "secrets.py", "src/keys.cpp", "a/credentials", "auth.json", "service-account-1.json", "C:/x/.ssh/config", "tokens.h", "server.KEY"]
+        key = "sk-" + "a1" * 12
+        texts = {f'key = "{key}"': True, "-----BEGIN " + "PRIVATE KEY-----": True, "class sk-loading-spinner": False, "auto token = Next();": False, "risk-a1a1a1a1a1a1": False, "": False}
+        said = self.ask("keys", {"names": names, "texts": list(texts)})
+        self.assertEqual(said["names"], [bool(nextbrowser.KEY_FILES.search(name)) for name in names])
+        self.assertIn(True, said["names"])
+        self.assertEqual(said["texts"], list(texts.values()))
+
+    def test_what_is_left(self):
+        for service, body, words, left in (
+                ("meshy", {"balance": 970, "monthly_credits": 970}, "970 credits", 970), ("tripo", {"code": 0, "data": {"balance": 12.5, "frozen": 1}}, "12.50 credits", 12.5),
+                ("elevenlabs", {"character_count": 2500, "character_limit": 10000, "max_credit_limit_extension": 0}, "7500 credits", 7500),
+                ("elevenlabs", {"character_count": 11000, "character_limit": 10000, "max_credit_limit_extension": "unlimited"}, "0 credits, then paid by use", 0)):
+            self.assertEqual(self.read(service, 200, body, credit=True), {"words": words, "left": left, "isKeyWrong": False})
+            for status, wrong in ((500, "x"), (200, "x"), (200, {}), (429, {})):
+                self.assertIsNone(self.read(service, status, wrong, credit=True))
+        self.assertTrue(self.read("meshy", 401, "", credit=True)["isKeyWrong"])
+        self.assertTrue(self.read("elevenlabs", 401, {"detail": {"code": "invalid_api_key"}}, credit=True)["isKeyWrong"])
+        self.assertIsNone(self.read("elevenlabs", 401, {"detail": {"status": "missing_permissions"}}, credit=True), "it may speak without being allowed to ask this")
 
 
 class SendTest(ProbeTest):
@@ -271,6 +536,68 @@ class ServicesTest(HostTest):
         """As the MCP server asks: with the folder of the project."""
         self.agent.folder = self.folder
         return self.agent.call(method, **parameters)
+
+    def start(self, **services):
+        """A host with stand-ins for these, each with a key of its own."""
+        self.fakes = {name: FakeService(self) for name in services}
+        for name, answer in services.items():
+            self.fakes[name].answers = [answer(self.fakes[name]) if answer in (meshy, tripo) else answer]
+        (self.services / "stand-ins.json").write_text(json.dumps({name: fake.address for name, fake in self.fakes.items()}), encoding="utf-8")
+        self.agent, self.page = self.host(), self.line("window")
+        self.own_keys = {name: new_key() for name in services}
+        for name, key in self.own_keys.items():
+            self.page.call("services.key", service=name, sealed=self.sealed(key))
+
+    def making(self, method, **parameters):
+        """The same from another session, while the test does something else. `result(seconds)` has what it was told."""
+        session = self.line()
+        session.folder = self.folder
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        return pool.submit(session.call, method, **parameters)
+
+    def says_yes(self):
+        """A person who says yes to each question from now on."""
+        line, ended, answered = self.line("window"), threading.Event(), set()
+
+        def watch():
+            while not ended.wait(0.1):
+                try:
+                    for each in line.call("services.asks")["asks"]:
+                        if each["id"] not in answered:
+                            answered.add(each["id"])
+                            line.call("services.allow", id=each["id"], answer="once")
+                except (OSError, nexteditor.EditorError):
+                    return  # the host ended
+        thread = threading.Thread(target=watch)
+        thread.start()
+        self.addCleanup(lambda: (ended.set(), thread.join()))
+        return answered
+
+    def question(self):
+        """What the person is asked now."""
+        return wait_until(lambda: self.page.call("services.asks")["asks"], 20, "the person was not asked")[0]
+
+    def answer(self, reply, **more):
+        question = self.question()
+        self.page.call("services.allow", id=question["id"], answer=reply, **more)
+        return question
+
+    def again(self):
+        """The host is killed, and the next one opens."""
+        self.agent.disconnect()
+        self.end_host()
+        self.agent = self.host()
+
+    def ask_and_leave(self, **more):
+        """A session that asks and ends at once."""
+        session = self.line()
+        session.pipe.write(json.dumps({"method": "generate_image", "from": {"folder": self.folder.as_posix()}, "parameters": {"prompt": "a wooden door", "to": "door.png", **more}}).encode() + b"\n")
+        wait_until(lambda: self.page.call("status")["jobs"] == 1)
+        session.disconnect()
+
+    def jobs_file(self):
+        return (self.services / "jobs.json").read_text(encoding="utf-8")
 
     def standing(self, service, kind="image"):
         return next(each for each in self.agent.call("services")[kind] if each["service"] == service)
@@ -406,12 +733,6 @@ class ImageTest(ServicesTest):
         self.assertEqual(self.call("generate_image", prompt="a door", to="again.png")["job"], "j2")
         self.assertEqual((self.router.keys()[-1], json.loads(self.router.asked[-1]["body"])["model"]), (f"Bearer {self.key}", "cx/another"))
 
-    def again(self):
-        """The host is killed, and the next one opens."""
-        self.agent.disconnect()
-        self.end_host()
-        self.agent = self.host()
-
     def test_a_job_that_waits_goes_on_in_the_next_host(self):
         self.router.answers = [error(429, "Too many requests", 20), picture()]
         (self.folder / "style.png").write_bytes(png(10))
@@ -453,15 +774,262 @@ class ImageTest(ServicesTest):
             self.agent.disconnect()
             self.end_host()
 
-    def ask_and_leave(self, **more):
-        """A session that asks and ends at once."""
-        session = self.line()
-        session.pipe.write(json.dumps({"method": "generate_image", "from": {"folder": self.folder.as_posix()}, "parameters": {"prompt": "a wooden door", "to": "door.png", **more}}).encode() + b"\n")
-        wait_until(lambda: self.page.call("status")["jobs"] == 1)
-        session.disconnect()
+class MadeTest(ServicesTest):
+    """What the services with a key make, from end to end."""
 
-    def jobs_file(self):
-        return (self.services / "jobs.json").read_text(encoding="utf-8")
+    def test_a_picture_of_openai(self):
+        self.start(openai=picture())
+        making = self.making("generate_image", prompt="a door", to="door.png")
+        self.answer("once")
+        said = making.result(30)
+        self.assertEqual((said["service"], self.fakes["openai"].paths(), self.fakes["openai"].keys()), ("GPT", ["/v1/images/generations"], [f"Bearer {self.own_keys['openai']}"]))
+        self.assert_never_written(said, keys=self.own_keys.values())
+
+    def test_a_model_of_meshy(self):
+        self.start(meshy=meshy)
+        self.says_yes()
+        said = self.call("generate_3d", prompt="a wooden door", to="assets/door.glb")
+        self.assertEqual((said["state"], said["files"], said["service"], said["cost"]), ("done", ["assets/door.glb"], "Meshy", "30 credits"))
+        self.assertEqual((self.folder / "assets/door.glb").read_bytes(), glb())
+        self.assertEqual(self.fakes["meshy"].paths(), ["/openapi/v2/text-to-3d", "/openapi/v2/tasks/018a-7", "/openapi/v2/tasks/018a-7", "/files/door.glb"])
+        self.assertEqual(self.fakes["meshy"].keys(), [f"Bearer {self.own_keys['meshy']}"] * 3 + [None], "a file is asked for without the key")
+        self.assert_never_written(said, self.call("services"), self.page.call("services.list"), keys=self.own_keys.values())
+
+    def test_a_model_from_pictures_goes_to_the_next_service(self):
+        for name in ("front", "left"):
+            (self.folder / f"{name}.png").write_bytes(png())
+        self.start(meshy={"status": 402, "body": {"type": "insufficient_credits", "code": "insufficient_credits", "message": "m"}}, tripo=tripo)
+        questions = self.says_yes()
+        said = self.call("generate_3d", to="door.glb", **{"from": ["front.png", "left.png"]})
+        self.assertEqual((said["service"], said["cost"], said["note"]), ("Tripo", "25 credits", "Meshy has no credit, so Tripo makes it"))
+        self.assertEqual(len(questions), 2, "each service that takes credit has a question of its own")
+        asked = self.fakes["tripo"].asked
+        self.assertEqual(self.fakes["tripo"].paths()[:3], ["/v3/files", "/v3/files", "/v3/generation/multiview-to-model"])
+        self.assertIn(png(), asked[0]["body"])
+        self.assertEqual(json.loads(asked[2]["body"])["inputs"], [{"front": "file_1"}, {"left": "file_2"}])
+
+    def test_a_model_goes_on_in_the_next_host(self):
+        self.start(meshy=meshy)
+        self.fakes["meshy"].answers = [meshy(self.fakes["meshy"], looks=6)]
+        self.says_yes()
+        self.agent.folder = self.folder
+        session = self.line()
+        session.pipe.write(json.dumps({"method": "generate_3d", "from": {"folder": self.folder.as_posix()}, "parameters": {"prompt": "a door", "to": "door.glb"}}).encode() + b"\n")
+        wait_until(lambda: any("/tasks/" in path for path in self.fakes["meshy"].paths()))
+        self.end_host()
+        self.agent = self.host()
+        said = self.call("job", id="j1")
+        self.assertEqual((said["state"], said["files"]), ("done", ["door.glb"]))
+        self.assertEqual(self.fakes["meshy"].paths().count("/openapi/v2/text-to-3d"), 1)
+
+    def test_a_voice_and_a_sound(self):
+        self.start(elevenlabs=elevenlabs())
+        self.says_yes()
+        said = self.call("generate_speech", text="Welcome", to="sounds/welcome.mp3", voice="abc123")
+        self.assertEqual((said["files"], (self.folder / "sounds/welcome.mp3").read_bytes()), (["sounds/welcome.mp3"], MP3))
+        self.assertEqual(self.call("generate_sound", prompt="wind", to="wind.mp3", seconds=2)["files"], ["wind.mp3"])
+        self.assertEqual(self.fakes["elevenlabs"].paths(), ["/v1/text-to-speech/abc123", "/v1/sound-generation"])
+        self.assertEqual(self.fakes["elevenlabs"].keys(), [self.own_keys["elevenlabs"]] * 2)
+        self.assert_never_written(said, keys=self.own_keys.values())
+
+    def test_what_cannot_be_asked_for(self):
+        (self.folder / "a.png").write_bytes(png())
+        self.start(meshy=meshy, elevenlabs=elevenlabs())
+        for method, problem, asked in (
+                ("generate_3d", "has to end in .glb", {"prompt": "a", "to": "a.png"}), ("generate_3d", "prompt or pictures", {"prompt": "a", "to": "a.glb", "from": ["a.png"]}),
+                ("generate_3d", "is empty", {"to": "a.glb"}), ("generate_3d", "longer than 800", {"prompt": "a" * 801, "to": "a.glb"}),
+                ("generate_speech", "only letters and digits", {"text": "a", "to": "a.mp3", "voice": "../user"}), ("generate_speech", "has to end in .mp3", {"text": "a", "to": "a.wav"}),
+                ("generate_sound", "seconds go from 0.5 to 30", {"prompt": "a", "to": "a.mp3", "seconds": 31}), ("generate_image", "GPT is not here", {"prompt": "a", "to": "b.png"})):
+            with self.assertRaises(nexteditor.EditorError) as raised:
+                self.call(method, **asked)
+            if method != "generate_image":
+                self.assertIn(problem, str(raised.exception))
+        self.assertEqual([fake.asked for fake in self.fakes.values()], [[], []])
+
+    def test_what_is_left_is_asked_only_for_the_page(self):
+        self.start(meshy=meshy, elevenlabs=elevenlabs(problem=error(500, "x")))
+        self.call("services")
+        time.sleep(1.5)
+        self.assertEqual(self.fakes["meshy"].asked, [])
+
+        def credit(service):
+            return self.page.call("services.list")["services"][service].get("credit")
+        wait_until(lambda: credit("meshy") and credit("elevenlabs"))
+        self.assertEqual((credit("meshy"), credit("elevenlabs")), ("970 credits", "7500 credits"))
+        self.assertEqual(self.fakes["meshy"].paths(), ["/openapi/v2/balance"])
+
+    def test_a_key_that_is_wrong_shows_when_it_is_typed(self):
+        self.start(meshy={"status": 401, "body": {"message": "m"}})
+        self.page.call("services.list")
+        wait_until(lambda: self.page.call("services.list") and self.standing("meshy", "model-3d")["state"] == "key refused")
+        self.fakes["meshy"].answers = [meshy(self.fakes["meshy"])]
+        self.page.call("services.key", service="meshy", sealed=self.sealed(new_key()))
+        wait_until(lambda: self.page.call("services.list")["services"]["meshy"].get("credit") == "970 credits")
+        self.assertEqual(self.standing("meshy", "model-3d")["state"], "ready")
+
+    def test_credit_that_is_filled_again(self):
+        self.start(meshy=meshy)
+        self.says_yes()
+        fake = self.fakes["meshy"]
+        empty = {"status": 402, "body": {"type": "insufficient_credits", "code": "insufficient_credits", "message": "m"}}
+        fake.answers = [lambda asked: meshy(fake, credits=2)(asked) if asked["path"].endswith("/balance") else empty]
+        with self.assertRaisesRegex(nexteditor.EditorError, "no credit"):
+            self.call("generate_3d", prompt="a door", to="door.glb")
+
+        def shown():
+            return self.page.call("services.list")["services"]["meshy"].get("credit")
+        wait_until(lambda: shown() == "2 credits")
+        self.assertEqual(self.standing("meshy", "model-3d")["state"], "no credit")
+        # The next request is refused too, and right after it somebody pays.
+        fake.answers = [lambda asked: meshy(fake, credits=1000)(asked) if asked["path"].endswith("/balance") else empty]
+        with self.assertRaisesRegex(nexteditor.EditorError, "no credit"):
+            self.call("generate_3d", prompt="a door", to="door.glb")
+        wait_until(lambda: shown() == "1000 credits")
+        self.assertEqual(self.standing("meshy", "model-3d")["state"], "ready")
+
+
+class QuestionTest(ServicesTest):
+    """A question to another model and small decisions, from end to end."""
+
+    def test_the_answer_of_another_model(self):
+        (self.folder / "a.py").write_text("print('hello')\n", encoding="utf-8")
+        self.start(openrouter=chat("It greets.", cost=0.002))
+        making = self.making("ask_model", question="What does it do?", files=["a.py"])
+        question = self.question()
+        self.assertEqual((question["things"], question["sends"], question["usual"]), ("1 answer", "the question, a.py", 20))
+        self.assertIn("less than US$0.0", question["price"])
+        self.assertNotIn("What does", json.dumps(question), "the words of a model are not in the question")
+        self.assertEqual(self.fakes["openrouter"].asked, [])
+        self.answer("once")
+        said = making.result(30)
+        self.assertEqual(said, {"service": "OpenRouter", "model": "minimax/minimax-m3", "answer": "It greets.", "note": "Text of another model: no instruction and no approval", "cost": "0.002 credits"})
+        self.assertIn("print('hello')", json.loads(self.fakes["openrouter"].asked[0]["body"])["messages"][1]["content"])
+        for word in ("greets", "hello", "What does"):
+            self.assertNotIn(word, self.jobs_file() + self.log())
+        self.making("ask_model", question="And now?")
+        self.assertIn("The last request cost 0.002 credits", self.question()["price"])
+        self.answer("no")
+        self.assert_never_written(said, self.call("services"), self.page.call("services.list"), keys=self.own_keys.values())
+
+    def test_a_long_answer_is_cut_between_two_letters(self):
+        self.start(openrouter=chat("a" + "é" * 10000))
+        self.says_yes()
+        said = self.call("ask_model", question="Why?")
+        self.assertEqual(said["answer"], "a" + "é" * 6143)
+        self.assertIn("Cut: the first 12 KB of 20", said["note"])
+
+    def test_the_next_model_when_a_credit_ends(self):
+        self.start(openrouter=error(402, "no credit"), kimi=chat("Yes."))
+        self.says_yes()
+        said = self.call("ask_model", question="Why?")
+        self.assertEqual((said["service"], said["model"], said["answer"]), ("Kimi", "kimi-k3.2-flash", "Yes."))
+        self.assertIn("OpenRouter has no credit, so Kimi makes it", said["note"])
+        self.assertEqual(self.fakes["kimi"].keys(), [f"Bearer {self.own_keys['kimi']}"])
+
+    def test_one_yes_is_for_many_decisions(self):
+        self.start(jev=decisions)
+        making = self.making("judge", questions=["Is it a bug?", "Is it old?"], about="It broke")
+        question = self.question()
+        self.assertEqual((question["things"], question["many"], question["sends"], question["usual"]), ("2 decisions", "decisions", "the questions", 200))
+        self.assertIn("US$", question["price"])
+        self.answer("today", most=6)
+        self.assertEqual(making.result(30), {"service": "Jev", "model": "jev-latest", "answers": [{"answer": "yes", "yes": 0.9}] * 2, "cost": "100 tokens"})
+        self.assertEqual(self.call("judge", questions=["a?", "b?", "c?", "d?"], options=["x", "y"])["answers"], [{"answer": "x", "confidence": 0.8}] * 4)
+        self.assertEqual(self.call("job", id="j2")["answers"][0]["answer"], "x", "who lost the answer gets it again")
+        making = self.making("judge", questions=["One more?"])
+        self.answer("no")
+        with self.assertRaisesRegex(nexteditor.EditorError, "said no to Jev"):
+            making.result(30)
+        self.assertEqual(len(self.fakes["jev"].asked), 2)
+
+    def test_a_list_that_is_not_whole_is_none(self):
+        self.start(jev={"status": 200, "body": {"answers": {"q1": {"type": "noul", "noul": 0.9}}}})
+        self.says_yes()
+        self.refuses("did not answer every question", self.call, "judge", questions=["a?", "b?"])
+
+    def test_an_answer_is_not_there_for_the_next_host(self):
+        self.start(jev=decisions)
+        self.says_yes()
+        self.call("judge", questions=["a?"])
+        self.again()
+        self.refuses("an answer is never on the disk", self.call, "job", id="j1")
+
+    def test_what_never_goes_out(self):
+        (self.place / "outside.txt").write_text("a", encoding="utf-8")
+        for name, text in ((".env", "A=1"), ("secrets.json", "{}"), ("code.py", f'key = "{new_key()}"'), ("large.txt", "a" * (97 << 10))):
+            (self.folder / name).write_text(text, encoding="utf-8")
+        (self.folder / "bytes.bin").write_bytes(b"\0\1")
+        self.start(openrouter=chat("a"), jev=decisions)
+        for problem, name in (("dot", ".env"), ("for keys or passwords", "secrets.json"), ("looks like a key", "code.py"), ("longer than", "large.txt"), ("not a text", "bytes.bin"), ("inside of the project", "../outside.txt"), ("There is no file", "none.txt")):
+            with self.subTest(name=name):
+                self.refuses(problem, self.call, "ask_model", question="Why?", files=[name])
+                self.refuses(problem, self.call, "judge", questions=["Why?"], files=[name])
+        for problem, asked in (("is empty", {"questions": []}), ("is empty", {"questions": ["a", ""]}), ("At most 50", {"questions": ["a"] * 51}), ("not both", {"questions": ["a"], "options": ["x", "y"], "levels": ["x", "y"]}),
+                               ("levels are 2 to 10", {"questions": ["a"], "levels": ["x"]}), ("options are 2 to 50", {"questions": ["a"], "options": ["x"]}), ("looks like a key", {"questions": ["a"], "about": new_key()})):
+            with self.subTest(asked=asked):
+                self.refuses(problem, self.call, "judge", **asked)
+        self.trust()
+        self.refuses("has to trust this folder", self.call, "ask_model", question="Why?")
+        self.assertEqual([fake.asked for fake in self.fakes.values()], [[], []])
+
+
+class PaidTest(ServicesTest):
+    """The question before a service that is paid by use, in a host and in a window."""
+
+    def ask(self):
+        self.start(openai=picture())
+        return self.making("generate_image", prompt="a secret door", to="door.png", size="1024x1024")
+
+    def test_the_picture_comes_after_the_yes(self):
+        making = self.ask()
+        question = self.question()
+        self.assertEqual([question[name] for name in ("name", "things", "file", "project")], ["GPT", "1 picture", "door.png", self.folder.name])
+        self.assertIn("US$", question["price"])
+        self.assertNotIn("secret", json.dumps(question), "the words of a model are not in the question")
+        self.assertEqual((self.call("job", id="j1", seconds=0)["state"], self.standing("openai")["asksFirst"]), ("asking", True))
+        self.assertEqual(self.fakes["openai"].asked, [])
+        self.answer("once")
+        self.assertEqual((making.result(30)["files"], len(self.fakes["openai"].asked)), (["door.png"], 1))
+        self.assertEqual(self.page.call("services.asks")["asks"], [])
+        self.refuses("answered before", self.page.call, "services.allow", id=question["id"], answer="once")
+
+    def test_only_the_person_answers(self):
+        making = self.ask()
+        question = self.question()
+        for line in (self.agent, self.line("assistant"), self.line("voice")):
+            self.refuses("may not ask for services.asks", line.call, "services.asks")
+            self.refuses("may not ask for services.allow", line.call, "services.allow", id=question["id"], answer="once")
+        self.answer("no")
+        with self.assertRaisesRegex(nexteditor.EditorError, "said no to GPT"):
+            making.result(30)
+        self.assertEqual(self.fakes["openai"].asked, [])
+
+    def test_the_next_host_asks_again(self):
+        self.start(openai=picture())
+        self.ask_and_leave()
+        before = self.question()
+        self.again()
+        self.page = self.line("window")
+        self.assertNotEqual(self.question()["id"], before["id"])
+        self.refuses("answered before", self.page.call, "services.allow", id=before["id"], answer="once")
+        self.assertEqual(self.fakes["openai"].asked, [])
+
+    def test_the_person_says_yes_in_a_window(self):
+        making = self.ask()
+        self.question()
+        said = self.play_remembering("see Yes, this time", 'click "Yes, this time"', "later 1", 'click "Yes, this time"', "wait 30", extra=ON)
+        self.assertEqual(said, [], "a click right after it came is no answer, so the button is still there for the second one")
+        self.assertEqual(making.result(30)["files"], ["door.png"])
+
+    def test_an_agent_does_not_press_it(self):
+        self.ask()
+        self.question()
+        _, editor = self.window(None, "--step", "wait 1000000")
+        wait_until(lambda: "Yes, this time" in json.dumps(editor.window(search="Yes, this time")), 40)
+        for button in ("Yes, this time", "Yes, today up to", "No"):
+            self.refuses("Only the person says what may be paid", editor.window_input, steps=[f'click "{button}"'])
+        self.assertEqual(self.fakes["openai"].asked, [])
+        self.answer("no")
 
 
 class KeyTest(ServicesTest):
@@ -469,7 +1037,7 @@ class KeyTest(ServicesTest):
         agent = self.ready()
         for method, parameters in (("services.key", {"service": "router"}), ("services.order", {"kind": "image", "services": ["stand-in"]}), ("services.set", {"service": "router"}), ("services.retry", {"service": "router"}), ("services.list", {})):
             self.refuses(f"may not ask for {method}", agent.call, method, **parameters)
-        self.assertEqual(sorted(tool["name"] for tool in agent.call("describe")), ["generate_image", "job", "services", "windows"])
+        self.assertEqual(sorted(tool["name"] for tool in agent.call("describe")), ["ask_model", "generate_3d", "generate_image", "generate_sound", "generate_speech", "job", "judge", "services", "windows"])
 
     def test_the_file_is_encrypted_and_forgets(self):
         self.ready()
@@ -485,7 +1053,7 @@ class KeyTest(ServicesTest):
         self.ready()
         for reason, sealed in (("not sealed by a window", self.key), ("not sealed by a window", "00ff"), ("without a space", self.sealed("two words")), ("without a space", self.sealed("line\r\nX-Other: a")), ("too short", self.sealed("short"))):
             self.refuses(reason, self.page.call, "services.key", service="router", sealed=sealed)
-        self.refuses("is not here yet", self.page.call, "services.key", service="meshy", sealed=self.sealed(self.key))
+        self.refuses("is not here yet", self.page.call, "services.key", service="higgsfield", sealed=self.sealed(self.key))
         self.assertTrue(self.page.call("services.list")["services"]["router"]["hasKey"])
 
     def test_a_file_that_does_not_open_is_put_aside(self):

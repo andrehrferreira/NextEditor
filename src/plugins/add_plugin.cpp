@@ -4,6 +4,7 @@
 #include "platform/host.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include <algorithm>
 #include <format>
 #include <imgui_stdlib.h>
 
@@ -25,12 +26,22 @@ void Wrapped(const std::string& text, ImU32 tint) {
 
 } // namespace
 
+void DrawPermissions(const std::vector<std::string>& asked, const std::vector<std::string>& given) {
+    for (const PluginPermission& each : kPluginPermissions) {
+        if (!std::ranges::contains(asked, each.name)) continue;
+        const bool isNew = !std::ranges::contains(given, each.name);
+        Wrapped(Labeled(isNew ? icon::kShieldCheck : icon::kCheck, isNew ? std::format("New: {}", each.meaning) : each.meaning), isNew ? color::kGold : color::kMuted);
+    }
+}
+
 const char* AddPlugin::Step() const { return !m_visible ? "closed" : m_reading.IsWorking() ? "reading" : m_package ? "review" : "ask"; }
 
 void AddPlugin::Draw(App& app) {
     if (m_open) {
         ImGui::OpenPopup(kTitle);
-        m_text.clear(), m_problem.clear(), m_package.reset(), m_reading.Drop(), m_picking.Drop();
+        m_text.clear(), m_problem.clear(), m_reading.Drop(), m_picking.Drop();
+        m_package = std::exchange(m_update, std::nullopt);
+        m_isUpdate = m_package.has_value();
         m_open = false;
     }
     Receive();
@@ -116,12 +127,17 @@ void AddPlugin::DrawReview(App& app) {
     if (!old) FieldLabel("Add"), ChoosePluginPlace(app, m_place);
     ReadOnlyField("Goes to", std::format("{}, with {} files", app.plugins.FolderOf(app, package.id, m_place), package.files.size()).c_str());
     ImGui::Spacing();
+    DrawPermissions(package.permissions, old ? old->given : std::vector<std::string>());
     Wrapped(Labeled(icon::kTriangleAlert, "It runs on this computer with the same access as you. Add only what you made, or trust."), color::kGold);
     ImGui::Spacing();
     const std::string action = old ? std::format("Replace version {}", old->version) : "Add";
-    if (TextButton(icon::kPlus, action.c_str(), true) && app.plugins.Add(app, package, m_place)) return m_package.reset(), ImGui::CloseCurrentPopup();
+    if (TextButton(icon::kPlus, action.c_str(), true) && app.plugins.Add(app, package, m_place, m_isUpdate)) return m_package.reset(), ImGui::CloseCurrentPopup();
     ImGui::SameLine();
-    if (TextButton(icon::kUndo2, "Back")) m_package.reset();
+    if (m_isUpdate) {
+        if (TextButton(icon::kX, "Keep the old one")) ImGui::CloseCurrentPopup();
+    } else if (TextButton(icon::kUndo2, "Back")) {
+        m_package.reset();
+    }
 }
 
 } // namespace next

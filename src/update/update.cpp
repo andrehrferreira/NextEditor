@@ -280,6 +280,7 @@ void Updates::Restart(App& app) {
     }
     if (!OpenProgram(updater, arguments)) return app.Notify(LogLevel::Error, "Update", PathText(updater) + " could not be started");
     app.link.leaves = HasNew() ? "update" : "restart";
+    app.host.reopens = true;
     app.remote.CloseSoon(); // the agent that asked gets its answer first
 }
 

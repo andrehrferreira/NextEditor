@@ -6,7 +6,7 @@
 
 namespace next {
 
-/// One line of a file before and after a change. The numbers count from 1, and 0 is a line that is not there.
+/// One line of a file before and after a change. The numbers count from 1, and 0 is a line that is not there. A gap can name the file that comes after it.
 struct DiffLine {
     enum class Kind { Same, Added, Removed, Gap };
     Kind kind = Kind::Same;

@@ -2,6 +2,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
@@ -110,6 +111,8 @@ private:
     /// Who started the last program that ended, and the one of before, which counts again when it did not end.
     GuardProgram m_starter, m_starterBefore;
     std::set<unsigned long> m_refused;
+    /// Id and birth of what ended. Windows can take long to take it away, and until then it still shows its memory.
+    std::set<std::pair<unsigned long, unsigned long long>> m_ended;
     /// Names of the programs outside of the fence that were told already.
     std::set<std::string> m_told;
 };

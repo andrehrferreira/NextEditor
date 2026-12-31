@@ -316,8 +316,8 @@ void DrawDiff(TextPage& page, const char* id, const std::vector<DiffLine>& lines
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const float edge = ImGui::GetWindowPos().x, right = edge + ImGui::GetWindowWidth();
         if (line.kind == DiffLine::Kind::Gap) {
-            draw->AddRectFilled({edge, at.y + row / 2}, {right, at.y + row / 2 + 1}, color::kLine);
-            return void(page.Draw({}));
+            if (line.text.empty()) draw->AddRectFilled({edge, at.y + row / 2}, {right, at.y + row / 2 + 1}, color::kLine);
+            return void(page.Draw({{.text = line.text, .tint = color::kMuted, .face = GetFonts().bold}}, 0, row));
         }
         const bool isAdded = line.kind == DiffLine::Kind::Added, isRemoved = line.kind == DiffLine::Kind::Removed;
         if (isAdded || isRemoved) draw->AddRectFilled({edge, at.y}, {right, at.y + row}, isAdded ? kAdded : kRemoved);

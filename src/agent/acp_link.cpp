@@ -82,6 +82,18 @@ std::vector<Json> ChoicesOf(const Json& option) {
     return choices;
 }
 
+/// The settings that make OpenCode ask before it changes a file or runs a command, which it does not do by itself. They go over those of the person and of
+/// the project. The last rule that fits counts, and a name that those have too keeps its place there, so "edi?" and "bas?" are for the end.
+/// Its helpers ask too, and one of the project, which can have rules of its own, starts only after a question.
+std::string SettingsThatAsk() {
+    const Json asks = {{"edit", "ask"}, {"bash", "ask"}, {"edi?", "ask"}, {"bas?", "ask"}}, looks = {{"edit", "deny"}, {"bash", "ask"}, {"edi?", "deny"}, {"bas?", "ask"}};
+    const auto withHelpers = [](Json rules) {
+        rules["task"] = {{"*", "ask"}, {"general", "allow"}, {"explore", "allow"}};
+        return Json{{"permission", std::move(rules)}};
+    };
+    return OneLine({{"permission", asks}, {"agent", {{"build", withHelpers(asks)}, {"general", withHelpers(asks)}, {"plan", withHelpers(looks)}, {"explore", {{"permission", looks}}}}}});
+}
+
 /// The id of a mode as the editor knows it. Only Antigravity has the modes of the editor under other names.
 std::string ToEditorMode(const std::string& mode, bool isAntigravity) { return isAntigravity && mode == "accept-edits" ? "acceptEdits" : mode; }
 
@@ -113,14 +125,17 @@ std::string AcpLink::NameOfMode(const std::string& mode) const {
     return found == m_availableModes.end() ? mode : found->name;
 }
 
-bool AcpLink::IsForbidden(const std::string& mode) const { return !m_canBypass && NeverAsks(mode, NameOfMode(mode)); }
+bool AcpLink::IsFree(const std::string& mode) const {
+    const auto found = std::ranges::find(m_availableModes, mode, &ProviderModeInfo::id);
+    return found == m_availableModes.end() ? NeverAsks(mode) : NeverAsks(mode, found->name, found->description);
+}
 
 std::optional<std::string> AcpLink::ModeFor(const std::string& mode) const {
     if (std::ranges::contains(m_availableModes, mode, &ProviderModeInfo::id) && !IsForbidden(mode)) return mode;
     // Every agent has a way of its own to work, and which of its modes that is only the agent knows.
     const bool isFree = mode == "bypassPermissions";
     if (!isFree && mode != "default" && mode != "acceptEdits" && mode != "auto") return std::nullopt;
-    if (!isFree && NeverAsks(m_firstMode, NameOfMode(m_firstMode))) return std::nullopt;
+    if (!isFree && IsFree(m_firstMode)) return std::nullopt;
     return m_firstMode;
 }
 
@@ -207,8 +222,9 @@ std::string AcpLink::Start(const LinkStart& start, SessionCallback onSession, Mo
     m_refusal.clear();
     m_changes = 0;
     m_isAntigravity = start.providerId == "antigravity";
+    m_isOpenCode = start.providerId == "opencode";
     m_canBypass = start.canBypass;
-    m_startedFree = m_isAntigravity && start.canBypass && start.mode == "bypassPermissions";
+    m_startedFree = (m_isAntigravity || m_isOpenCode) && start.canBypass && start.mode == "bypassPermissions";
     m_hasFailed = false;
     m_isReady = false;
     m_turnActive = false;
@@ -226,12 +242,12 @@ std::string AcpLink::Start(const LinkStart& start, SessionCallback onSession, Mo
         arguments.emplace_back("--app-data-dir");
         arguments.push_back(PathText(start.account / "antigravity-cli"));
     }
-    if (m_startedFree) arguments.emplace_back("--dangerously-skip-permissions");
+    if (m_isAntigravity && m_startedFree) arguments.emplace_back("--dangerously-skip-permissions");
 
     fs::path executable = start.program;
     if (!PrepareProgramLaunch(executable, arguments)) return "Could not prepare ACP agent executable";
 
-    const std::wstring env = VariablesOfAgent(start.program, m_isAntigravity ? "" : start.envHomeVar, start.account);
+    const std::wstring env = VariablesOfAgent(start.program, m_isAntigravity ? "" : start.envHomeVar, start.account, m_isOpenCode && !m_startedFree ? std::pair<std::string, std::string>("OPENCODE_CONFIG_CONTENT", SettingsThatAsk()) : std::pair<std::string, std::string>());
     if (!m_process.Start(executable, arguments, start.folder, env, [](void* started) { GetAgentCeiling().Hold(started); }))
         return "ACP agent could not be started";
 

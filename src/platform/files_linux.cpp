@@ -4,6 +4,9 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
+#include <langinfo.h>
+#include <locale.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -46,6 +49,58 @@ bool WriteAll(int descriptor, const std::string& text) {
 
 std::string Why() { return std::generic_category().message(errno); }
 
+constexpr char32_t kBroken = 0xFFFFFFFF;
+
+/// The letter that begins here, after which `at` is at the next one. kBroken for a byte that is not of whole UTF-8.
+/// @ref Unicode "Table 3-7. Well-Formed UTF-8 Byte Sequences"
+char32_t LetterAt(std::string_view text, size_t& at) {
+    constexpr char32_t kSmallest[] = {0, 0, 0x80, 0x800, 0x10000}; // a shorter way to write a letter is not allowed
+    const auto first = static_cast<unsigned char>(text[at]);
+    const size_t length = first < 0x80 ? 1 : first >> 5 == 6 ? 2 : first >> 4 == 14 ? 3 : first >> 3 == 30 ? 4 : 0;
+    char32_t letter = length == 1 ? first : first & (0x7Fu >> length);
+    bool isWhole = length && at + length <= text.size();
+    for (size_t i = 1; isWhole && i < length; ++i) {
+        const auto next = static_cast<unsigned char>(text[at + i]);
+        isWhole = next >> 6 == 2;
+        letter = letter << 6 | (next & 63u);
+    }
+    isWhole = isWhole && letter >= kSmallest[length] && letter <= 0x10FFFF && (letter < 0xD800 || letter > 0xDFFF);
+    at += isWhole ? length : 1;
+    return isWhole ? letter : kBroken;
+}
+
+/// The order of the texts that the system has for this person. Null when it has none, as in a container, where the texts have
+/// only the order of the numbers of their letters.
+locale_t OrderOfPerson() {
+    const locale_t order = newlocale(LC_ALL_MASK, "", nullptr);
+    if (!order) return nullptr;
+    if (std::string_view(nl_langinfo_l(CODESET, order)) == "UTF-8" && strcoll_l("a", "B", order) < 0) return order;
+    freelocale(order);
+    return nullptr;
+}
+
+/// The letters of U+00C0 to U+017F without what is over or under them, large ones as large ones. × ÷ Þ þ are as they are.
+constexpr std::u32string_view kPlain = U"AAAAAAACEEEEIIIIDNOOOOO\u00D7OUUUUY\u00DEsaaaaaaaceeeeiiiidnooooo\u00F7ouuuuy\u00FEy"
+                                       U"AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+static_assert(kPlain.size() == 0x180 - 0xC0);
+
+/// For a system without an order of its own: the letters of the languages of Europe that use the Latin ones come as the person
+/// expects, a, á, B, and all the others by their numbers.
+std::string KeyWithoutOrder(std::string_view text) {
+    std::string letters, accents, sizes;
+    for (size_t at = 0; at < text.size();) {
+        const size_t from = at;
+        const char32_t letter = LetterAt(text, at);
+        const char32_t plain = letter >= 0xC0 && letter < 0x180 ? kPlain[letter - 0xC0] : letter;
+        const bool isLarge = plain >= U'A' && plain <= U'Z';
+        if (plain < 0x80) letters += static_cast<char>(isLarge ? plain + (U'a' - U'A') : plain);
+        else letters += text.substr(from, at - from);
+        accents += plain == letter ? '\2' : '\3';
+        sizes += isLarge ? '\3' : '\2';
+    }
+    return letters + '\1' + accents + '\1' + sizes;
+}
+
 } // namespace
 
 std::string ReadFile(const fs::path& file) {
@@ -56,6 +111,21 @@ std::string ReadFile(const fs::path& file) {
 bool IsText(std::string_view bytes) {
     constexpr size_t kLooked = 8000;
     return !bytes.substr(0, kLooked).contains('\0');
+}
+
+bool IsUtf8(std::string_view bytes) {
+    for (size_t at = 0; at < bytes.size();)
+        if (LetterAt(bytes, at) == kBroken) return false;
+    return true;
+}
+
+std::string SortKey(std::string_view text) {
+    static const locale_t order = OrderOfPerson();
+    if (!order) return KeyWithoutOrder(text);
+    const std::string whole(text);
+    std::string key(strxfrm_l(nullptr, whole.c_str(), 0, order), '\0');
+    strxfrm_l(key.data(), whole.c_str(), key.size() + 1, order);
+    return key;
 }
 
 std::string WriteWhole(const fs::path& file, const std::string& text) {
@@ -132,6 +202,19 @@ std::string PathText(const fs::path& path) {
 }
 
 fs::path PathFrom(const std::string& text) { return std::u8string(text.begin(), text.end()); }
+
+std::u16string PathUnits(const fs::path& path) {
+    constexpr char32_t kNoText = 0xFFFD, kFirstOfTwo = 0x10000;
+    constexpr char16_t kHigh = 0xD800, kLow = 0xDC00;
+    const std::string& bytes = path.native();
+    std::u16string units;
+    for (size_t at = 0; at < bytes.size();) {
+        const char32_t read = LetterAt(bytes, at), letter = read == kBroken ? kNoText : read;
+        if (letter < kFirstOfTwo) units += static_cast<char16_t>(letter);
+        else units.append({static_cast<char16_t>(kHigh + ((letter - kFirstOfTwo) >> 10)), static_cast<char16_t>(kLow + ((letter - kFirstOfTwo) & 0x3FF))});
+    }
+    return units;
+}
 
 fs::path LongPath(const fs::path& path) { return path; }
 

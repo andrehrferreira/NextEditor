@@ -26,6 +26,8 @@ public:
     /// Writes the text with the ends of line that the file had. When another program changed the file, the first call only
     /// says so and the second one replaces it. Returns why nothing was written, empty when it was.
     std::string Write(std::string text);
+    /// The same for a text that has its own ends of line, which go to the file as they are.
+    std::string WriteAsIs(std::string text);
 
 private:
     std::filesystem::path m_file;

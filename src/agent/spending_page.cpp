@@ -1,11 +1,14 @@
 #include "agent/spending_page.h"
 #include "agent/assistant.h"
+#include "agent/thrift.h"
+#include "agent/tokens.h"
 #include "app/app.h"
 #include "platform/host.h"
 #include "platform/json_text.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
 #include "ui/widgets.h"
+#include <algorithm>
 #include <format>
 #include <imgui.h>
 
@@ -18,6 +21,10 @@ constexpr int64_t kFresh = 10 * 60;
 constexpr double kWorthIt = 0.05;
 /// More than this part written again is marked.
 constexpr double kMuchAgain = 0.04;
+/// The bar of a model, and the least width with which its numbers stand beside it and not under it.
+constexpr float kBar = 8, kLeastBar = 120;
+/// The most of the row that a name gets.
+constexpr float kMostName = 0.45f;
 
 void Wrapped(const std::string& text, ImU32 tint, float size = metric::kSmallText) {
     PushText(nullptr, size);
@@ -43,7 +50,15 @@ void Title(const char* name) {
 }
 
 Json JsonOf(const SpendingDays& days) {
-    return {{"cost", days.cost}, {"written", days.written}, {"read", days.read}, {"output", days.output}, {"agents", days.agents}, {"again", days.again}, {"lost", days.lost}, {"bySize", days.bySize}, {"outputs", days.outputs}, {"hourCache", days.hourCache}, {"requests", days.requests}};
+    Json models = Json::array();
+    for (const SpendingModel& each : days.models) models.push_back({{"name", each.name}, {"cost", each.cost}, {"share", days.Share(each.cost)}, {"agents", each.agents}, {"input", each.input}, {"read", each.read}, {"output", each.output}, {"isKnown", each.isKnown}});
+    Json table = Json::array();
+    for (const TableLine& each : days.table) table.push_back({{"kind", each.kind}, {"model", each.model}, {"agents", each.agents}, {"changed", each.changed}, {"saved", each.saved}, {"saves", each.saves}});
+    return {{"models", models}, {"looked", days.looked}, {"table", table}, {"cost", days.cost}, {"written", days.written}, {"read", days.read}, {"output", days.output}, {"agents", days.agents}, {"again", days.again}, {"lost", days.lost}, {"bySize", days.bySize}, {"outputs", days.outputs}, {"hourCache", days.hourCache}, {"requests", days.requests}};
+}
+
+const char* KindName(const std::string& kind) {
+    return kind == "search" ? "Searches" : kind == "docs" ? "Documentation" : kind == "tests" ? "Tests" : "Mechanical changes";
 }
 
 } // namespace
@@ -57,7 +72,47 @@ void SpendingPage::Read(Assistant& assistant) {
     for (const auto& account : assistant.shared.accounts.All())
         if (const std::filesystem::path folder = assistant.shared.accounts.FolderOf(*account); !folder.empty() && std::ranges::find(folders, folder) == folders.end()) folders.push_back(folder);
     m_progress = std::make_shared<SpendingProgress>();
-    m_reading.Start([folders, project = assistant.Folder(), progress = m_progress] { return ReadSpending(folders, project, Now(), *progress); });
+    m_reading.Start([folders, project = assistant.Folder(), counts = ModelCounts(), progress = m_progress] { return ReadSpending(folders, project, counts, Now(), *progress); });
+}
+
+void SpendingPage::DrawModels(const SpendingDays& days) {
+    Tinted("Last 7 days by model, share of the use", color::kText);
+    if (days.models.empty()) return Wrapped("Nothing in these days.", color::kFaint);
+    std::vector<std::string> details;
+    PushText(nullptr, metric::kTinyText);
+    float detail = 0;
+    for (const SpendingModel& each : days.models) {
+        const auto count = [](double tokens) { return ShortCount(static_cast<int64_t>(tokens)); };
+        details.push_back(std::format("{} new, {} cached, {} out, {:.0f}% agents", count(each.input), count(each.read), count(each.output), each.cost > 0 ? each.agents / each.cost * 100 : 0));
+        detail = std::max(detail, ImGui::CalcTextSize(details.back().c_str()).x);
+    }
+    ImGui::PopFont();
+    const float all = ImGui::GetContentRegionAvail().x, gap = Px(metric::kMargin), percent = ImGui::CalcTextSize("100.0%").x;
+    float name = 0;
+    for (const SpendingModel& each : days.models) name = std::max(name, ImGui::CalcTextSize(each.name.c_str()).x);
+    name = std::min(name + 1, all * kMostName);
+    const bool isWide = all >= name + percent + detail + Px(kLeastBar) + 3 * gap;
+    const float bar = std::max(all - name - percent - 2 * gap - (isWide ? detail + gap : 0), 0.0f);
+    for (size_t i = 0; i < days.models.size(); ++i) {
+        const SpendingModel& each = days.models[i];
+        const std::string share = Percent(days, each.cost);
+        const ImVec2 from = ImGui::GetCursorScreenPos();
+        const float line = ImGui::GetTextLineHeight();
+        ImGui::BeginGroup();
+        ClippedText(each.name.c_str(), name, color::kText);
+        ImGui::SameLine(name + gap + percent - ImGui::CalcTextSize(share.c_str()).x);
+        Tinted(share.c_str(), color::kText);
+        const ImVec2 start = {from.x + name + percent + 2 * gap, from.y + (line - Px(kBar)) / 2 + Px(1)};
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(start, {start.x + bar, start.y + Px(kBar)}, color::kLine, Px(3));
+        draw->AddRectFilled(start, {start.x + std::max(bar * static_cast<float>(days.Share(each.cost)), std::min(bar, Px(2))), start.y + Px(kBar)}, color::kBlue, Px(3));
+        if (isWide) ImGui::SameLine(all - detail), ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(1));
+        Wrapped(details[i], color::kMuted, metric::kTinyText);
+        ImGui::EndGroup();
+        Tooltip(each.isKnown ? "By the price list of this model, with its own price for reading the cache.\nNew is what was not read from the cache, cached is what was. The last number is the part of agents in the use of this model"
+                             : "This model is not on the price list of the editor, so it counts as Opus 5.6");
+    }
+    ImGui::Spacing(), ImGui::Spacing();
 }
 
 void SpendingPage::DrawTable(const SpendingWeeks& weeks) {
@@ -69,7 +124,7 @@ void SpendingPage::DrawTable(const SpendingWeeks& weeks) {
     ImGui::TableNextColumn(), ImGui::TableNextColumn(), Tinted("7 days before", color::kFaint);
     ImGui::TableNextColumn(), Tinted("Last 7 days", color::kText);
     const auto part = [&](const char* name, double SpendingDays::*what, const char* tip) { Row(name, Percent(before, before.*what), Percent(now, now.*what), tip); };
-    Row("Everything", std::format("{:.1f}M", before.cost / 1e6), std::format("{:.1f}M", now.cost / 1e6), "In tokens of new input, by the price list: written to the cache 1.25, or 2 for an hour, read again 0.05, output 5.\nTo compare, and not a bill: the models are not weighed");
+    Row("Everything", std::format("{:.1f}M", before.cost / 1e6), std::format("{:.1f}M", now.cost / 1e6), "In tokens of new input of Opus 5.6, by the price list: written to the cache 1.25, or 2 for an hour, read again 0.05, output 5.\nThe other models count by their own prices. To compare, and not a bill");
     Row("Written again after a wait", std::format("{}, {} times", Percent(before, before.again), before.lost), std::format("{}, {} times", Percent(now, now.again), now.lost),
         "The cache of an agent ends after 5 minutes without a request, and that of a conversation after 1 hour. Then all is paid again, for 25 times the price of reading it", now.Share(now.again) > kMuchAgain ? color::kGold : color::kGreen);
     part("Agents", &SpendingDays::agents, "The rest is the conversations themselves");
@@ -89,6 +144,23 @@ void SpendingPage::DrawTable(const SpendingWeeks& weeks) {
     for (size_t i = 0; i < now.outputs.size(); ++i) Row(kOutputs[i], share(before, i), share(now, i));
     ImGui::PopTextWrapPos();
     ImGui::EndTable();
+}
+
+void SpendingPage::DrawChoices(const SpendingDays& days) {
+    const bool isOff = GetSettings().Choice("agent.model-table") == 0;
+    if (isOff && days.table.empty()) return;
+    ImGui::Spacing();
+    Tinted("Smaller models for simple work of agents", color::kText);
+    Tooltip("Searches, documentation, tests and mechanical changes, known by the words of the task. What is hard or in doubt keeps its model.\nThe same tokens by the price of the other model: a smaller one can need more of them");
+    if (days.looked == 0) return Wrapped("Nothing was counted yet. It begins with the next start of Claude Code.", color::kFaint);
+    int agents = 0, changed = 0;
+    double saved = 0, saves = 0;
+    for (const TableLine& each : days.table) agents += each.agents, changed += each.changed, saved += each.saved, saves += each.saves;
+    // What was saved is no part of the use, so it is told beside what the use would have been.
+    if (changed > 0) Wrapped(std::format("{} of {} agents began with a smaller model. Everything would have cost about {:.1f}% more without it.", changed, days.looked, days.Share(saved) * 100), color::kText);
+    if (agents > changed || changed == 0) Wrapped(std::format("{} of {} agents would have begun with a smaller model. Everything would have cost about {:.1f}% less.", agents - changed, days.looked, days.Share(saves) * 100), color::kText);
+    for (const TableLine& each : days.table) Wrapped(std::format("{}: {} with {}, {:.1f}%", KindName(each.kind), each.agents, each.model, days.Share(each.saved + each.saves) * 100), color::kMuted);
+    Wrapped(isOff ? "It is off now. Settings > Agent turns it on." : GetSettings().Choice("agent.model-table") == 1 ? "It only counts now, and changes nothing. Settings > Agent turns it on." : "It is on. Settings > Agent has the table.", color::kFaint);
 }
 
 void SpendingPage::DrawOffer(const SpendingWeeks& weeks) {
@@ -120,7 +192,9 @@ void SpendingPage::Draw(App& app, Assistant& assistant) {
         ImGui::EndDisabled();
         ImGui::Spacing();
         const SpendingWeeks& weeks = m_showsAll ? m_spending->all : m_spending->project;
+        DrawModels(weeks.now);
         DrawTable(weeks);
+        DrawChoices(weeks.now);
         DrawOffer(weeks);
         ImGui::Spacing();
         Wrapped("From the files that Claude Code keeps on this computer. Only sizes are read, no text, and nothing is sent.", color::kFaint);

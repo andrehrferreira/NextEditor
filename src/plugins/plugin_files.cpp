@@ -109,8 +109,15 @@ std::optional<PluginPackage> MakePlugin(const fs::path& templates, const std::st
 void PluginPermissions::Read() {
     if (m_file.empty()) return;
     m_known.clear();
-    for (const auto& [folder, isOn] : ReadObject(m_file).items())
-        if (isOn.is_boolean()) m_known[folder] = isOn.get<bool>();
+    for (const auto& [folder, answer] : ReadObject(m_file).items()) {
+        const Json isOn = answer.is_object() ? answer.value("on", Json()) : answer;
+        if (!isOn.is_boolean()) continue;
+        Answer& known = m_known[folder];
+        known.isOn = isOn.get<bool>();
+        if (!answer.is_object()) continue;
+        for (const Json& name : answer.value("permissions", Json::array()))
+            if (name.is_string()) known.given.push_back(name.get<std::string>());
+    }
 }
 
 void PluginPermissions::Open(fs::path file) {
@@ -120,16 +127,21 @@ void PluginPermissions::Open(fs::path file) {
 
 std::optional<bool> PluginPermissions::Of(const fs::path& folder) const {
     const auto found = m_known.find(PathText(folder));
-    return found == m_known.end() ? std::nullopt : std::optional(found->second);
+    return found == m_known.end() ? std::nullopt : std::optional(found->second.isOn);
 }
 
-std::string PluginPermissions::Set(const fs::path& folder, std::optional<bool> isOn) {
+std::vector<std::string> PluginPermissions::Given(const fs::path& folder) const {
+    const auto found = m_known.find(PathText(folder));
+    return found == m_known.end() ? std::vector<std::string>() : found->second.given;
+}
+
+std::string PluginPermissions::Set(const fs::path& folder, std::optional<bool> isOn, const std::vector<std::string>& given) {
     Read(); // another editor may have written to it
-    if (isOn) m_known[PathText(folder)] = *isOn;
+    if (isOn) m_known[PathText(folder)] = {*isOn, given};
     else m_known.erase(PathText(folder));
     if (m_file.empty()) return "";
     Json json = Json::object();
-    for (const auto& [known, value] : m_known) json[known] = value;
+    for (const auto& [known, answer] : m_known) json[known] = answer.given.empty() ? Json(answer.isOn) : Json{{"on", answer.isOn}, {"permissions", answer.given}};
     return WriteWhole(m_file, JsonText(json));
 }
 

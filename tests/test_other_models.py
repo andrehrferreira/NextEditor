@@ -98,7 +98,7 @@ class AddressTest(HostTest):
         self.store.mkdir(parents=True, exist_ok=True)
         self.service, self.key, self.token = FakeOpenRouter(self), new_key(), "token-of-this-check"
 
-    def begin(self, port=0, key=True):
+    def begin(self, port=0, key=True, opens=True):
         if key:
             write_key(self.store, self.key)
         self.process = subprocess.Popen([str(HOST), "--store", str(self.store), "--hidden", "--models", str(port), "--openrouter", self.service.address], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -108,9 +108,8 @@ class AddressTest(HostTest):
         self.addCleanup(self.process.kill)
         ready = self.said()
         self.port = ready["port"]
-        self.tell(do="open", id="1", token=self.token, model=MODEL)
-        # The order goes by another way than the messages, so on a busy computer the first message can be there before it.
-        wait_until(lambda: self.post(path="/v1/nothing").status == 404, 20, "the conversation never got its token")
+        if opens:
+            self.tell(do="open", id="1", token=self.token, model=MODEL)
         return ready
 
     def tell(self, **order):
@@ -145,6 +144,18 @@ class AddressTest(HostTest):
         self.assertEqual((asked["path"], json.loads(asked["body"]), asked["headers"]["authorization"]), ("/api/v1/messages", {**json.loads(self.body), "model": MODEL}, f"Bearer {self.key}"))
         self.assertEqual([name for name in ("x-api-key", "anthropic-beta", "cookie") if name in asked["headers"]], [])
         self.assertEqual(asked["headers"]["anthropic-version"], "2023-06-01")
+
+    def test_a_message_that_comes_before_its_token_waits_for_it(self):
+        self.begin(opens=False)
+        body = json.dumps({"model": MODEL, "messages": []}).encode()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=1) as line:
+            line.sendall(f"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nAuthorization: Bearer {self.token}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            with self.assertRaises(TimeoutError, msg="answered before the window opened the conversation"):
+                line.recv(1)
+            self.assertEqual(self.service.asked, [])
+            self.tell(do="open", id="1", token=self.token, model=MODEL)
+            line.settimeout(20)
+            self.assertIn(b" 200 ", line.recv(65536).split(b"\r\n")[0])
 
     def test_a_tool_call_arrives_as_it_was_sent(self):
         self.begin()

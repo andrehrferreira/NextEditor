@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace next {
@@ -49,8 +50,12 @@ struct LinkStart : ClaudeStart {
     bool hasLines = false;
 };
 
-/// If an agent in this mode does everything with no question. The protocols have no field that says so: it is a guess from the words of its id and name.
-bool NeverAsks(std::string_view id, std::string_view name = {});
+/// If an agent in this mode does everything with no question. The protocols have no field that says so: it is a guess from the words of its id, name and
+/// description. One that only changes files without a question is not such a mode.
+bool NeverAsks(std::string_view id, std::string_view name = {}, std::string_view description = {});
+
+/// The agents that the editor knows by itself, still without the place of their program.
+std::vector<ProviderSpec> KnownProviders();
 
 /// The answer to a request of an agent that the editor does not know, on one line. Without one the agent waits for ever, and its turn too.
 std::string AnswerToUnknown(const Json& request);
@@ -95,6 +100,12 @@ public:
     virtual void AskControl(const Json& request, const Reply& reply = {});
     /// Reads new wire messages and returns translated Timeline/Conversation JSON events.
     virtual std::vector<Json> Read() = 0;
+
+    /// Takes the process that this keeper has, with its lines after this one, as ClaudeLink::Attach. False for one that no keeper can have.
+    virtual bool Attach(const std::string&, uint64_t) { return false; }
+    /// The keeper of the process, null without one.
+    virtual KeptProcess* Kept() { return nullptr; }
+    const KeptProcess* Kept() const { return const_cast<AgentLink*>(this)->Kept(); }
 };
 
 /// Wraps ClaudeLink behind the unified AgentLink interface.
@@ -118,14 +129,16 @@ public:
     void Decline(const std::string& requestId) override { m_link.Send({{"type", "control_response"}, {"response", {{"subtype", "error"}, {"request_id", requestId}, {"error", "The editor does not answer this"}}}}); }
     void AskControl(const Json& request, const Reply& reply = {}) override { m_link.Ask(request, reply); }
     std::vector<Json> Read() override { return m_link.Read(); }
+    bool Attach(const std::string& keeper, uint64_t after) override { return m_link.Attach(keeper, after); }
+    KeptProcess* Kept() override { return m_link.Kept(); }
 
 private:
     ClaudeLink m_link;
 };
 
 /// The variables for the program of an agent: `homeVariable` says where its account is, and a batch file takes no program from the folder
-/// where it runs, which is the one of the project. Empty when it gets those of the editor as they are.
-std::wstring VariablesOfAgent(const std::filesystem::path& program, const std::string& homeVariable, const std::filesystem::path& home);
+/// where it runs, which is the one of the project. `settings`, a name and its text, is one more. Empty when it gets those of the editor as they are.
+std::wstring VariablesOfAgent(const std::filesystem::path& program, const std::string& homeVariable, const std::filesystem::path& home, const std::pair<std::string, std::string>& settings = {});
 
 /// Prepares a script (.py) or batch (.cmd/.bat) command for ChildProcess::Start.
 bool PrepareProgramLaunch(std::filesystem::path& program, std::vector<std::string>& arguments);

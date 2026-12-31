@@ -44,6 +44,9 @@ public:
     void Save(App& app) override;
     /// Saving loses nothing that another program wrote.
     bool CanSaveAlone() const { return CanSave() && m_disk.IsAsRead(); }
+    /// Another text for the whole file, with the tabs and ends of line that it has on the disk. It is saved at once and is one step
+    /// of undo. For a document that CanSaveAlone and is not dirty. Returns why it was not done, empty when it was.
+    std::string Rewrite(App& app, std::string text, std::string label);
     std::string Status() const override;
     std::string State() const override;
 
@@ -59,8 +62,12 @@ public:
 
     /// Lines count from 1.
     void GoToLine(int line) { m_view.GoTo(line); }
+    /// Closes or opens the block around the cursor, or all of them. Nothing of it is in the file.
+    void Fold(bool isClosed) { m_view.Fold(isClosed); }
+    void FoldAll(bool isClosed) { m_view.FoldAll(isClosed); }
     /// Takes the keyboard.
     void Focus() { m_view.Focus(); }
+    bool HasKeys() const { return m_view.HasKeys(); }
     TextBuffer& Buffer() { return m_buffer; }
     const TextBuffer& Buffer() const { return m_buffer; }
     const std::vector<CodeProblem>& Problems() const { return m_problems; }
@@ -75,6 +82,8 @@ private:
     void Load(const std::filesystem::path& file);
     /// What the buffer gets of the text of the disk.
     std::string_view TextOfDisk() const;
+    /// Looks for the tabs of the file beside the window, for the arrows in their places.
+    void ReadTabs();
     void Check();
     void ReadPythonCheck();
     void RefreshDiffMarks(App& app);
@@ -93,6 +102,7 @@ private:
     /// Spaces that each tab of the file became.
     int m_tab = 4;
     bool m_hasTabs = false;
+    Later<std::shared_ptr<const TabbedLines>> m_readingTabs;
     bool m_hasReturns = false;
     /// The three bytes that some programs put before a text in UTF-8. The person does not see them.
     bool m_hasMark = false;
@@ -111,6 +121,10 @@ private:
     CodeDiffMarks m_diffMarks;
     Later<CodeDiffMarks> m_comparing;
     int m_diffRevision = -1;
+    double m_comparisonStart = 0;
+    double m_comparisonTook = 0;
+    int m_typedRevision = -1;
+    double m_typedAt = 0;
     /// Letters in the selection, counted when it changes.
     long long m_selected = 0;
     Position m_seenCursor;

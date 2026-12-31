@@ -27,6 +27,8 @@ public:
     const TokenUse& Total() const { return m_total; }
     /// All that the model read for the newest message, which is how long the conversation is.
     int64_t Context() const { return m_context; }
+    /// It was summed up, and how long it is now is known only with the next message.
+    void ForgetContext() { m_context = 0; }
 
 private:
     std::map<std::string, TokenUse> m_messages;

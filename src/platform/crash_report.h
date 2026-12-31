@@ -26,8 +26,8 @@ void OpenAgainAfterCrash(const std::filesystem::path& folder, const std::vector<
 /// Deletes the oldest logs of `folder`.
 void KeepNewestLogs(const std::filesystem::path& folder, int count);
 
-/// Memory that a report must never have, such as a passphrase while the person types it. A crash clears it first. There are two
-/// places, 0 and 1, and null empties one. From the thread of the window.
+/// Memory that a report must never have, such as a passphrase while the person types it. A crash clears it first. There are three
+/// places: 0 for what is typed, 1 for the field of ImGui, 2 for the values of an MCP server. Null empties one. From the thread of the window.
 void ClearInCrash(int place, void* data, std::size_t size);
 
 /// Adds a line to the log of the session. Works from any thread, and does nothing before StartCrashReports.

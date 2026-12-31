@@ -51,11 +51,33 @@ def prompt_text(params: dict) -> str:
     return " ".join(parts)
 
 
+def note(file: str, line: str) -> None:
+    """Adds a line in one step. Several of these run at once, and on Windows the mode "a" of Python looks for the end first and writes
+    then, so one writes over the other."""
+    if os.name != "nt":
+        with open(file, "a", encoding="utf-8") as out:
+            out.write(line)
+        return
+    import ctypes
+    import msvcrt
+
+    append_only, shared, open_always = 4, 7, 4
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.restype, create.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+    opened = create(file, append_only, shared, None, open_always, 0, None)
+    if opened in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    out = msvcrt.open_osfhandle(opened, os.O_APPEND | os.O_BINARY)
+    try:
+        os.write(out, line.encode("utf-8"))
+    finally:
+        os.close(out)
+
+
 def main() -> int:
     cli_args = sys.argv[1:]
     if seen := os.environ.get("FAKE_AGY_SEEN"):
-        with open(seen, "a", encoding="utf-8") as file:
-            file.write(json.dumps(cli_args) + "\n")
+        note(seen, json.dumps(cli_args) + "\n")
     if cli_args and cli_args[0] in ("login", "logout"):
         return 0
     if cli_args and cli_args[0] == "models":

@@ -37,6 +37,9 @@ public:
     /// What the agents of all the windows use now, such as "CPU 23%", "CPU 40% (limit)" or "CPU 8% (slowed down)". Empty while no program of them runs.
     const std::string& Text() const { return m_text; }
 
+    /// The limits of now, for a keeper that holds the ceiling open.
+    const AgentLimits& Given() const { return m_limits; }
+
     /// The jobs, for the recorder: that of all the windows, and that of this one, whose programs are in both. Null before Open.
     void* All() const { return Limited(); }
     void* Own() const { return m_own; }

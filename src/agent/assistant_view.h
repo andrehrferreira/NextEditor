@@ -7,6 +7,7 @@
 #include "agent/history_list.h"
 #include "agent/pictures.h"
 #include "agent/question_box.h"
+#include "agent/servers_page.h"
 #include "agent/text_page.h"
 #include <cstddef>
 #include <map>
@@ -42,6 +43,8 @@ public:
     /// The person gives the conversation another name.
     void AskName() { m_opensRename = m_usedTop = true; }
     std::string State() const;
+    /// The person fills in a form that can have keys.
+    bool TypesSecret() const { return m_servers.TypesSecret(); }
 
 private:
     enum class Page { Chat, Accounts, Servers, Context, Rewind, Agent, Spending, Task };
@@ -98,6 +101,7 @@ private:
     void DrawLoginCard(Assistant& assistant);
     void DrawTrustCard(Assistant& assistant);
     void DrawAgainCard(App& app, Conversation& tab);
+    void DrawLongCard(Assistant& assistant);
     void DrawTodos(const Conversation& tab, Place& place, float width);
     /// The agents and the commands that work now: what each one does, for how long, and a button to stop it.
     /// `rows` is the height of the list, 0 for a few rows.
@@ -107,7 +111,6 @@ private:
     void DrawTaskRow(Conversation& tab, const BackgroundTask& task, float width, float height);
 
     void DrawPageTitle(const char* title);
-    void DrawServers(App& app, Assistant& assistant);
     void DrawContext(App& app, Assistant& assistant);
     void DrawRewind(App& app, Assistant& assistant);
     /// The conversation of one agent, while it works and after.
@@ -126,6 +129,7 @@ private:
     QuestionBox m_question;
     AccountsPage m_accounts;
     SpendingPage m_spending;
+    ServersPage m_servers;
     HistoryList m_history;
     PictureShelf m_pictures;
     Page m_page = Page::Chat;

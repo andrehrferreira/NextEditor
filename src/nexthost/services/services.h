@@ -35,15 +35,21 @@ private:
     std::vector<HostOperation> Tools();
     /// The operations of the page.
     std::vector<HostOperation> OfPage();
-    /// The tool of a kind of work that makes files.
+    /// The tool of a kind of work.
     HostOperation Maker(Kind kind, const char* name, const char* description, const char* parameters, std::vector<std::string> required);
     std::optional<Json> Make(HostBase& host, HostCall& call, Kind kind);
+    /// The same for a question, whose answer goes to the session.
+    std::optional<Json> AskFor(HostBase& host, HostCall& call, Kind kind);
     std::optional<Json> WaitForJob(HostCall& call) const;
+    /// Throws when too many jobs are being made.
+    void CheckRoom() const;
     /// The jobs of a project, with those that ended a short time ago.
     Json JobsOf(const std::string& folder) const;
     Json Standings() const;
     /// All that the page shows. Never a key.
     Json Board() const;
+    /// What the person is asked now, for every window. The words are of the editor: of the model there is only the name of the file.
+    Json Questions() const;
     /// The service of a request, which throws when there is none.
     const Service& Named(const HostCall& call) const;
 
@@ -80,6 +86,9 @@ private:
     /// The last board, and a number that changes with it.
     Json m_board;
     long long m_version = 0;
+    /// The same for the questions.
+    Json m_asks = Json::array();
+    long long m_asksVersion = 0;
 };
 
 } // namespace next::services

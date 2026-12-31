@@ -45,14 +45,21 @@ public:
     void Open(std::filesystem::path file);
     /// On or off. Nothing while the person did not decide.
     std::optional<bool> Of(const std::filesystem::path& folder) const;
+    /// Names of kPluginPermissions that the person gave it.
+    std::vector<std::string> Given(const std::filesystem::path& folder) const;
     /// Returns what went wrong with the file, empty when nothing did.
-    std::string Set(const std::filesystem::path& folder, std::optional<bool> isOn);
+    std::string Set(const std::filesystem::path& folder, std::optional<bool> isOn, const std::vector<std::string>& given = {});
 
 private:
+    struct Answer {
+        bool isOn = false;
+        std::vector<std::string> given;
+    };
+
     void Read();
 
     std::filesystem::path m_file;
-    std::map<std::string, bool> m_known;
+    std::map<std::string, Answer> m_known;
 };
 
 } // namespace next

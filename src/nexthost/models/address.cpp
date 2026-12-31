@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <format>
 #include <map>
 #include <mutex>
@@ -25,6 +27,7 @@ constexpr int kMostAtOnce = 64;
 constexpr DWORD kPatience = 60000; // milliseconds that a program on this computer may be silent in the middle of its request
 constexpr ULONGLONG kLongestHead = 10000; // milliseconds for all of the start of a request, which anybody on this computer can begin
 constexpr ULONGLONG kLongestEnd = 2000;   // milliseconds until who asked closes the connection
+constexpr std::chrono::seconds kWaitsForToken{5}; // that a request waits for the order of the window which opens its conversation
 constexpr double kSilence = 600;   // seconds that a model may think without a word
 constexpr DWORD kLooksAtKey = 1000;
 /// Of a request, only these go on. Those with a login do not.
@@ -231,7 +234,7 @@ private:
         if (what == "key") return TakeKey(order);
         const std::scoped_lock lock(m_guard);
         std::erase_if(m_lines, [&](const auto& line) { return line.second.id == id; });
-        if (const std::string token = order.value("token", ""); what == "open" && !token.empty()) m_lines[token] = {id, order.value("model", "")};
+        if (const std::string token = order.value("token", ""); what == "open" && !token.empty()) m_lines[token] = {id, order.value("model", "")}, m_opened.notify_all();
     }
 
     // ─── The requests ───────────────────────────────────────────────────────
@@ -265,9 +268,12 @@ private:
         std::string token = request.Header("authorization");
         if (Small(token.substr(0, kBearer.size())) != kBearer) return std::nullopt;
         token.erase(0, kBearer.size());
-        const std::scoped_lock lock(m_guard);
-        const auto found = m_lines.find(token);
-        return found == m_lines.end() ? std::nullopt : std::optional(found->second);
+        // The token comes from the window and the request from Claude Code, each by its own way, so nothing says which one is read
+        // first. After a fall the window even gives the tokens only when it heard that this program is ready again, and Claude Code
+        // asks at the same port before that. So a request with a token that is not known yet waits for it.
+        std::unique_lock lock(m_guard);
+        const auto isOpen = [&] { return m_lines.contains(token); };
+        return m_opened.wait_for(lock, kWaitsForToken, isOpen) ? std::optional(m_lines.at(token)) : std::nullopt;
     }
 
     void Serve(SOCKET socket) {
@@ -345,6 +351,8 @@ private:
     std::optional<fs::file_time_type> m_written;
     /// By token.
     std::map<std::string, Line> m_lines;
+    /// A conversation was opened.
+    std::condition_variable m_opened;
 };
 
 } // namespace

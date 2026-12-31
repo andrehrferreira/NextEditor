@@ -45,6 +45,8 @@ bool Reap(pid_t process, unsigned long& code);
 bool OpenPipe(int& read, int& write);
 void CloseDescriptor(int& descriptor);
 void DoNotWait(int descriptor);
+/// The variables as ChildProcess::Start takes them, NAME=value\0..., as one text for each.
+std::vector<std::string> LinesOfVariables(const std::wstring& variables);
 
 /// Text for a program that takes what it has not read yet from a thread of its own, so that the window never waits for it.
 class PipeFeeder {
@@ -55,6 +57,8 @@ public:
     PipeFeeder(const PipeFeeder&) = delete;
     PipeFeeder& operator=(const PipeFeeder&) = delete;
     void Write(std::string_view text);
+    /// Bytes that the program did not take yet.
+    size_t Waiting();
     /// Closes when all that was written has left.
     void CloseWhenSent();
 

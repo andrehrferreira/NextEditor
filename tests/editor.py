@@ -22,6 +22,7 @@ FOLDERS = ROOT / "zig-out/tests"
 # The hook runs the tests inside of git push, whose GIT_DIR and GIT_SSH_COMMAND lead to the repository and the key of the person.
 for name in [each for each in os.environ if each.startswith("GIT_")]:
     del os.environ[name]
+os.environ.pop("NEXTEDITOR_SESSION", None)  # of the Claude Code that runs the tests, whose window is no test's
 os.environ["GIT_CEILING_DIRECTORIES"] = str(FOLDERS)  # the folder of a test is not in the repository around it
 # Nothing here reaches the person: no window, no accounts, no GitHub, and no rulebook in the folders of the tests.
 HIDDEN = ["--hidden", "--scale", "1", "--size", "1600x1000", "--github", "off", "--set", "rulebook.install=Never"]

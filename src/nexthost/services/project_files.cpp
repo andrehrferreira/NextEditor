@@ -2,10 +2,12 @@
 #include "nexthost/services/file_kinds.h"
 #include "platform/files.h"
 #include "platform/json_text.h"
+#include "platform/secrets.h"
 #include <algorithm>
 #include <cctype>
 #include <format>
 #include <fstream>
+#include <regex>
 #include <stdexcept>
 #include <windows.h>
 
@@ -74,6 +76,32 @@ Work::Picture ReadPicture(const fs::path& project, const std::string& from) {
     const std::string format = FormatOf(bytes);
     if (!Makes(Kind::Image, format)) throw std::runtime_error(std::format("{} is not a picture in PNG, JPEG or WebP", from));
     return {"image/" + format, std::move(bytes)};
+}
+
+bool IsKeyFile(const std::string& path) {
+    static const std::regex rule(R"((^|[\\/])(\.env(rc)?(?![._-](example|sample|template|dist)$)([._-][^\\/]*)?|[^\\/]*\.(env|pem|key|pfx|p12|ppk|jks|keystore|kdbx?|ovpn)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.(npmrc|pypirc|netrc|pgpass|git-credentials|htpasswd)|_netrc|)"
+                                 R"(\.?credentials?(\.\w+)?|secrets?\.(json|ya?ml|toml)|(auth|tokens?)\.json|client_secret[^\\/]*\.json|service[-_]?account[^\\/]*\.json|login data|cookies|local state|key4\.db|logins\.json|wallet\.dat)$|[\\/]\.(ssh|aws|gnupg|azure|kube|docker)[\\/])",
+                                 std::regex::icase);
+    return std::regex_search(path, rule);
+}
+
+std::vector<Work::File> ReadTexts(const fs::path& project, const std::vector<std::string>& names, size_t most) {
+    std::vector<Work::File> files;
+    uintmax_t all = 0;
+    for (const std::string& name : names) {
+        const fs::path file = Inside(project, name);
+        // Its own name too, because a link can have another one.
+        if (IsKeyFile(name) || IsKeyFile(PathText(file))) throw std::runtime_error(std::format("{} is a file for keys or passwords, and those never go to a service", name));
+        std::error_code problem;
+        const uintmax_t size = fs::file_size(file, problem);
+        if (problem) throw std::runtime_error(std::format("There is no file {} in the project", name));
+        if (all += size; all > most) throw std::runtime_error(std::format("The files are longer than {} KB together. Give fewer of them", most >> 10));
+        std::string text = ReadFile(file);
+        if (!IsText(text) || !IsUtf8(text)) throw std::runtime_error(std::format("{} is not a text in UTF-8", name));
+        if (HasKey(text)) throw std::runtime_error(std::format("{} has something in it that looks like a key, and those never go to a service", name));
+        files.push_back({PathText(PathFrom(name).lexically_normal()), std::move(text)});
+    }
+    return files;
 }
 
 std::string SaveMade(const fs::path& project, Kind kind, const std::string& to, int number, const std::string& bytes) {

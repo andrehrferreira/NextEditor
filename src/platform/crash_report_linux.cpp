@@ -48,7 +48,7 @@ struct Cleared {
     void* data = nullptr;
     std::size_t size = 0;
 };
-Cleared g_cleared[2];
+Cleared g_cleared[3];
 /// Of the thread of the window. Another thread reports on its own stack, so a stack overflow is only caught in this one.
 alignas(16) char g_stack[256 * 1024];
 

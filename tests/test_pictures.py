@@ -366,10 +366,10 @@ class MovingTest(PictureTest):
 
     def test_nothing_goes_on_behind_another_tab(self):
         self.put("a.gif", blink(2, 2, 2))
-        self.put("b.txt", "b")
-        start, seen, back = (state["steps"] for state in self.play("open a.gif", 'until "round":3', "state", "wait 1000", "state", "open b.txt", "wait 1000", "open a.gif", "wait 3", "state"))
-        self.assertGreater(seen - start, 10)
-        self.assertLess(back - seen, (seen - start) / 2)
+        self.put("b.gif", blink(2, 2, 2, 2))  # counts the time, because how long some frames take is up to the computer
+        seen, other, back = (state["steps"] for state in self.play("open a.gif", 'until "round":3', "state", "open b.gif", 'until "steps">=60', "state", "open a.gif", "wait 3", "state"))
+        self.assertGreaterEqual(other, 60)
+        self.assertLess(back - seen, 30)
 
     def test_a_long_one_holds_only_a_few_of_its_pictures(self):
         """Together they would take 1.3 GB. Each one changes a small part of a large picture, so the file is small."""

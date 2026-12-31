@@ -1,7 +1,10 @@
 #include "platform/programs.h"
 #include "platform/process.h"
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <format>
+#include <utility>
 #include <windows.h>
 
 #include <winternl.h>
@@ -69,7 +72,51 @@ std::string StateOf(const ProgramEntry& entry) {
     return text;
 }
 
+/// Windows has no call for the folder of another program, so this reads it where that program keeps it.
+/// @ref Microsoft "PEB structure" and "RTL_USER_PROCESS_PARAMETERS structure"
+std::filesystem::path FolderOf(HANDLE process) {
+    constexpr std::size_t kFolder = 0x38; // CurrentDirectory.DosPath of the parameters, in a program of 64 bits
+    const auto read = [&](const void* from, void* to, std::size_t size) {
+        SIZE_T done = 0;
+        return ReadProcessMemory(process, from, to, size, &done) && done == size;
+    };
+    PROCESS_BASIC_INFORMATION basic{};
+    const unsigned char* parameters = nullptr;
+    UNICODE_STRING text{};
+    if (NtQueryInformationProcess(process, ProcessBasicInformation, &basic, sizeof basic, nullptr) < 0 || !basic.PebBaseAddress) return {};
+    if (!read(reinterpret_cast<const unsigned char*>(basic.PebBaseAddress) + offsetof(PEB, ProcessParameters), static_cast<void*>(&parameters), sizeof parameters) || !read(parameters + kFolder, &text, sizeof text)) return {};
+    std::wstring folder(text.Length / sizeof(wchar_t), L'\0');
+    if (!read(text.Buffer, folder.data(), text.Length) || folder.starts_with(L"\\\\?\\") || folder.starts_with(L"\\\\.\\")) return {}; // such as /proc in bash
+    while (folder.size() > 3 && folder.ends_with(L'\\')) folder.pop_back();
+    return folder;
+}
+
+HANDLE OpenToRead(unsigned long program) { return OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, FALSE, program); }
+
 } // namespace
+
+FolderOfShell::~FolderOfShell() {
+    if (m_child) CloseHandle(m_child);
+}
+
+std::filesystem::path FolderOfShell::Read(unsigned long shell, bool ofChild) {
+    if (!shell) return {};
+    if (!ofChild) {
+        const HANDLE process = OpenToRead(shell);
+        if (!process) return {};
+        std::filesystem::path folder = FolderOf(process);
+        CloseHandle(process);
+        return folder;
+    }
+    if (m_child && WaitForSingleObject(m_child, 0) != WAIT_TIMEOUT) CloseHandle(std::exchange(m_child, nullptr));
+    if (!m_child) {
+        const std::vector<Program> programs = ReadPrograms();
+        const auto own = std::ranges::find(programs, shell, &Program::id);
+        const auto found = std::ranges::find_if(programs, [&](const Program& each) { return own != programs.end() && each.parent == shell && _stricmp(each.name.c_str(), own->name.c_str()) == 0; });
+        if (found != programs.end()) m_child = OpenToRead(found->id);
+    }
+    return m_child ? FolderOf(m_child) : std::filesystem::path();
+}
 
 std::string Utf8(std::wstring_view text) {
     const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);

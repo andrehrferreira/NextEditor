@@ -28,6 +28,7 @@ void PrepareScripts(const App& app) {
     const char* const between = *kProgramEnding ? ";" : ":"; // as each system separates the folders of a list
     if (!before.contains(folder)) SetVariable("PYTHONPATH", before.empty() ? folder : folder + between + before);
     SetVariable("NEXTEDITOR", std::to_string(OwnId()));
+    ForgetVariable("NEXTEDITOR_SESSION"); // of the program that started this editor, if any
 }
 
 } // namespace

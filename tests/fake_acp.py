@@ -4,10 +4,10 @@ Speaks ACP v1 JSON-RPC 2.0 over stdio using `configOptions` (the schema used by 
 Gemini, Kimi, and other standard ACP agents).
 
 FAKE_ACP_MODES, a JSON object, changes its modes: "now" is the one it starts in, "all" are their ids, "refuses" are those that it does not take,
-"with_model" is the one that a change of the model brings, "old" tells them as `modes` with session/set_mode, without an option, and "grouped" puts
+"about" are their descriptions, "with_model" is the one that a change of the model brings, "old" tells them as `modes` with session/set_mode, without an option, and "grouped" puts
 the choices of each option in groups.
 FAKE_ACP_FAILS names a method that answers with an error, FAKE_ACP_SESSION is the id of a new session, and FAKE_ACP_HISTORY an old answer that
-session/load says again. The prompts show_prompt, show_mode, show_session, show_servers, go_<mode>, ask_perm, ask_ways, ask_always, ask_box, ask_two (two questions
+session/load says again. The prompts show_prompt, show_variables, show_mode, show_session, show_servers, go_<mode>, ask_perm, ask_ways, ask_always, ask_box, ask_two (two questions
 at once), ask_late (a question after session/cancel) and ask_unknown (a request that no client knows) have answers of their own.
 As the protocol wants, a turn that is cancelled ends only when all its questions have an answer.
 """
@@ -32,8 +32,8 @@ def main():
     open_questions = 0
     is_late = is_cancelled = False
     servers = []
-    modes = {"now": "build", "all": ["build", "plan"], "refuses": [], "with_model": "", "old": False, "grouped": False, **json.loads(os.environ.get("FAKE_ACP_MODES", "{}"))}
-    about = {"build": "Default build mode", "plan": "Read-only planning mode"}
+    modes = {"now": "build", "all": ["build", "plan"], "refuses": [], "with_model": "", "old": False, "grouped": False, "about": {}, **json.loads(os.environ.get("FAKE_ACP_MODES", "{}"))}
+    about = {"build": "Default build mode", "plan": "Read-only planning mode", **modes["about"]}
 
     def in_groups(choices):
         return [{"group": f"group-{at}", "name": f"Group {at}", "options": [each]} for at, each in enumerate(choices)] if modes["grouped"] else choices
@@ -215,6 +215,8 @@ def main():
                 reply = f"SESSION {params.get('sessionId')}"
             elif "show_servers" in pending_text:
                 reply = f"SERVERS {json.dumps([[each['name'], *each['args'][1:]] for each in servers])}"
+            elif "show_variables" in pending_text:
+                reply = f"VARIABLES {json.dumps({name: os.environ.get(name, '') for name in ('KIMI_CODE_HOME', 'OPENCODE_CONFIG_CONTENT')})}"
             elif "show_env" in pending_text:
                 reply = f"ENV={os.environ.get('OPENCODE_CONFIG_DIR', '')}"
             elif "show_prompt" in pending_text:

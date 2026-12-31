@@ -17,6 +17,7 @@ from unittest import mock
 import zlib
 
 from editor import PROGRAM, ROOT, FolderTest, nexteditor, play, remove, wait_until
+from fake_claude import project_name
 from test_workbench import pixels
 
 CLAUDE = ROOT / "tests/fake_claude.py"
@@ -681,7 +682,7 @@ class WritingTest(AgentTest):
         self.assertEqual(file.read_text(encoding="utf-8"), "# other")
 
     def test_errors_of_the_document_are_written_in_the_message(self):
-        nothing, broken = self.panel("run agent.fix", "wait 5", "state", *self.EDIT_SPIN, "key ctrl+end", "type spin(", 'until "problems":1', "run agent.fix", "wait 5")
+        nothing, broken = self.panel("run agent.fix", "wait 5", "state", *self.EDIT_SPIN, "key ctrl+end", "type spin(]", 'until "problems":1', "run agent.fix", "wait 5")
         self.assertEqual(nothing["agentDraft"], "")
         self.assertRegex(broken["agentDraft"], r"^Fix these problems:\n- src/spin\.py:\d+: .+")
 
@@ -705,6 +706,25 @@ class HistoryTest(AgentTest):
         listed, opened = self.panel(HISTORY, 'until "agentHistory":["', "state", "type do", "wait 5", 'click "About do t"', 'until "agentLast":"Marks."')
         self.assertEqual(sorted(listed["agentHistory"]), ["About do t", "About say Lines."])
         self.assertEqual((opened["agentTabs"], opened["agentTitle"]), (1, "About do t"))
+
+    def test_folder_with_accents_or_a_long_path_finds_its_conversations(self):
+        """The first names were read from Claude Code 2.1.337 itself. Claude Code cuts a long one and ends it with letters made from the whole path."""
+        self.assertEqual(project_name("F:\\w\\Projeção"), "F--w-Proje--o")
+        self.assertEqual(project_name("F:\\w\\um 🎈 b"), "F--w-um----b")
+        self.assertEqual(project_name("F:\\NextEditor\\zig-out\\memory-share\\probe\\l\\w\\" + "ç" * 60 + "\\" + "z" * 100)[200:], "-j4uw21")
+        for name in ("Projeção 🎈", "ç" * 40 + "z" * (175 - len(str(self.place)))):  # a name of Linux has 255 bytes at most, and a ç is two
+            with self.subTest(name):
+                self.folder = self.place / name
+                self.folder.mkdir()
+                self.write(NOTES, "one\n")
+                self.assertEqual(self.talk("say Marks.", ENDS)[-1]["agentLast"], "Marks.")
+                own, = (self.home / ".claude/projects" / project_name(self.folder)).glob("*.jsonl")
+                other = self.home / ".claude/projects" / (project_name(self.folder)[:200] + "-other")  # of a folder whose path starts the same
+                other.mkdir()
+                (other / "5d1d2f0e-0000-4000-8000-000000000000.jsonl").write_text(own.read_text(encoding="utf-8").replace("About do t", "Elsewhere"), encoding="utf-8")
+                self.forget()
+                listed = self.panel(HISTORY, 'until "agentHistory":["', "wait 20")[-1]["agentHistory"]
+                self.assertEqual(listed, ["About do t"])
 
     def test_conversation_that_another_program_uses_goes_on_as_a_copy(self):
         """Two programs that write to the same file would ruin it."""

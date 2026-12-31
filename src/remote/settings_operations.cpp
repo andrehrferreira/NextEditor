@@ -16,6 +16,12 @@ Json ToJson(const SettingValue& value) {
 
 const char* NameOf(SettingLayer layer) { return layer == SettingLayer::Project ? "folder" : layer == SettingLayer::Editor ? "user" : "default"; }
 
+std::vector<std::string> ShownOptions(const Setting& setting) {
+    std::vector<std::string> shown = setting.options;
+    std::erase_if(shown, [&](const std::string& option) { return IsHiddenOption(setting.id, option); });
+    return shown;
+}
+
 Json Describe(const Setting& setting) {
     constexpr const char* kTypes[] = {"switch", "number", "choice", "keys", "text"};
     const Settings& settings = GetSettings();
@@ -23,7 +29,7 @@ Json Describe(const Setting& setting) {
     if (each["from"] != "default") each["default"] = ToJson(setting.standard);
     if (setting.type == SettingType::Number) each["minimum"] = ShortNumber(static_cast<float>(setting.minimum)), each["maximum"] = ShortNumber(static_cast<float>(setting.maximum));
     if (!setting.unit.empty()) each["unit"] = setting.unit;
-    if (setting.type == SettingType::Choice) each["options"] = setting.options;
+    if (setting.type == SettingType::Choice) each["options"] = ShownOptions(setting);
     return each;
 }
 
@@ -49,8 +55,8 @@ SettingValue Fit(const Setting& setting, const Json& value) {
         if (value.is_number() && value.get<double>() >= setting.minimum && value.get<double>() <= setting.maximum) return value.get<double>();
         throw std::runtime_error(std::format("{} is a number from {:g} to {:g}", setting.id, setting.minimum, setting.maximum));
     case SettingType::Choice:
-        if (value.is_string() && std::ranges::contains(setting.options, value.get<std::string>())) return value.get<std::string>();
-        throw std::runtime_error(setting.id + " can be " + Listed(setting.options));
+        if (value.is_string() && std::ranges::contains(ShownOptions(setting), value.get<std::string>())) return value.get<std::string>();
+        throw std::runtime_error(setting.id + " can be " + Listed(ShownOptions(setting)));
     default:
         if (value.is_string()) return value.get<std::string>();
         throw std::runtime_error(setting.id + " is a text");

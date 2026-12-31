@@ -87,6 +87,21 @@ def elevenlabs(used=2500, limit=10000, problem=None):
     return answer
 
 
+def chat(text, end="stop", cost=None):
+    """An answer of a chat, as OpenRouter and Kimi write it."""
+    usage = {"prompt_tokens": 900, "completion_tokens": 40, **({"cost": cost} if cost else {})}
+    return {"status": 200, "body": {"choices": [{"index": 0, "finish_reason": end, "message": {"role": "assistant", "content": text}}], "usage": usage}}
+
+
+def decisions(asked):
+    """Jev, which says yes to everything and takes the first of a list."""
+    def one(question):
+        if question["type"] == "choice":
+            return {"type": "choice", "choice": next(iter(question["criteria"])), "confidence": 0.8, "probabilities": {}}
+        return {"type": "noul", "noul": 0.9}
+    return {"status": 200, "body": {"answers": {name: one(each) for name, each in json.loads(asked["body"])["questions"].items()}, "usage": {"input_tokens": 100, "output_tokens": 5}}}
+
+
 class FakeService:
     def __init__(self, test):
         self.answers, self.asked = [picture()], []

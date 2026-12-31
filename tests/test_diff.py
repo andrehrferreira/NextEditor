@@ -82,6 +82,25 @@ class DiffTest(FolderTest):
         before, after = self.play(*self.staged("kept.txt"), 'click "center/History"', 'until "diffCommits":1', "state", 'click "side/##message"', "type Second", 'click "side/Commit"', 'until "diffCommits":2', "state")
         self.assertEqual((before["diffCommits"], after["diffCommits"]), (1, 2))
 
+    def test_history_of_a_renamed_file_has_the_commits_before(self):
+        self.write("src/kept.txt", self.LINES + "more\n")
+        self.commit("Second")
+        self.git("mv", "src/kept.txt", "src/moved.txt")
+        waiting = self.play(*self.staged("moved.txt"), 'click "center/History"', 'until "diffCommits":2', "state")[0]  # the new name is in no commit yet
+        self.commit("Moved")
+        self.write("src/moved.txt", self.LINES + "more\nand more\n")
+        done = self.play(*self.show(1, "moved.txt"), 'click "center/History"', 'until "diffCommits":3', "state")[0]
+        self.assertEqual((waiting["diffCommits"], done["diffCommits"]), (2, 3))
+
+    def test_history_has_only_the_commits_of_the_file(self):
+        self.write("src/[kept].txt", "one\n")
+        self.commit("A name that is a pattern too")
+        self.write("other.txt", "other\n")
+        self.commit("Another file")
+        self.write("src/[kept].txt", "two\n")
+        state = self.play(*self.show(1, "[kept].txt"), 'click "center/History"', 'until "diffCommits":1', "state")[0]
+        self.assertEqual(state["diffCommits"], 1)
+
     def test_window_goes_on_while_the_diff_is_made(self):
         """Git has the text before only on a remote, and that one answers after a file that is written in the window meanwhile. So no
         speed counts: a window that waited for the comparison would never write it."""

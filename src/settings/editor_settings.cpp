@@ -209,7 +209,7 @@ void SettingsEditor::DrawControl(App& app, const Setting& setting) {
         const std::string current = std::get<std::string>(value);
         if (!BeginSelect("##value", current.c_str())) break;
         for (const std::string& option : setting.options)
-            if (ImGui::Selectable(option.c_str(), option == current)) Change(setting, option);
+            if (!IsHiddenOption(setting.id, option) && ImGui::Selectable(option.c_str(), option == current)) Change(setting, option);
         ImGui::EndCombo();
         break;
     }

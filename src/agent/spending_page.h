@@ -19,7 +19,9 @@ public:
 
 private:
     void Read(Assistant& assistant);
+    void DrawModels(const SpendingDays& days);
     void DrawTable(const SpendingWeeks& weeks);
+    void DrawChoices(const SpendingDays& days);
     void DrawOffer(const SpendingWeeks& weeks);
 
     Later<Spending> m_reading;

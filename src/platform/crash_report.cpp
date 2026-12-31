@@ -37,7 +37,7 @@ struct Cleared {
     void* data = nullptr;
     std::size_t size = 0;
 };
-Cleared g_cleared[2];
+Cleared g_cleared[3];
 constexpr unsigned char kZeros[1024] = {};
 
 LONG WINAPI ReportCrash(EXCEPTION_POINTERS* exception) {

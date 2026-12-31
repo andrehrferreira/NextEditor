@@ -108,7 +108,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (!arguments.keeps.empty()) return next::keep::RunKeeper({arguments.keeps, host.store, host.editor, host.owner, host.idle});
 
     // They are of the window that started it, and what the host starts is not of that window.
-    for (const wchar_t* name : {L"NEXTEDITOR", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
+    for (const wchar_t* name : {L"NEXTEDITOR", L"NEXTEDITOR_SESSION", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
     next::StartCrashReports(host.store / "reports", true);
     if (!PrepareSettings(arguments)) return kWrongUse;
     if (isCheck && !arguments.breaksAt.empty())

@@ -16,7 +16,7 @@ import sys
 from tools import ROOT, TURN, find_zig, tool, turn
 
 WINDOWS = ("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0a00", "__MSVCRT_VERSION__=0xE00")
-DEFINES = ("IMGUI_ENABLE_TEST_ENGINE", "Py_LIMITED_API=0x030D0000",
+DEFINES = ("IMGUI_ENABLE_TEST_ENGINE", "IMGUI_USE_WCHAR32", "Py_LIMITED_API=0x030D0000",
            # What Zig says to its own copy of the library of C++.
            "_LIBCPP_ABI_VERSION=1", "_LIBCPP_ABI_NAMESPACE=__1", "_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE", "_LIBCPP_HAS_THREADS=1", "_LIBCPP_HAS_MONOTONIC_CLOCK=1", "_LIBCPP_HAS_MUSL_LIBC=0",
            "_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=0", "_LIBCPP_HAS_FILESYSTEM=1", "_LIBCPP_HAS_RANDOM_DEVICE=1", "_LIBCPP_HAS_LOCALIZATION=1", "_LIBCPP_HAS_UNICODE=1", "_LIBCPP_HAS_WIDE_CHARACTERS=1", "_LIBCPP_PSTL_BACKEND_SERIAL")
@@ -33,7 +33,9 @@ def flags(is_linux):
     target, defines, packages = "x86_64-w64-windows-gnu", (*WINDOWS, *DEFINES), []
     if is_linux:
         target, defines = "x86_64-linux-gnu", ("_GNU_SOURCE", "__GLIBC_MINOR__=39", *DEFINES)  # the one of Ubuntu 24.04
-        packages = [*subprocess.run(["pkg-config", "--cflags", *PACKAGES], capture_output=True, encoding="utf-8", check=True).stdout.split(), "-idirafter", "/usr/include"]
+        # After the headers of Zig: libcurl is in the folder where Ubuntu has its own headers of C, and those do not go with the ones of Zig.
+        said = subprocess.run(["pkg-config", "--cflags", *PACKAGES], capture_output=True, encoding="utf-8", check=True).stdout.split()
+        packages = [part for each in said for part in (("-idirafter", each[2:]) if each.startswith("-I") else (each,))] + ["-idirafter", "/usr/include"]
     return [f"--target={target}", "-std=c++23", "-nostdinc", "-nostdinc++", "-I", str(ROOT / "src"), *(part for folder in system for part in ("-isystem", str(folder))), *(f"-D{name}" for name in defines), *packages]
 
 

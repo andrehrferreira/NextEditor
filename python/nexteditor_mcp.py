@@ -2,7 +2,8 @@
 
     python python/nexteditor_mcp.py [folder]
 
-The editor starts it with --inside for its own agent: then it works only with that editor. With --looks, for the agents of other
+The editor starts it with --inside for its own agent: then it works only with that editor. An agent that goes on while the editor
+starts again (docs/specs/nexthost.md, Keepers) gets the window that has its conversation then, and no other. With --looks, for the agents of other
 makers, it gives and runs only what looks: such an agent decides by itself which of its tools it asks about, also in its mode for plans.
 
 The tools are the operations of the editor ('nexteditor --operations'), and a few that work without one: open an editor,
@@ -42,6 +43,7 @@ REPORTS = ((settings_folder() or PROGRAM.parent) / "NextEditor/reports", PROGRAM
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LONGEST_TEXT = 40000
 STARTS_IN = 60  # seconds
+OPENS_AGAIN_IN = 20  # seconds that a call waits for the window which takes the conversation after a restart
 HOST_ANSWERS_IN = 5  # seconds, only for the list of its tools
 METHOD_NOT_FOUND, NOT_JSON = -32601, -32700
 
@@ -167,6 +169,8 @@ class Server:
         self.inside = inside
         self.looks = looks
         self.editor = None
+        self.session = os.environ.get("NEXTEDITOR_SESSION") if inside else None
+        self.waits = True
         self.hidden = None
         self.operations = []
         self.host = Host(folder)
@@ -205,11 +209,16 @@ class Server:
 
     def connected(self):
         """The editor of the last call, or the one that is open now."""
-        if not self.editor:
+        give_up = time.monotonic() + (OPENS_AGAIN_IN if self.session and self.waits else 0)
+        while not self.editor:
             try:
-                self.editor = nexteditor.connect(self.folder, client="Agent")
+                self.editor, self.waits = nexteditor.connect(self.folder, client="Agent"), True
             except nexteditor.EditorError as problem:
-                raise nexteditor.EditorError(f"{problem}. Use editor_open with the folder") from None
+                if time.monotonic() < give_up:
+                    time.sleep(0.2)
+                    continue
+                self.waits = False  # the person may open it in hours, so the next calls do not wait too
+                raise nexteditor.EditorError(str(problem) if self.inside else f"{problem}. Use editor_open with the folder") from None
         return self.editor
 
     def disconnect(self):
@@ -223,11 +232,14 @@ class Server:
             return editor.call(name, **parameters)
         except nexteditor.EditorGone as problem:
             self.disconnect()
+            if self.session and not problem.was_asked:  # it closed since the last call, and another window has the conversation or will
+                return self.call_editor(name, parameters)
+            then = "Look at what was done before you ask again" if self.inside else "Open it again with editor_open"
             for _ in range(20):  # another process writes the report
                 if report := crash_of(editor.process, before - 1):
-                    raise nexteditor.EditorError(f"{problem}. {what_happened(report)}. The report is in {report}. Open it again with editor_open") from None
+                    raise nexteditor.EditorError(f"{problem}. {what_happened(report)}. The report is in {report}. {then}") from None
                 time.sleep(0.1)
-            raise nexteditor.EditorError(f"{problem}. Open it again with editor_open") from None
+            raise nexteditor.EditorError(f"{problem}. {then}") from None
 
     def editor_open(self, folder=None, hidden=False):
         self.take_operations()
@@ -253,7 +265,7 @@ class Server:
             raise nexteditor.EditorError(f"There is no folder at {self.folder}")
         self.end_hidden()
         options = ["--hidden", "--size", "1920x1080", "--scale", "1", "--github", "off"] if hidden else []
-        environment = {name: value for name, value in os.environ.items() if name != "NEXTEDITOR"}
+        environment = {name: value for name, value in os.environ.items() if name not in ("NEXTEDITOR", "NEXTEDITOR_SESSION")}
         # A window of the person goes on when this server ends, and a hidden editor closes with it.
         apart = {}
         if not hidden:

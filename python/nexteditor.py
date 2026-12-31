@@ -8,7 +8,8 @@
             ed.replace(path, "print(", "log(", all=True)
     ed.save()
 
-Scripts that the editor runs talk to that editor. Others talk to the one that is open, or to the one that has the folder
+Scripts that the editor runs talk to that editor, and those of a Claude Code that goes on without its window to the window that has
+its conversation now. Others talk to the one that is open, or to the one that has the folder
 that they name. What changes a text can be undone in the editor. Nothing here needs more than Python itself.
 """
 import base64
@@ -35,7 +36,9 @@ class EditorError(Exception):
 
 
 class EditorGone(EditorError):
-    """The editor closed, or broke, before it answered."""
+    """The editor closed, or broke, before it answered. was_asked: it had the whole question, so it may have done it."""
+
+    was_asked = False
 
 
 def socket_folder():
@@ -139,8 +142,34 @@ def ask_all(client):
     return [answers[process] for process in sorted(answers.copy())]
 
 
+def window_of(session, client):
+    """The editor that has this conversation now. The one that started this program may be gone, and its number can be of another."""
+    editor = None
+    try:
+        editor = Editor(int(os.environ["NEXTEDITOR"]), client)
+        editor.status()
+        if session in editor.keeps:
+            return editor
+    except (KeyError, ValueError, EditorError):
+        pass
+    if editor:
+        editor.disconnect()
+    found = None
+    for editor, _ in ask_all(client):
+        if found is None and session in editor.keeps:
+            found = editor
+        else:
+            editor.disconnect()
+    if found is None:
+        raise EditorError("No window of the editor has this conversation now")
+    return found
+
+
 def connect(folder=None, process=None, client="Python"):
     """The editor to talk to: the one of this process, the one that has this folder open, or the only one that is open."""
+    session = os.environ.get("NEXTEDITOR_SESSION")
+    if session and not folder and not process:
+        return window_of(session, client)
     process = process or (None if folder else os.environ.get("NEXTEDITOR"))
     if process:
         return Editor(int(process), client)
@@ -166,6 +195,7 @@ class Editor:
     def __init__(self, process, client="Python"):
         self.process = process
         self._client = client
+        self.keeps = []  # after status: the conversations whose programs go on without this window
         self._pipe = self._open()
 
     def _open(self):
@@ -184,22 +214,28 @@ class Editor:
     def call(self, operation, **parameters):
         """Asks for an operation by its name, and returns what it answers."""
         parameters = {name: value for name, value in parameters.items() if value is not None}
+        was_asked = False
         line = json.dumps({"method": operation, "client": self._client, "parameters": parameters}, ensure_ascii=False).encode() + b"\n"
         try:
             while line:
                 line = line[self._pipe.write(line):]
-            answer = bytearray()
+            answer, was_asked = bytearray(), True
             while not answer.endswith(b"\n"):
                 block = self._pipe.read(1 << 16)
                 if not block:
-                    raise EditorGone(f"The editor closed while it did {operation}")
+                    raise OSError("the other end closed")
                 answer += block
         except (OSError, ValueError):
-            raise EditorGone(f"The editor closed while it did {operation}") from None
+            gone = EditorGone(f"The editor closed while it did {operation}")
+            gone.was_asked = was_asked
+            raise gone from None
         answer = json.loads(answer)
         if "error" in answer:
             raise EditorError(answer["error"])
-        return answer["result"]
+        result = answer["result"]
+        if isinstance(result, dict):
+            self.keeps = result.pop("keeps", [])  # for connect, and not for who asked
+        return result
 
     def __getattr__(self, name):
         if name.startswith("_"):

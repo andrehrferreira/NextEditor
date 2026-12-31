@@ -41,23 +41,6 @@ std::wstring Wide(std::string_view text) {
     return result;
 }
 
-/// NAME=value\0... as one text for each variable.
-std::vector<std::string> Lines(const std::wstring& variables) {
-    std::vector<std::string> lines;
-    for (size_t from = 0; from < variables.size();) {
-        const size_t end = std::min(variables.find(L'\0', from), variables.size());
-        std::string line;
-        for (const wchar_t letter : std::wstring_view(variables).substr(from, end - from)) {
-            const std::u32string one(1, static_cast<char32_t>(letter));
-            if (letter >= 0xDC80 && letter <= 0xDCFF) line += static_cast<char>(letter - 0xDC00);
-            else line += fs::path(one).string();
-        }
-        lines.push_back(std::move(line));
-        from = end + 1;
-    }
-    return lines;
-}
-
 std::string_view NameOf(std::string_view variable) { return variable.substr(0, variable.find('=')); }
 
 void* HandleOf(pid_t process) { return reinterpret_cast<void*>(static_cast<intptr_t>(process)); }
@@ -99,6 +82,22 @@ pid_t StartAlone(const fs::path& program, const std::vector<std::string>& argume
 }
 
 } // namespace
+
+std::vector<std::string> LinesOfVariables(const std::wstring& variables) {
+    std::vector<std::string> lines;
+    for (size_t from = 0; from < variables.size();) {
+        const size_t end = std::min(variables.find(L'\0', from), variables.size());
+        std::string line;
+        for (const wchar_t letter : std::wstring_view(variables).substr(from, end - from)) {
+            const std::u32string one(1, static_cast<char32_t>(letter));
+            if (letter >= 0xDC80 && letter <= 0xDCFF) line += static_cast<char>(letter - 0xDC00);
+            else line += fs::path(one).string();
+        }
+        lines.push_back(std::move(line));
+        from = end + 1;
+    }
+    return lines;
+}
 
 std::wstring VariablesWith(const std::vector<std::wstring>& without, const std::vector<std::wstring>& more) {
     std::wstring all;
@@ -181,7 +180,7 @@ bool ChildProcess::Begin(const fs::path& program, const std::vector<std::string>
     pid_t process = -1;
     if (OpenPipe(childInput, input) && OpenPipe(m_state->output, childOutput)) {
         fcntl(input, F_SETPIPE_SZ, kPipeSize);
-        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = Lines(variables), .input = childInput, .output = childOutput, .errors = childOutput,
+        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesOfVariables(variables), .input = childInput, .output = childOutput, .errors = childOutput,
                               .endSignal = SIGTERM, // when the editor breaks, the program can still end what it started
                               .hold = [hold](pid_t child) { hold(HandleOf(child)); }});
     }
@@ -219,7 +218,7 @@ bool ChildProcess::StartInTerminal(const fs::path& program, const std::vector<st
     }
     // A terminal of the desktop can have variables of its own, so the ones that differ are said to it too. Not all of them, because
     // everybody on the computer can read the arguments of a program.
-    const std::vector<std::string> wanted = Lines(variables), own = AllVariables();
+    const std::vector<std::string> wanted = LinesOfVariables(variables), own = AllVariables();
     words.emplace_back("/usr/bin/env");
     if (!wanted.empty()) {
         for (const std::string& each : own)
@@ -250,6 +249,11 @@ void ChildProcess::SendAllAndClose(const std::string& text) {
     m_state->input->CloseWhenSent();
 }
 
+/// Send never waits here: a thread of its own gives the program what it has no room for.
+void ChildProcess::NeverWait() {}
+
+std::size_t ChildProcess::Waiting() const { return m_state ? m_state->pending.size() + (m_state->input ? m_state->input->Waiting() : 0) : 0; }
+
 std::vector<std::string> ChildProcess::ReadLines() {
     std::vector<std::string> lines;
     if (!m_state) return lines;
@@ -279,7 +283,7 @@ ProgramResult RunProgram(const fs::path& program, const std::vector<std::string>
     int childInput = -1, toChild = -1, output = -1, childOutput = -1, errors = -1, childErrors = -1;
     pid_t process = -1;
     if (OpenPipe(childInput, toChild) && OpenPipe(output, childOutput) && OpenPipe(errors, childErrors))
-        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = Lines(variables), .input = childInput, .output = childOutput, .errors = childErrors, .hold = {}});
+        process = StartChild({.program = program, .arguments = arguments, .folder = folder, .variables = LinesOfVariables(variables), .input = childInput, .output = childOutput, .errors = childErrors, .hold = {}});
     CloseDescriptor(childInput), CloseDescriptor(childOutput), CloseDescriptor(childErrors);
     result.started = process > 0;
     if (result.started) {

@@ -18,6 +18,7 @@ public:
     /// Finds codex.exe / codex.cmd on PATH or standard install locations.
     static std::filesystem::path Find();
 
+    /// Only in a folder that the person trusts: Codex hears that they do, and so reads the settings of the project.
     std::string Start(const LinkStart& start, SessionCallback onSession = {}, ModelsCallback onModels = {}) override;
     bool IsRunning() const override { return m_process.IsRunning(); }
     bool IsReady() const override { return m_isReady; }
@@ -56,6 +57,7 @@ private:
     std::map<int, std::function<void(const Json&)>> m_replies;
     std::map<std::string, Json> m_permissions;
     std::map<std::string, Json> m_changes; ///< of the files, by item: the question about them does not repeat them
+    std::map<std::string, std::string> m_helperTurns; ///< the turn that each helper works on, by its thread
     std::vector<Json> m_events;            ///< that no message of Codex brought
     std::vector<Json> m_waitingPrompts;
     std::string m_lastWords;
@@ -70,6 +72,7 @@ private:
     bool m_isReady = false;
     bool m_turnActive = false;
     bool m_stopsTurn = false; ///< as soon as the turn has a name
+    bool m_isStopped = false; ///< by the person, until the next message
 };
 
 } // namespace next

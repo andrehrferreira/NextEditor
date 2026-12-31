@@ -273,6 +273,11 @@ void PipeFeeder::Write(std::string_view text) {
     m_arrived.notify_one();
 }
 
+size_t PipeFeeder::Waiting() {
+    const std::scoped_lock lock(m_mutex);
+    return m_waiting.size();
+}
+
 void PipeFeeder::CloseWhenSent() {
     const std::scoped_lock lock(m_mutex);
     m_closes = true;

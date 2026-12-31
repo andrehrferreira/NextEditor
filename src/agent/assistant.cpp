@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <map>
 #include <stdexcept>
 #include <utility>
 #include <imgui.h>
@@ -87,20 +88,17 @@ void Assistant::Open(const App& app, const AssistantPlaces& places) {
 }
 
 void Assistant::FindProgram() {
+    shared.store = m_places.store, shared.keepersOwner = m_places.keepersOwner, shared.keepersIdle = m_places.keepersIdle;
     shared.program = m_places.hasNoClaude ? fs::path() : m_places.program.empty() ? ClaudeLink::Find() : m_places.program;
     shared.agyProgram = m_places.hasNoAgy || (!kOthersAreReady && m_places.agyProgram.empty()) ? fs::path() : m_places.agyProgram.empty() ? AgyLink::Find() : m_places.agyProgram;
     const fs::path opencodeProgram = m_places.hasNoAcp || (!kOthersAreReady && m_places.acpProgram.empty()) ? fs::path() : m_places.acpProgram.empty() ? AcpLink::FindOpenCode() : m_places.acpProgram;
     const fs::path geminiProgram = m_places.hasNoAcp || !kOthersAreReady ? fs::path() : AcpLink::FindGemini();
     const fs::path kimiProgram = m_places.hasNoAcp || !kOthersAreReady ? fs::path() : AcpLink::FindKimi();
-    const fs::path codexProgram = m_places.hasNoCodex || (!kOthersAreReady && m_places.codexProgram.empty()) ? fs::path() : m_places.codexProgram.empty() ? CodexLink::Find() : m_places.codexProgram;
+    const fs::path codexProgram = m_places.hasNoCodex || (!kOthersAreReady && !kIsCodexReady && m_places.codexProgram.empty()) ? fs::path() : m_places.codexProgram.empty() ? CodexLink::Find() : m_places.codexProgram;
 
-    shared.providers.clear();
-    shared.providers.push_back({"claude", "Claude Code", AgentProtocol::Claude, shared.program, {}, "CLAUDE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false});
-    shared.providers.push_back({"antigravity", "Antigravity", AgentProtocol::Acp, shared.agyProgram, {"acp", "--stdio"}, "", {"login"}, {"logout"}, false});
-    shared.providers.push_back({"opencode", "OpenCode", AgentProtocol::Acp, opencodeProgram, {"acp"}, "OPENCODE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false});
-    shared.providers.push_back({"gemini", "Gemini", AgentProtocol::Acp, geminiProgram, {"--acp"}, "GEMINI_CLI_HOME", {}, {}, false});
-    shared.providers.push_back({"kimi", "Kimi", AgentProtocol::Acp, kimiProgram, {"acp"}, "KIMI_HOME", {"login"}, {"logout"}, false});
-    shared.providers.push_back({"codex", "Codex", AgentProtocol::Codex, codexProgram, {"app-server"}, "CODEX_HOME", {"login"}, {"logout"}, false});
+    const std::map<std::string_view, fs::path> programs = {{"claude", shared.program}, {"antigravity", shared.agyProgram}, {"opencode", opencodeProgram}, {"gemini", geminiProgram}, {"kimi", kimiProgram}, {"codex", codexProgram}};
+    shared.providers = KnownProviders();
+    for (ProviderSpec& spec : shared.providers) spec.program = programs.at(spec.id);
     if (kOthersAreReady || !m_places.isOwnHome)
         for (ProviderSpec& custom : ParseCustomAcpAgents(GetSettings().Text("agent.acp-agents"))) shared.providers.push_back(std::move(custom));
 
@@ -161,8 +159,15 @@ void Assistant::ReadStore() {
     m_active = std::min(static_cast<size_t>(NumberOf(open, "active")), m_tabs.size() - 1);
 }
 
-void Assistant::Save(bool isLast) {
-    if (m_places.store.empty()) return;
+void Assistant::Leave() {
+    // A program that the file does not name would be found by nobody, so it ends then.
+    if (!m_isOpen || !Save(true)) return;
+    for (const auto& tab : m_tabs) tab->Leave();
+    m_isOpen = false; // what was saved names the programs, which are not here any more
+}
+
+bool Assistant::Save(bool isLast) {
+    if (m_places.store.empty()) return false;
     Json open = Json::array();
     size_t active = 0;
     for (size_t i = 0; i < m_tabs.size(); ++i) {
@@ -173,14 +178,14 @@ void Assistant::Save(bool isLast) {
         open.push_back(std::move(saved));
     }
     Json kept = {{"account", shared.accounts.InUse().Id()}, {"active", active}, {"open", std::move(open)}}, accounts = shared.accounts.Saved();
-    if (!shared.hasChanged && kept == m_kept && accounts == m_accounts) return;
+    if (!shared.hasChanged && kept == m_kept && accounts == m_accounts) return true;
     const fs::path file = m_places.store / kStoreFile;
     // Another window of the editor writes the same file, so only what changed here goes over what is there, and nobody writes
     // between the reading and the writing. When it is not the turn of this one, it tries again in a second.
     const FileTurn turn(file, isLast ? kLastTurn : 0);
-    if (!turn.IsMine() && !isLast) return;
+    if (!turn.IsMine() && !isLast) return false;
     const std::string there = ReadFile(file);
-    if (std::error_code none; there.empty() && fs::exists(file, none) && fs::file_size(file, none) > 0) return; // it could not be read, and what others keep is in it
+    if (std::error_code none; there.empty() && fs::exists(file, none) && fs::file_size(file, none) > 0) return false; // it could not be read, and what others keep is in it
     Json store = Json::parse(there, nullptr, false);
     if (!store.is_object()) store = Json::object();
     if (accounts["accounts"] != PartOf(m_accounts, "accounts") || !store.contains("accounts")) {
@@ -202,10 +207,12 @@ void Assistant::Save(bool isLast) {
         store["conversations"][session] = {{"name", note.name}, {"archived", note.isArchived}, {"replaced", note.isReplaced}};
     }
     store["projects"][KeyOf(m_folder)] = kept;
-    if (const std::string text = JsonText(store); text != there && !WriteWhole(file, text).empty()) return; // it tries again later
+    if (const std::string text = JsonText(store); text != there && !WriteWhole(file, text).empty()) return false; // it tries again later
     m_kept = std::move(kept), m_accounts = std::move(accounts), m_providers = std::move(providers);
     m_noted.clear(), m_chosen.reset();
     shared.hasChanged = false;
+    for (const auto& tab : m_tabs) tab->LinesAreSaved();
+    return true;
 }
 
 Assistant::Note& Assistant::NoteOf(const std::string& session) {
@@ -534,6 +541,7 @@ void Assistant::Close(size_t index) {
     if (index >= m_tabs.size()) return;
     if (!m_tabs[index]->IsNew()) {
         m_closed.push_back(m_tabs[index]->Saved());
+        m_closed.back().erase("keeper"); // its program ends with the tab
         if (m_closed.size() > kMostClosed) m_closed.erase(m_closed.begin());
     }
     const Conversation* closed = m_tabs[index].get();
@@ -793,7 +801,11 @@ Json Assistant::TakeMessage(App& app, const OtherWindow& from, const std::string
     const bool wasWorking = tab.IsWorking();
     if (!tab.Relay(app, project, text)) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
     count = next;
-    return {{"delivered", true}, {"conversation", tab.Title()}, {"session", tab.Session()}, {"state", wasWorking ? "It was working, and reads the message as soon as it can" : "It began to work on the message"}, {"inARow", count}};
+    const double seconds = GetSettings().Number("agent.join-messages");
+    const std::string state = tab.CountRelayed() > 0 && seconds > 0 ? std::format("It waits up to {:.0f} s there, so that messages that come one after the other go in together. It goes in sooner when the person writes", seconds)
+                              : wasWorking                    ? "It was working, and reads the message as soon as it can"
+                                                              : "It began to work on the message";
+    return {{"delivered", true}, {"conversation", tab.Title()}, {"session", tab.Session()}, {"state", state}, {"inARow", count}};
 }
 
 // ─── For the checks ─────────────────────────────────────────────────────────
@@ -816,6 +828,17 @@ Json Assistant::Tokens() const {
     return all;
 }
 
+Json Assistant::Keeps() const {
+    Json all = Json::array();
+    for (const auto& tab : m_tabs)
+        if (std::string session = tab->KeptSession(); !session.empty()) all.push_back(std::move(session));
+    return all;
+}
+
+bool Assistant::TypesSecret() const {
+    return std::ranges::any_of(m_views, [](const auto& each) { return each.second->TypesSecret(); });
+}
+
 std::string Assistant::State() const {
     if (!m_isOpen) return "\"agentTabs\":0";
     using Kind = ChatEntry::Kind;
@@ -833,8 +856,8 @@ std::string Assistant::State() const {
     constexpr const char* kKinds[] = {"person", "text", "thinking", "tool", "local", "notice", "problem", "relayed"};
     std::string text = std::format("\"agentTabs\":{},\"agentActive\":{},\"agentMessages\":{},\"agentWaiting\":{},\"agentAnswering\":{},\"agentLast\":{},\"agentTitle\":{},\"agentSession\":{}", m_tabs.size(), m_active,
                                    entries.size(), tab.Questions().size(), tab.IsWorking(), Quoted(last == entries.rend() ? "" : last->text), Quoted(tab.Title()), Quoted(tab.Session()));
-    text += std::format(",\"agentMode\":{},\"agentModel\":{},\"agentEffort\":{},\"agentProvider\":{},\"agentBlocked\":{},\"agentLeaving\":{},\"agentDraft\":{},\"agentQueue\":{},\"agentContext\":{:.0f},\"agentTodos\":{}", Quoted(tab.Mode()),
-                        Quoted(tab.Model()), Quoted(tab.Effort()), Quoted(tab.ProviderId()), tab.IsBlocked(), tab.WillLeave(), Quoted(tab.draft.text), tab.Queue().size(), tab.Context().Share() * 100, tab.Lines().Todos().size());
+    text += std::format(",\"agentMode\":{},\"agentModel\":{},\"agentEffort\":{},\"agentProvider\":{},\"agentBlocked\":{},\"agentLeaving\":{},\"agentDraft\":{},\"agentQueue\":{},\"agentRelayed\":{},\"agentContext\":{:.0f},\"agentTodos\":{}", Quoted(tab.Mode()),
+                        Quoted(tab.Model()), Quoted(tab.Effort()), Quoted(tab.ProviderId()), tab.IsBlocked(), tab.WillLeave(), Quoted(tab.draft.text), tab.Queue().size(), tab.CountRelayed(), tab.Context().Share() * 100, tab.Lines().Todos().size());
     text += ",\"agentProviders\":" + list(shared.InstalledProviders(), [](const ProviderSpec* spec) { return Quoted(spec->id); });
     text += ",\"agentRunningFaces\":{" + [&] {
         std::string faces;
@@ -844,6 +867,8 @@ std::string Assistant::State() const {
     text += ",\"agentRunning\":" + list(tab.Lines().Agents(), [&](const RunningAgent& agent) { return Quoted(agent.name + ": " + agent.doing); });
     text += ",\"agentBackground\":" + list(tab.Lines().Background().Shown(), [](const BackgroundTask* task) { return Quoted(task->about + ": " + StateText(*task)); });
     text += ",\"agentTokens\":" + Tokens().dump(-1, ' ', false, Json::error_handler_t::replace);
+    text += std::format(",\"agentSize\":{},\"agentIsLong\":{}", tab.Size(), tab.IsLong());
+    text += ",\"agentAfresh\":" + Quoted(tab.WhyAfresh());
     text += ",\"agentSteps\":" + list(entries, [&](const ChatEntry& entry) { return entry.kind == Kind::Tool ? Quoted(entry.tool.name + " " + kTools[static_cast<int>(entry.tool.state)]) : std::string(); });
     text += ",\"agentLines\":" + list(entries, [&](const ChatEntry& entry) { return entry.kind == Kind::Tool ? std::string() : Quoted(std::string(kKinds[static_cast<int>(entry.kind)]) + ": " + entry.text); });
     text += ",\"agentAccount\":" + Quoted(shared.accounts.InUse().name) + ",\"agentStatus\":" + Quoted(StatusText(shared.accounts.InUse())) + ",\"agentAutomatic\":" + (shared.accounts.isAutomatic ? "true" : "false");

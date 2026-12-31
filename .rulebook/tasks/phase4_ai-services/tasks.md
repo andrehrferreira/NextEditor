@@ -5,10 +5,10 @@
 - [x] 1.4 Store of the keys with CryptProtectData, and a key typed in the page
 - [x] 1.5 First image from end to end: adapter of the local router, generate_image, job, services and the file in the project (first thing to see)
 - [x] 1.6 Jobs that go on after the session, the window and the host
-- [ ] 1.7 Adapters of OpenAI, Meshy, Tripo, ElevenLabs, OpenRouter, Kimi and Jev — open: those of OpenAI, Meshy, Tripo and ElevenLabs are written and not switched on; OpenRouter is there only for a conversation; missing Kimi and Jev
-- [ ] 1.8 generate_3d, generate_speech, generate_sound, ask_model and judge
+- [x] 1.7 Adapters of OpenAI, Meshy, Tripo, ElevenLabs, OpenRouter, Kimi and Jev — tests/test_services.py AdapterTest, MadeTest and QuestionTest, with stand-ins, never with a real service
+- [x] 1.8 generate_3d, generate_speech, generate_sound, ask_model and judge — tests/test_services.py MadeTest and QuestionTest; the local router does not answer questions yet
 - [ ] 1.9 Import of keys from .env files: names only, the operator chooses
-- [ ] 1.10 Questions about the cost and the change to a service paid by use
+- [x] 1.10 Questions about the cost and the change to a service paid by use — tests/test_services.py AskTest and PaidTest; to confirm by the owner: credit bought before asks each time too (kCreditAsksFirst), and the limits of an hour
 - [ ] 1.11 Try Higgsfield, its Rodin and the image of Codex by hand with the operator, then their adapters
 - [ ] 1.12 Local address for the programs of the developer, with a token for each project
 - [x] 1.13 Test that looks for the value of a key in everything that was written

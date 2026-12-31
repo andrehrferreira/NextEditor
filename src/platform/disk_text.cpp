@@ -49,7 +49,9 @@ bool DiskText::IsAsRead() const {
     return !m_isOlder && std::filesystem::exists(m_file, missing) && ReadFile(m_file) == m_text;
 }
 
-std::string DiskText::Write(std::string text) {
+std::string DiskText::Write(std::string text) { return WriteAsIs(m_isText && m_text.contains("\r\n") ? WithReturns(text) : std::move(text)); }
+
+std::string DiskText::WriteAsIs(std::string text) {
     std::error_code missing;
     if (std::filesystem::exists(m_file, missing)) {
         const std::string there = ReadFile(m_file);
@@ -60,7 +62,6 @@ std::string DiskText::Write(std::string text) {
             return "another program changed it since it was opened. Save again to replace that version";
         }
     }
-    if (m_isText && m_text.contains("\r\n")) text = WithReturns(text);
     if (const std::string problem = WriteWhole(m_file, text); !problem.empty()) return problem;
     m_text = std::move(text);
     m_time = std::filesystem::last_write_time(m_file, missing);

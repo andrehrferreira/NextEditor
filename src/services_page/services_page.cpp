@@ -183,7 +183,8 @@ void ServicesPage::DrawService(App& app, const std::string& kind, const Json& se
     const bool isMarked = state == "no credit" || state == "key refused";
     if (const int64_t until = isMarked ? row.value("until", int64_t{0}) : 0; until) words += " until " + TimeText(until);
     else if (isMarked && row.contains("since")) words += " since " + TimeText(row["since"]);
-    if (state == "ready" && more.contains("credit")) words += ", " + more["credit"].get<std::string>();
+    if (state == "ready" && more.contains("credit")) words = more["credit"]; // which says that it is ready, in less room
+    if (state == "ready" && row.contains("asksFirst")) words += ", asks first";
     at(Px(kState));
     Tinted(Labeled(look.image, words).c_str(), look.tint);
 
@@ -245,11 +246,12 @@ void ServicesPage::DrawJobs() {
     size_t ended = 0;
     for (const Json& job : jobs | std::views::reverse) {
         const std::string state = job["state"], words = job["words"];
-        const bool isWorking = state == "working", isDone = state == "done";
+        const bool isAsking = state == "asking", isWorking = isAsking || state == "working", isDone = state == "done";
         if (!isWorking && ++ended > kMostEnded) continue;
         isEmpty = false;
         const int64_t began = job["began"], end = isWorking ? Now() : job["ended"].get<int64_t>();
-        Tinted(Labeled(isWorking ? icon::kLoaderCircle : isDone ? icon::kCheck : icon::kCircleX, isWorking ? "Working" : isDone ? "Done" : "Failed").c_str(), isWorking ? color::kBlue : isDone ? color::kGreen : color::kRed);
+        if (isAsking) Tinted(Labeled(icon::kCircleAlert, "Asks you").c_str(), color::kGold);
+        else Tinted(Labeled(isWorking ? icon::kLoaderCircle : isDone ? icon::kCheck : icon::kCircleX, isWorking ? "Working" : isDone ? "Done" : "Failed").c_str(), isWorking ? color::kBlue : isDone ? color::kGreen : color::kRed);
         ImGui::SameLine(Px(kState));
         ImGui::TextUnformatted(std::format("{}   {}   {}", job["id"].get<std::string>(), job["to"].get<std::string>(), job["project"].get<std::string>()).c_str());
         ImGui::SameLine();

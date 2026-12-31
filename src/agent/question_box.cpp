@@ -10,12 +10,15 @@
 #include <format>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
+#include <span>
 
 namespace next {
 namespace {
 
 constexpr float kPadding = 10;
 constexpr float kMostDetail = 240;
+/// Lines of a change that the state of the window tells.
+constexpr size_t kMostTold = 200;
 /// From this width on the preview of an option is beside the options, and they take this part of it.
 constexpr float kBesideFrom = 560;
 constexpr float kOptionsPart = 0.4f;
@@ -122,6 +125,7 @@ void QuestionBox::Prepare(const App& app, const Question& question) {
         m_diff = ChangeOf(app, use, question.input);
         const bool isNew = question.tool == "Write" && CountOf(m_diff, DiffLine::Kind::Removed) + CountOf(m_diff, DiffLine::Kind::Same) == 0;
         m_title = isNew ? "Create " : "Make this edit to ", m_link = FileOf(question.input), m_folder = look.note;
+        if (m_link.empty()) m_title = look.what.empty() ? "Allow an edit that the agent does not show?" : "Make these changes to " + look.what + "?";
     } else if (IsShell(question.tool)) {
         m_title = question.tool == "Bash" ? "Allow this bash command?" : "Allow this PowerShell command?";
         m_detail = TextOf(question.input, "description"), m_lines = LinesOf(TextOf(question.input, "command")), language = question.tool == "Bash" ? "bash" : "powershell";
@@ -474,10 +478,13 @@ void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys) {
 }
 
 std::string QuestionBox::State() const {
-    std::string text;
+    std::string text, change;
+    if (!m_shown.empty())
+        for (const DiffLine& line : std::span(m_diff).first(std::min(m_diff.size(), kMostTold)))
+            change += (change.empty() ? "" : ",") + Quoted((line.kind == DiffLine::Kind::Added ? "+" : line.kind == DiffLine::Kind::Removed ? "-" : line.kind == DiffLine::Kind::Same ? " " : "") + line.text);
     if (!m_shown.empty())
         for (const Choice& choice : m_choices) text += (text.empty() ? "" : ",") + Quoted(choice.kind == Choice::Kind::Tell ? "..." : choice.text);
-    return "\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title) + ",\"agentPreview\":" + (m_previewState.empty() ? "null" : m_previewState);
+    return "\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title) + ",\"agentFile\":" + Quoted(m_shown.empty() ? "" : m_link) + ",\"agentChange\":[" + change + "],\"agentPreview\":" + (m_previewState.empty() ? "null" : m_previewState);
 }
 
 } // namespace next

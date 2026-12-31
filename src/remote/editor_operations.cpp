@@ -29,6 +29,7 @@ Json Status(App& app) {
     if (app.leaving) status["asksThePerson"] = app.leaving->Question();
     if (app.updates.HasNew()) status["newBuild"] = "The command app.restart opens it, with everything as it is now";
     if (Json tokens = app.chat.Tokens(); !tokens.empty()) status["agentTokens"] = std::move(tokens);
+    if (Json keeps = app.chat.Keeps(); !keeps.empty()) status["keeps"] = std::move(keeps);
     status["log"] = app.NextMessage();
     return status;
 }
@@ -69,6 +70,9 @@ std::optional<Json> ListPlugins(App& app, RemoteCall&) {
         each["path"] = plugin.path;
         for (const PluginCommand& command : plugin.commands) each["commands"].push_back(command.id);
         for (const PluginPanel& panel : plugin.panels) each["panels"].push_back(panel.title);
+        if (!plugin.permissions.empty()) each["permissions"] = plugin.permissions;
+        if (!plugin.status.text.empty()) each["status"] = plugin.status.text;
+        if (const std::string newer = app.plugins.NewerOf(plugin); !newer.empty()) each["newer"] = newer;
         if (!plugin.error.empty()) each["error"] = plugin.errorLine ? std::format("{}:{}: {}", plugin.errorPath, plugin.errorLine, plugin.error) : plugin.error;
         list.push_back(std::move(each));
     }

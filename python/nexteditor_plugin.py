@@ -41,10 +41,15 @@ class Log:
         pass
 
 
+EVENTS = {"open": "files", "close": "files", "save": "files", "document": "files", "selection": "text", "unload": ""}
+"""The events that a plugin can ask for, and the permission that each one needs."""
+
+
 class Editor:
     """What a plugin has as "editor"."""
 
     def __init__(self):
+        self._given, self._listeners, self._pressed = [], {}, None
         self._name, self._remote = "Plugin", None
         self.folder = ""
         self.commands, self.panels = {}, {}
@@ -58,6 +63,32 @@ class Editor:
         """Adds a panel. `draw` takes the ui, and runs about once a second while the panel is open."""
         self.panels[title] = draw
         emit("panel", title)
+
+    def on(self, event, run):
+        """Calls `run` when something happens in the editor. The names are those of the mods.
+
+        "open"        path, a file was opened in a tab
+        "close"       path, its tab was closed
+        "save"        path, a file was saved in the editor
+        "document"    path of the file in front, or None
+        "selection"   path, its cursor, selection or text changed
+        "unload"      no arguments, the plugin is turned off or starts again
+
+        All but "unload" need a permission in plugin.json: "text" for "selection", and "files" for the others.
+        """
+        if event not in EVENTS:
+            raise ValueError(f"There is no event {event} for plugins. There are: {', '.join(EVENTS)}")
+        if (needed := EVENTS[event]) and needed not in self._given:
+            raise PermissionError(f'The event {event} needs "permissions": ["{needed}"] in plugin.json')
+        self._listeners.setdefault(event, []).append(run)
+        emit("on", event)
+
+    def status(self, text, detail="", run=None):
+        """Shows a text in the status bar, instead of the one of before. An empty one takes it away.
+
+        `detail` is its tooltip, and `run` a function without arguments for a click."""
+        self._pressed = run
+        emit("status", text, detail, int(run is not None))
 
     def log(self, text):
         emit("log", "info", text)
@@ -130,7 +161,8 @@ def main():
         kind, *rest = split(line.rstrip("\r\n"))
         try:
             if kind == "plugin":
-                file, source, folder, editor._name = rest
+                file, source, folder, editor._name, given = rest
+                editor._given = given.split()
                 editor.folder = folder
                 if folder:
                     sys.path.insert(0, os.path.abspath(folder))
@@ -139,12 +171,25 @@ def main():
             elif kind == "run":
                 editor.commands[rest[0]]()
                 emit("done")
+            elif kind == "event":
+                for listener in list(editor._listeners.get(rest[0], ())):
+                    listener(rest[1] or None)
+                emit("done")
+            elif kind == "pressed":
+                if editor._pressed:
+                    editor._pressed()
+                emit("done")
+            elif kind == "unload":
+                for listener in editor._listeners.get("unload", ()):
+                    listener()
             elif kind == "draw":
                 values = {int(rest[i]): float(rest[i + 1]) for i in range(2, len(rest), 2)}
                 editor.panels[rest[0]](Ui(int(rest[1]), values))
                 emit("drawn", rest[0])
         except Exception:
             report(file, folder)
+        if kind == "unload":
+            return
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ class App;
 ///   run <command id>       run a command of the list
 ///   click, drag, key, type and the others of app/hands.h
 ///   open <path>            open a file
-///   wait <frames>
+///   wait <frames>          with more than 5000 it only keeps the window open, at the pace of a monitor
 ///   later <seconds>        move the clock of the window, as when the person left it like this for so long
 ///   until <text>           wait until the state contains the text, or until a number is there with "name">=5, at most a minute
 ///   watch <text>           look at the state in each frame from now on: an "until" for the same text also takes what was there and is over
@@ -30,6 +30,8 @@ public:
     explicit Driver(std::vector<std::string> steps);
     /// Call once per frame. Closes the program after the last step, without asking about unsaved work.
     void Advance(App& app);
+    /// The step that plays waits, and nothing has changed for a moment, so the window can rest between two frames.
+    bool Rests() const { return m_rests; }
 
 private:
     void Start(App& app, const std::string& step);
@@ -38,11 +40,15 @@ private:
     Hands m_hands;
     size_t m_next = 0;
     int m_wait = 5;
+    bool m_rests = false;
     std::string m_until;
     std::string m_watched;
     bool m_hasSeenIt = false;
     std::string m_see;
     double m_giveUp = 0;
+    /// The state at the last look of an "until", and when it was another one or the step began.
+    std::string m_state;
+    double m_changed = 0;
 };
 
 } // namespace next

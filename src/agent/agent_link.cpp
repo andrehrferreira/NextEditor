@@ -67,16 +67,47 @@ fs::path ResolveCommandPath(const std::string& command) {
     return FindCliOnSystem({command, command + ".exe", command + ".cmd"});
 }
 
+/// So that "Full access", "full_access" and "fullAccess" are the same.
+std::string LettersOf(std::string_view text) {
+    std::string letters;
+    for (const unsigned char each : text)
+        if (std::isalnum(each)) letters.push_back(static_cast<char>(std::tolower(each)));
+    return letters;
+}
+
+bool HasOneOf(std::string_view letters, std::initializer_list<std::string_view> words) {
+    return std::ranges::any_of(words, [&](std::string_view word) { return letters.contains(word); });
+}
+
+/// If one part of a sentence says that there is no question, and not only about files.
+bool SaysNoQuestion(std::string_view part) {
+    const std::string letters = LettersOf(part);
+    if (!HasOneOf(letters, {"withoutask", "withoutprompt", "withoutconfirm", "withoutapproval", "withoutpermission", "neverask", "dontask", "doesntask", "doesnotask", "noapproval", "noconfirmation", "approvesall", "approveall", "fullyautonomous"})) return false;
+    return !HasOneOf(letters, {"edit", "file", "read"}) || HasOneOf(letters, {"everything", "anything", "command", "shell", "alltools", "allactions"});
+}
+
 } // namespace
 
-bool NeverAsks(std::string_view id, std::string_view name) {
-    const auto isFree = [](std::string_view text) {
-        std::string letters; // so that "Full access", "full_access" and "fullAccess" are the same
-        for (const unsigned char each : text)
-            if (std::isalnum(each)) letters.push_back(static_cast<char>(std::tolower(each)));
-        return std::ranges::any_of(std::initializer_list<std::string_view>{"bypass", "yolo", "fullaccess", "danger", "unrestricted", "never", "dontask"}, [&](std::string_view word) { return letters.contains(word); });
+bool NeverAsks(std::string_view id, std::string_view name, std::string_view description) {
+    for (const std::string_view text : {id, name})
+        if (HasOneOf(LettersOf(text), {"bypass", "yolo", "fullaccess", "danger", "unrestricted", "never", "dontask"})) return true;
+    while (!description.empty()) { // "Changes files without asking, but asks before commands" says two things
+        const size_t end = std::min({description.find_first_of(".;,:"), description.find(" but "), description.size()});
+        if (SaysNoQuestion(description.substr(0, end))) return true;
+        description.remove_prefix(std::min(end + 1, description.size()));
+    }
+    return false;
+}
+
+std::vector<ProviderSpec> KnownProviders() {
+    return {
+        {"claude", "Claude Code", AgentProtocol::Claude, {}, {}, "CLAUDE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false},
+        {"antigravity", "Antigravity", AgentProtocol::Acp, {}, {"acp", "--stdio"}, "", {"login"}, {"logout"}, false},
+        {"opencode", "OpenCode", AgentProtocol::Acp, {}, {"acp"}, "OPENCODE_CONFIG_DIR", {"auth", "login"}, {"auth", "logout"}, false},
+        {"gemini", "Gemini", AgentProtocol::Acp, {}, {"--acp"}, "GEMINI_CLI_HOME", {}, {}, false},
+        {"kimi", "Kimi", AgentProtocol::Acp, {}, {"acp"}, "KIMI_CODE_HOME", {"login"}, {"logout"}, false},
+        {"codex", "Codex", AgentProtocol::Codex, {}, {"app-server"}, "CODEX_HOME", {"login"}, {"logout"}, false},
     };
-    return isFree(id) || isFree(name);
 }
 
 std::string AnswerToUnknown(const Json& request) {
@@ -97,10 +128,11 @@ void ClaudeLinkAdapter::SendPrompt(const Json& content, const std::string& uuid)
     m_link.Send(msg);
 }
 
-std::wstring VariablesOfAgent(const fs::path& program, const std::string& homeVariable, const fs::path& home) {
+std::wstring VariablesOfAgent(const fs::path& program, const std::string& homeVariable, const fs::path& home, const std::pair<std::string, std::string>& settings) {
     std::vector<std::wstring> without, more;
     const auto set = [&](const std::wstring& name, const std::wstring& value) { without.push_back(name), more.push_back(name + L"=" + value); };
     if (!homeVariable.empty() && !home.empty()) set(PathFrom(homeVariable).wstring(), fs::path(home).make_preferred().wstring());
+    if (!settings.first.empty()) set(PathFrom(settings.first).wstring(), PathFrom(settings.second).wstring());
     if (IsBatch(program)) set(L"NoDefaultCurrentDirectoryInExePath", L"1"); // cmd looks for `node` in the current folder first
     return more.empty() ? std::wstring() : VariablesWith(without, more);
 }

@@ -97,6 +97,8 @@ struct Language {
     bool hasPatterns = false;
     /// The first word of each part of a line is a command, as in a shell.
     bool hasCommands = false;
+    /// Its blocks are what stands further to the right, and not what is between two brackets.
+    bool foldsByIndent = false;
     /// Finds functions and types: 1 is what is before the name, 2 or 3 is the name.
     const char* symbols = nullptr;
 };
@@ -118,6 +120,8 @@ const Language& LanguageOf(std::string_view file);
 
 /// Splits one line. `state` is the one after the line before, and becomes the one after this line.
 std::vector<Token> TokenizeLine(const Language& language, std::string_view line, LineState& state);
+/// What the editor puts after a bracket or quote that is typed at `column`, empty for nothing. `state` is the one before the line.
+std::string_view ClosingOf(const Language& language, std::string_view line, size_t column, LineState state, char typed);
 std::vector<std::vector<Token>> Tokenize(const Language& language, const std::vector<std::string>& lines);
 
 /// A function or a type.

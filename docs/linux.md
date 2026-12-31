@@ -36,6 +36,7 @@ To update, run `git pull` and the script again. The editor that is open goes on 
 | Pictures of WebP, TIFF and SVG | The tab says that they are not shown. PNG, JPEG, GIF, BMP and ICO are |
 | Emoji in the colours of Windows | Those of the font Noto Color Emoji, which comes with Ubuntu. A font that keeps them as shapes and not as pictures, as some other distributions have, is not read, and they stay `?` |
 | Guard of the computer | Not there, and not shown in the settings |
+| Claude Code and the terminals go on through a restart (`keep.programs`) | They end with the window, as they need the program nexthost, which is not built. The setting is not shown |
 | Report of a window that hangs, and the recorder that tells what ran before | The desktop asks about such a window. An editor that breaks still writes its report |
 | Tools for the agents in Chrome, other models of OpenRouter, AI Services | Not there, as they need the programs nextbrowser and nexthost, which are not built |
 | A ready zip and an installer | Not made yet |
@@ -52,3 +53,5 @@ xvfb-run -a python3 scripts/test.py
 ```
 
 What only Windows has is skipped there, through `on_windows` of `tests/editor.py`.
+
+Some tests count columns, signs and pixels, so they need the fonts of an Ubuntu with a desktop. A server or a container gets them with `sudo apt install fonts-noto-core fonts-noto-color-emoji fonts-ubuntu fonts-freefont-ttf`.

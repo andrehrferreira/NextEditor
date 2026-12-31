@@ -21,6 +21,7 @@ constexpr uintmax_t kMegabyte = 1024 * 1024;
 constexpr uintmax_t kLargestFile = 50 * kMegabyte;
 constexpr std::string_view kMark = "\xEF\xBB\xBF";
 constexpr float kGoToWidth = 420;
+constexpr double kLongestPause = 1; // seconds
 
 /// Reads the program from the input and prints "line<tab>message" when its grammar is wrong.
 constexpr const char* kPythonCheck = "import sys\n"
@@ -81,6 +82,13 @@ void CodeEditor::Load(const std::filesystem::path& file) {
     m_hasTabs = m_disk.Text().starts_with('\t') || m_disk.Text().contains("\n\t");
     m_tab = IndentSize();
     m_buffer = TextBuffer(TextOfDisk());
+    ReadTabs();
+}
+
+void CodeEditor::ReadTabs() {
+    m_view.SetTabs(nullptr);
+    m_readingTabs.Drop();
+    if (TextOfDisk().contains('\t')) m_readingTabs.Start([text = std::string(TextOfDisk()), tab = m_tab] { return std::make_shared<const TabbedLines>(text, tab); });
 }
 
 void CodeEditor::Save(App& app) {
@@ -88,8 +96,18 @@ void CodeEditor::Save(App& app) {
     const std::string text = (m_hasMark ? std::string(kMark) : "") + WithTabsOf(m_buffer.Text(), std::string(TextOfDisk()), m_tab);
     if (const std::string problem = m_disk.Write(text); !problem.empty()) return app.Notify(LogLevel::Warning, "Code", File() + " was not saved: " + problem);
     m_buffer.MarkSaved();
+    ReadTabs();
     app.Log(LogLevel::Info, "Code", File() + " saved");
     app.FileSaved(m_path);
+}
+
+std::string CodeEditor::Rewrite(App& app, std::string text, std::string label) {
+    if (std::string problem = m_disk.WriteAsIs(std::move(text)); !problem.empty()) return problem;
+    m_buffer.ReplaceAll(AsShown(TextOfDisk(), m_tab), std::move(label));
+    m_buffer.MarkSaved();
+    ReadTabs();
+    app.FileSaved(m_path);
+    return "";
 }
 
 void CodeEditor::FollowFile(App& app) {
@@ -133,7 +151,6 @@ void CodeEditor::BeginFrame(App& app, float seconds) {
     m_quietSeconds += seconds;
     if (m_checkedRevision != m_buffer.Revision() && (m_checkedRevision < 0 || (GetSettings().On("code.check") && m_quietSeconds > GetSettings().Number("code.check-delay") / 1000))) Check();
     ReadPythonCheck();
-    RefreshDiffMarks(app);
     m_problems = m_checked;
     for (const Plugin& plugin : app.plugins.all)
         if (plugin.errorPath == m_path && plugin.state == PluginState::Failed && plugin.errorLine > 0 && m_checked.empty()) m_problems.push_back({plugin.errorLine, plugin.error, "Plugin"});
@@ -176,10 +193,10 @@ std::string CodeEditor::Status() const {
 
 std::string CodeEditor::State() const {
     const Position cursor = m_buffer.cursor;
-    const std::string marks = m_comparing.IsWorking() ? "\"comparing\"" : !m_headText ? "null" : std::format("[{},{},{}]", std::ranges::count(m_diffMarks.lines, LineChange::Added), std::ranges::count(m_diffMarks.lines, LineChange::Modified), m_diffMarks.deletedAfter.size());
-    return std::format("\"line\":{},\"column\":{},\"lines\":{},\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},\"marks\":{},{}", cursor.line + 1, cursor.column + 1,
-                       m_buffer.Lines().size(), Quoted(m_buffer.Lines()[static_cast<size_t>(cursor.line)]), m_problems.size(), Quoted(m_problems.empty() ? "" : m_problems.front().text),
-                       m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), marks, ScriptState());
+    const std::string marks = m_comparing.IsWorking() || (m_headText && m_diffRevision != m_buffer.Revision()) ? "\"comparing\"" : !m_headText ? "null" : std::format("[{},{},{}]", std::ranges::count(m_diffMarks.lines, LineChange::Added), std::ranges::count(m_diffMarks.lines, LineChange::Modified), m_diffMarks.deletedAfter.size());
+    return std::format("\"line\":{},\"column\":{},\"lines\":{},\"textTop\":[{:.0f},{:.1f}],\"lineText\":{},\"problems\":{},\"firstProblem\":{},\"hiddenLines\":{},\"row\":{},\"rows\":{},\"suggestions\":{},\"symbols\":{},\"refusal\":{},\"marks\":{},{}", cursor.line + 1, cursor.column + 1,
+                       m_buffer.Lines().size(), m_view.TextStart(), m_view.FirstLine(), Quoted(m_buffer.Lines()[static_cast<size_t>(cursor.line)]), m_problems.size(), Quoted(m_problems.empty() ? "" : m_problems.front().text),
+                       m_view.HiddenLines(), m_view.CursorRow() + 1, m_view.Rows(), m_view.Suggestions(), Symbols().size(), Quoted(m_refusal), marks, ScriptState());
 }
 
 // ─── Drawing ────────────────────────────────────────────────────────────────
@@ -236,31 +253,39 @@ void CodeEditor::RefreshDiffMarks(App& app) {
         m_headCommit = git.commit, m_headRoot = git.root;
         m_headReading.Drop();
         const std::string path = git.commit.empty() ? "" : app.git.RelativePath(app.Resolve(m_path));
-        if (path.empty()) m_headText.reset(), m_comparing.Drop();
+        if (path.empty()) m_headText.reset(), m_comparing.Drop(), m_diffMarks = {};
         else m_headReading.Start([root = git.root, spec = "HEAD:" + path] { return Git::ShowFile(root, spec); });
     }
     if (std::optional<std::optional<std::string>> read = m_headReading.Take()) {
         m_headText = *read ? std::make_shared<const std::string>(std::move(**read)) : nullptr;
         m_comparing.Drop();
-        m_diffMarks = {};
         m_diffRevision = -1;
+        if (!m_headText) m_diffMarks = {}; // the old ones stay until the new ones are there, so that a commit does not make them blink
     }
-    if (std::optional<CodeDiffMarks> marks = m_comparing.Take()) m_diffMarks = std::move(*marks);
-    // One comparison at a time: while a large one runs, the letters typed meanwhile wait for the next one.
-    if (m_headText && !m_comparing.IsWorking() && m_diffRevision != m_buffer.Revision()) {
+    const double now = ImGui::GetTime();
+    if (std::optional<CodeDiffMarks> marks = m_comparing.Take()) m_diffMarks = std::move(*marks), m_comparisonTook = now - m_comparisonStart;
+    if (std::exchange(m_typedRevision, m_buffer.Revision()) != m_buffer.Revision()) m_typedAt = now;
+    // One comparison at a time, and only when the person rests as long as the one before took: each takes a copy of the text in the
+    // thread of the window, which is felt in a file of many MB. A small file is compared at each letter.
+    const bool isOld = m_headText && m_diffRevision != m_buffer.Revision();
+    if (isOld && !m_comparing.IsWorking() && now - m_typedAt >= std::min(m_comparisonTook, kLongestPause)) {
         m_diffRevision = m_buffer.Revision();
+        m_comparisonStart = now;
         m_comparing.Start([head = m_headText, text = m_buffer.Text(), tab = m_tab] { return MarksOf(*head, text, tab); });
     }
-    if (m_headReading.IsWorking() || m_comparing.IsWorking()) app.host.Wake();
+    if (m_headReading.IsWorking() || m_comparing.IsWorking() || isOld) app.host.Wake();
 }
 
 void CodeEditor::Draw(App& app) {
     if (!CanSave()) return EmptyState(icon::kFileText, m_refusal.c_str(), m_refusalDetail.c_str());
+    RefreshDiffMarks(app); // not in BeginFrame, which only the active document gets: a file beside it follows a commit too
     ImGui::PushID(m_path.c_str());
     TakeShortcuts(app);
     const ImVec2 corner = ImGui::GetCursorScreenPos();
     DrawGoToLine({corner.x + ImGui::GetContentRegionAvail().x * 0.5f, corner.y + Px(metric::kGap)});
     if (m_view.Draw(m_problems, IsPython(m_language) ? "Run Python File  (Ctrl+Enter)" : nullptr, m_headText != nullptr ? &m_diffMarks : nullptr)) Run(app);
+    if (std::optional<std::shared_ptr<const TabbedLines>> tabs = m_readingTabs.Take()) m_view.SetTabs(std::move(*tabs));
+    if (m_view.IsSearching() || m_readingTabs.IsWorking()) app.host.Wake();
     ImGui::PopID();
 }
 

@@ -75,10 +75,11 @@ private:
         int columns = 0;
         int lastNumber = 0;
     };
-    /// The commits of the file, and for which root and last commit they were read.
+    /// The commits of the file, and for which root, last commit and name they were read.
     struct FileHistory {
         std::filesystem::path root;
         std::string head;
+        std::string path;
         std::vector<GitCommit> commits;
     };
 

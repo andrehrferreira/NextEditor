@@ -16,6 +16,8 @@ struct ProcessStat {
     /// Time of processor, in seconds, that it used, and that the children that it waited for used.
     double worked = 0, workedByChildren = 0;
     unsigned long threads = 0;
+    /// When it started, in ticks of the clock since the computer did. Another process can get its number later, but not this too.
+    unsigned long long started = 0;
 };
 
 /// False when there is no such process any more. `folder` is /proc/<process>, or the one of a thread in it.

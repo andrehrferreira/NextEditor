@@ -291,6 +291,29 @@ void DrawAccountStatus(App& app) {
 
 } // namespace
 
+/// The text, or as much of it as fits with three points after it.
+std::string Narrowed(const std::string& text, float widest) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= widest) return text;
+    const char* end = nullptr;
+    ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), widest - ImGui::CalcTextSize("...").x, 0, text.c_str(), nullptr, &end);
+    return text.substr(0, static_cast<size_t>(end - text.c_str())) + "...";
+}
+
+/// What the plugins wrote. The name of the plugin comes first in the tooltip, so that none of them passes for the editor.
+void DrawPluginStatus(App& app, float room) {
+    constexpr float kWidest = 180;
+    for (Plugin& plugin : app.plugins.all) {
+        if (plugin.state != PluginState::Running || plugin.status.text.empty()) continue;
+        const std::string whole = Labeled(icon::kPuzzle, plugin.status.text.substr(0, plugin.status.text.find("##"))); // the rest would not be shown
+        const std::string text = Narrowed(whole, Px(kWidest));
+        if (ImGui::GetContentRegionAvail().x - room < ImGui::CalcTextSize(text.c_str()).x + 2 * ImGui::GetStyle().FramePadding.x) return;
+        ImGui::PushID(plugin.id.c_str());
+        const bool isPressed = StatusButton("status", text, std::format("{}: {}", plugin.name, plugin.status.detail.empty() ? plugin.status.text : plugin.status.detail));
+        ImGui::PopID();
+        if (isPressed) app.plugins.PressStatus(plugin);
+    }
+}
+
 void DrawStatusBar(App& app) {
     const float height = Px(metric::kStatusBar), row = Px(metric::kRow);
     if (BeginBar("##status", ImGuiDir_Down, height, {Px(metric::kMargin), 0})) {
@@ -328,6 +351,7 @@ void DrawStatusBar(App& app) {
             ImGui::PopStyleColor();
         }
         const std::string status = app.CurrentEditor() ? app.CurrentEditor()->Status() : "";
+        DrawPluginStatus(app, ImGui::CalcTextSize(status.c_str()).x + Px(6));
         ImGui::AlignTextToFramePadding();
         AlignRight(ImGui::CalcTextSize(status.c_str()).x + Px(6));
         ImGui::TextUnformatted(status.c_str());

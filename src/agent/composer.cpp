@@ -2,7 +2,9 @@
 #include "agent/assistant.h"
 #include "agent/draw_entries.h"
 #include "agent/model_menu.h"
+#include "agent/spending.h"
 #include "agent/text_page.h"
+#include "agent/thrift.h"
 #include "app/app.h"
 #include "platform/clipboard.h"
 #include "platform/files.h"
@@ -143,6 +145,21 @@ float FooterWidth(const std::string& text) {
     ImGui::PopFont();
     return width;
 }
+
+/// What the next step costs for reading the conversation, as text after its size. Empty for models with other prices.
+std::string CostOfStep(const Conversation& tab) {
+    return tab.HasOtherModel() || tab.Provider() != AgentProvider::Claude ? "" : ", next step " + ShortCount(static_cast<int64_t>(static_cast<double>(tab.Size()) * price::kRead));
+}
+
+std::string SizeTip(const Conversation& tab) {
+    std::string tip = "This conversation has " + ShortCount(tab.Size()) + " tokens, and each step reads all of them.";
+    if (!CostOfStep(tab).empty())
+        tip += std::format("\nWhile the model remembers it, that costs as much as {} new tokens. After a long pause it costs as much as {}.", ShortCount(static_cast<int64_t>(static_cast<double>(tab.Size()) * price::kRead)),
+                           ShortCount(static_cast<int64_t>(static_cast<double>(tab.Size()) * price::kWrittenHour)));
+    return tip + "\nClick for more";
+}
+
+bool ShowsRing(const Conversation& tab) { return tab.Context().Share() * 100 >= static_cast<double>(GetSettings().Number("agent.context-warning")); }
 
 /// Part of the memory of the model that is used, as a ring that fills.
 void Ring(ImVec2 center, float share) {
@@ -390,7 +407,7 @@ Composer::Asked Composer::DrawField(App& app, Assistant& assistant, float width)
         if (ImGui::GetIO().KeyShift) {
             if (tab.ProviderId() != "claude") {
                 std::vector<ProviderModeInfo> modes = assistant.shared.ModesOf(tab.ProviderId());
-                std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name); }); // only the menu chooses that
+                std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name, mode.description); }); // only the menu chooses that
                 const auto found = std::ranges::find(modes, tab.ModeToCome(), &ProviderModeInfo::id);
                 const size_t next = found == modes.end() ? 0 : static_cast<size_t>(found - modes.begin()) + 1;
                 tab.SetMode(modes.empty() ? "default" : modes[next % modes.size()].id);
@@ -503,7 +520,6 @@ void Composer::DrawModeMenu(Assistant& assistant) {
 
 void Composer::DrawContext(Assistant& assistant, Asked& asked) {
     const ContextUse& context = assistant.Active().Context();
-    if (context.Share() * 100 < static_cast<double>(GetSettings().Number("agent.context-warning"))) return;
     ImGui::SameLine(0, Px(2));
     const ImVec2 from = ImGui::GetCursorScreenPos();
     const float size = Px(metric::kField);
@@ -538,10 +554,12 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
     const std::string modeTitle = TitleOfMode(assistant, tab.Mode());
     const char* modeIcon = tab.Mode() == "plan" ? icon::kListTodo : tab.Mode() == "acceptEdits" ? icon::kPencil : tab.Mode() == "bypassPermissions" ? icon::kTriangleAlert : icon::kShieldCheck;
     std::string modeText = Labeled(modeIcon, modeTitle);
+    std::string size = tab.Size() > 0 ? ShortCount(tab.Size()) : "";
     const float send = Px(metric::kField);
+    float ring = ShowsRing(tab) ? Px(34) : 0;
     ImGui::SameLine();
-    // In a narrow group the icon alone says the mode, as the text would go under the button that sends.
-    if (ImGui::GetCursorPosX() + FooterWidth(modeText) + Px(8) > left + width - send - pad) modeText = modeIcon;
+    // In a narrow group the icon alone says the mode, as the text would go under the button that sends, or leave no room for the size.
+    if (ImGui::GetCursorPosX() + FooterWidth(modeText) + Px(8) + ring + (size.empty() ? 0 : FooterWidth(size) + Px(2)) > left + width - send - pad) modeText = modeIcon;
     const float right = send + FooterWidth(modeText) + Px(8);
     // What goes with the message by itself, in what is left between the two sides.
     const std::optional<Attachment> selection = assistant.Selection(app);
@@ -549,7 +567,12 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
     const bool attaches = GetSettings().On("agent.attach"), isHidden = !attaches || (selection && assistant.hidesSelection);
     const Document* document = assistant.WorkedOn(app);
     const std::string sees = Labeled(isHidden ? icon::kEyeOff : icon::kEye, selection ? std::format("{} selected", selection->name.substr(selection->name.rfind('/') == std::string::npos ? 0 : selection->name.rfind('/') + 1)) : document ? document->file : std::string());
-    const float room = left + width - right - ImGui::GetCursorPosX() - Px(34);
+    float room = left + width - right - pad - ImGui::GetCursorPosX() - ring;
+    if (ring > 0 && !size.empty() && FooterWidth(size) > room && FooterWidth(size) <= room + ring) room += std::exchange(ring, 0.0f); // the size says more than the ring
+    // The cost of a step gives way to the name of the file, and the name gives way to the size.
+    if (const std::string cost = CostOfStep(tab); !size.empty() && FooterWidth(size + cost) + (document ? FooterWidth(sees) + Px(2) : 0) <= room) size += cost;
+    if (FooterWidth(size) > room) size.clear();
+    if (!size.empty()) room -= FooterWidth(size) + Px(2);
     if (document && room > Px(44)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
         const std::string shown = FooterWidth(sees) <= room ? sees : isHidden ? icon::kEyeOff : icon::kEye;
@@ -559,7 +582,12 @@ Composer::Asked Composer::DrawFooter(App& app, Assistant& assistant, float width
         }
         ImGui::PopStyleVar();
     }
-    DrawContext(assistant, asked);
+    if (!size.empty()) {
+        ImGui::SameLine();
+        const int64_t warnAt = WarnAt();
+        if (FooterButton("size", size, SizeTip(tab).c_str(), warnAt > 0 && tab.Size() >= warnAt ? color::kGold : color::kFaint)) asked = {ChatCommand::Context, ""};
+    }
+    if (ring > 0) DrawContext(assistant, asked);
     ImGui::SameLine();
     ImGui::SetCursorPos({std::max(ImGui::GetCursorPosX(), left + width - right - pad), top});
     const ImU32 modeTint = tab.Mode() == "plan" ? color::kCyan : tab.Mode() == "acceptEdits" ? color::kBlue : tab.Mode() == "bypassPermissions" ? color::kRed : color::kMuted;

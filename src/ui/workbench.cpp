@@ -12,6 +12,7 @@
 #include "ui/file_work.h"
 #include "ui/icons.h"
 #include "ui/item_names.h"
+#include "ui/replace_work.h"
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cmath>
@@ -595,10 +596,12 @@ void DrawWorkbench(App& app) {
     DrawPalette(app);
     DrawToasts(app);
     GetFileWork().Draw(app);
+    GetReplaceWork().Draw(app);
     DrawUnsaved(app);
     app.rulebook.DrawQuestion(app);
     app.chat.DrawTrust(app);
     app.ssh.DrawQuestion(app);
+    app.serviceQuestion.Draw(app);
     app.serviceKey.Draw(app);
     DrawCrashNotice(app);
     DrawGuardNotice(app);

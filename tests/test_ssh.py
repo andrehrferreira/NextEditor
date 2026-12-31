@@ -209,6 +209,30 @@ class SshVaultTest(SshTest):
         self.assertEqual(self.pushed(), ["run1"])
         self.assert_never_written(states)
 
+    def test_pull(self):
+        """The Pull of the Source Control asks in the same box, once, and gets the commits."""
+        self.prepare()
+        other = self.place / "theirs"
+        ssh = (f"ssh -F none -i '{self.key.as_posix()}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile='{self.key.parent.as_posix()}/hosts'"
+               f" -o ProxyCommand='{json.loads((self.folder / 'ssh.json').read_text(encoding='utf-8'))['server']}'")
+
+        def git(folder, *arguments):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments], cwd=folder, check=True, capture_output=True)
+
+        git(self.folder, "commit", "-q", "--allow-empty", "-m", "First")
+        git(self.folder, "remote", "add", "origin", str(self.remote)), git(self.folder, "push", "-q", "-u", "origin", "HEAD:refs/heads/trunk")
+        git(self.place, "clone", "-q", "-b", "trunk", str(self.remote), str(other))
+        git(self.folder, "remote", "set-url", "origin", f"git@local:{self.remote.as_posix()}"), git(self.folder, "config", "core.sshCommand", ssh)
+        pull = "run side.changes", "see side/Pull", 'click "side/Pull"'
+        for number in 1, 2:
+            (other / f"{number}.txt").write_text("one\n", encoding="utf-8")
+            git(other, "add", "--all"), git(other, "commit", "-q", "-m", f"Theirs {number}")
+            git(other, "push", "-q", "origin", "HEAD:refs/heads/trunk")
+            states = self.play_remembering(*pull, *((ASKS, "state", *answer(self.passphrase)) if number == 1 else ()), f"see side/Theirs {number}", "run side.files", f"see side/{number}.txt", "state")
+            self.assertEqual(self.asks(states), [(True, 0), (False, 1)] if number == 1 else [(False, 1)])
+            self.assertTrue((self.folder / f"{number}.txt").exists())
+        self.assert_never_written(states)
+
     def test_wrong_one(self):
         self.prepare(["push"])
         states = self.play_remembering(RUN, ASKS, *answer("not-" + self.passphrase), "until Wrong passphrase", "state", *answer(self.passphrase), ended(1), "state")

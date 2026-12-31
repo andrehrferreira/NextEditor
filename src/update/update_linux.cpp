@@ -324,6 +324,7 @@ void Updates::Restart(App& app) {
     if (!fs::is_regular_file(g_program, problem)) return app.Notify(LogLevel::Error, "Update", PathText(g_program) + " is not there any more");
     if (!OpenProgram("/bin/sh", arguments)) return app.Notify(LogLevel::Error, "Update", "/bin/sh could not be started");
     app.link.leaves = "restart";
+    app.host.reopens = true;
     app.remote.CloseSoon(); // the agent that asked gets its answer first
 }
 

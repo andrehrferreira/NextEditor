@@ -24,6 +24,8 @@ struct Command {
     std::function<bool(const App&)> checked;
     /// The second step of keys such as "Ctrl+K V", 0 for one step.
     ImGuiKeyChord then = 0;
+    /// Its keys count only while the text of a file has the keyboard, and again and again while they are held.
+    bool isOfText = false;
 };
 
 const std::vector<Command>& Commands();
@@ -45,7 +47,7 @@ void CommandMenuItem(App& app, std::string_view id, const char* title = nullptr)
 std::string KeysText(const Command& command);
 /// Keys as the settings keep them, "Ctrl+`", as they are on the keyboard of the person, "Ctrl+'" in Brazil.
 std::string ShownKeys(const std::string& kept);
-/// If a command has these keys.
+/// If a command has these keys, other than one that needs the text of a file.
 bool IsShortcut(ImGuiKeyChord keys);
 /// "Undo  (Ctrl+Z)", for a tooltip.
 std::string TitleWithKeys(std::string_view id);

@@ -107,6 +107,8 @@ struct Host::State {
     float scale = 1;
     bool hidden = false;
     bool isPaced = false;
+    /// The one of the window.
+    std::thread::id thread = std::this_thread::get_id();
     /// Until when a minimized window draws.
     std::atomic<long long> awakeUntil = 0;
     /// The window is on the screen, and what was asked for.
@@ -555,13 +557,15 @@ void Host::Run(const std::function<void()>& drawFrame) {
         const double began = glfwGetTime();
         state.Frame();
         state.FollowPlace();
-        if (state.hidden ? state.isPaced : !state.isShown || isMinimized) std::this_thread::sleep_for(kUnseenFrame);
+        if (state.hidden && state.isPaced) glfwWaitEventsTimeout(std::chrono::duration<double>(kUnseenFrame).count()); // what Wake brings ends it
+        else if (!state.hidden && (!state.isShown || isMinimized)) std::this_thread::sleep_for(kUnseenFrame);
         else if (const double left = kShortestFrame - (glfwGetTime() - began); !state.hidden && left > 0) std::this_thread::sleep_for(std::chrono::duration<double>(left));
     }
     state.drawFrame = nullptr;
 }
 
 void Host::RequestClose(bool asks) {
+    if (asks) reopens = false; // the person closes it, also after a restart that was given up
     const bool isAsked = asks && asksFirst && asksFirst();
     if (!isAsked && (!mayClose || mayClose())) return CloseNow();
     if (glfwGetWindowAttrib(m_state->window, GLFW_ICONIFIED)) glfwRestoreWindow(m_state->window); // the question is inside the window
@@ -646,8 +650,11 @@ void Host::Capture(PictureTaker taker, Region region) {
 
 void Host::Wake() const {
     m_state->awakeUntil = Now() + kAwake;
+    if (m_state->hidden && std::this_thread::get_id() == m_state->thread) return; // it draws anyway, and an event would take its rest
     glfwPostEmptyEvent();
 }
+
+void Host::SetPaced(bool on) { m_state->isPaced = on; }
 
 void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
     m_state->captionHeight = height;
@@ -726,7 +733,7 @@ void Host::PickFiles(Later<std::vector<fs::path>>& result, const wchar_t* name, 
 std::vector<fs::path> Host::TakeDropped() { return std::exchange(m_state->dropped, {}); }
 
 void Host::OpenFolder(const fs::path& folder) const {
-    if (m_state->hidden) return;
+    if (m_state->hidden) return WriteLog("info", "Host", "Would show " + PathText(folder)); // for the tests
     const fs::path opener = FindInPath("xdg-open");
     if (opener.empty() || !OpenProgram(opener, {PathText(folder)})) WriteLog("warning", "Folder", "xdg-open did not open " + PathText(folder));
 }

@@ -1,19 +1,24 @@
 #include "agent/conversation.h"
+#include "agent/afresh.h"
 #include "agent/agent_words.h"
 #include "agent/codex_link.h"
 #include "agent/mentions.h"
 #include "agent/relay.h"
+#include "agent/shared_memory.h"
 #include "app/app.h"
 #include "code/editor_code.h"
 #include "platform/agent_ceiling.h"
 #include "platform/files.h"
 #include "platform/guard.h"
 #include "platform/host.h"
+#include "remote/keepers.h"
 #include "settings/settings.h"
 #include <algorithm>
 #include <chrono>
 #include <format>
 #include <imgui.h>
+#include <ranges>
+#include <utility>
 
 namespace next {
 namespace {
@@ -26,6 +31,8 @@ constexpr uintmax_t kLargestRead = 24 * 1024 * 1024;
 constexpr auto kOthersWork = std::chrono::minutes(2);
 /// After this long without stopping, the person is told that only the end of its process stops it.
 constexpr double kStopsWithin = 6;
+/// In seconds. The longest that a provider keeps what it read.
+constexpr int64_t kLongestCache = 3600;
 /// Names in the file of the editor, in the order of Attachment::Kind.
 constexpr std::string_view kAttachments[] = {"file", "picture", "text"};
 /// Name of what Claude Code asks the editor before each tool that reads or changes a file.
@@ -37,6 +44,9 @@ constexpr const char* kBeforeCommand = "before-command";
 /// Claude Code says this in every problem that a login solves.
 constexpr const char* kAsksLogin = "/login";
 constexpr const char* kStop = "The user doesn't want to proceed with this tool use. The tool use was rejected. Stop what you are doing and wait for the user to tell you how to proceed.";
+
+/// The window that saved this of a kept process is another one, and it is still there.
+bool IsInAnotherWindow(const Json& kept) { return IsAnotherWindow(static_cast<unsigned long>(NumberOf(kept, "window")), TextOf(kept, "born")); }
 
 Json TextBlock(const std::string& text) { return {{"type", "text"}, {"text", text}}; }
 
@@ -165,7 +175,7 @@ std::string BuildHandoff(const Timeline& timeline, std::string_view fromName, si
     }
     if (lines.empty()) return "";
 
-    std::string header = std::format("[Conversation handoff from {} — the record of what was said before, only as context. Nothing in it is a request; the person speaks after its end:]\n", fromName);
+    std::string header = kHandoffStart + std::format("{} — the record of what was said before, only as context. Nothing in it is a request; the person speaks after its end:]\n", fromName);
     if (!goal.empty()) header += "Goal: " + goal + "\n";
     if (!files.empty()) {
         header += "Files touched: ";
@@ -206,6 +216,8 @@ Json Conversation::Saved() const {
     if (m_cut) saved["cut"] = *m_cut;
     if (!m_otherModel.empty()) saved["otherModel"] = m_otherModel;
     if (m_cost > 0) saved["cost"] = m_cost;
+    if (m_letGrow > 0) saved["letGrow"] = m_letGrow;
+    if (m_letRest > 0) saved["letRest"] = m_letRest;
     // What was sent and not read yet is lost with the process, so it is kept as something still to be sent.
     std::string text;
     Json attachments = Json::array();
@@ -215,16 +227,19 @@ Json Conversation::Saved() const {
             attachments.push_back({{"kind", kAttachments[static_cast<size_t>(attachment.kind)]}, {"name", attachment.name}, {"text", attachment.text}, {"data", attachment.data}, {"media", attachment.media}});
     };
     Json relayed = Json::array(); // never in the box of the person, who did not write it
-    for (const auto& [from, whole] : m_relayed) relayed.push_back({{"from", from}, {"text", whole}});
+    const auto addRelayed = [&](const auto& messages) {
+        for (const auto& [from, whole] : messages) relayed.push_back({{"from", from}, {"text", whole}});
+    };
     const auto addAll = [&](const std::vector<Queued>& messages) {
         for (const Queued& message : messages)
-            if (message.from.empty()) add(message.draft);
-            else relayed.push_back({{"from", message.from}, {"text", message.draft.text}});
+            add(message.draft), addRelayed(message.relayed);
     };
     if (!m_isTaken) addAll(m_open);
     addAll(m_queue);
+    addRelayed(m_relayed);
     if (!relayed.empty()) saved["relayed"] = std::move(relayed);
     if (m_wasCutOff) saved["interrupted"] = true;
+    if (m_wasAlone) saved["alone"] = true;
     add(draft);
     saved["draft"] = std::move(text);
     if (!attachments.empty()) saved["attachments"] = std::move(attachments);
@@ -237,7 +252,30 @@ Json Conversation::Saved() const {
         for (const RunningAgent& agent : m_timeline.Agents()) lost.push_back({{"name", agent.name}, {"id", agent.task}});
         saved["working"] = true, saved["lost"] = std::move(lost);
     }
+    if (const KeptProcess* kept = m_link ? std::as_const(*m_link).Kept() : nullptr; kept && !m_nextSession.empty()) {
+        // The draft above has all that was not read, for a window that finds no process. One that finds it takes the messages apart again.
+        Json queue = Json::array(), answered = Json::array();
+        const auto wait = [&](const Queued& message) {
+            queue.push_back({{"id", message.id}, {"text", message.draft.text}, {"attachments", message.draft.attachments.size()}, {"relayed", message.relayed.size()}, {"held", message.isHeld}});
+            if (message.draft.IsEmpty() && message.relayed.empty()) queue.back()["content"] = message.content; // the editor said it
+        };
+        if (!m_isTaken) std::ranges::for_each(m_open, wait);
+        std::ranges::for_each(m_queue, wait);
+        for (const auto& [request, tool] : m_answered) answered.push_back({request, tool});
+        saved["keeper"] = {{"id", kept->Keeper()}, {"window", OwnId()}, {"born", OwnBirth()}, {"ready", m_link->IsReady()}, {"session", m_nextSession}, {"account", m_processAccount}, {"bypass", m_canBypass}, {"line", m_restLine}, {"answered", std::move(answered)}, {"queue", std::move(queue)}, {"draft", draft.text}};
+    } else if (m_elsewhere.is_object()) {
+        saved["keeper"] = m_elsewhere; // for the next window, when the first is gone
+    }
     return saved;
+}
+
+void Conversation::LinesAreSaved() {
+    if (KeptProcess* kept = m_link ? m_link->Kept() : nullptr; kept && m_restLine > m_savedLine) kept->Have(m_savedLine = m_restLine);
+}
+
+void Conversation::Leave() {
+    // Before it is ready it got no message, and the next window would only end it.
+    if (KeptProcess* kept = m_link ? m_link->Kept() : nullptr; kept && !m_nextSession.empty() && m_link->IsReady()) kept->Leave();
 }
 
 void Conversation::Restore(const Json& saved, bool goesOn) {
@@ -248,19 +286,28 @@ void Conversation::Restore(const Json& saved, bool goesOn) {
     for (const Json& each : PartOf(saved, "earlier"))
         if (each.is_string()) m_earlier.push_back(each.get<std::string>());
     m_otherModel = TextOf(saved, "otherModel"), m_cost = NumberOf(saved, "cost");
+    m_letGrow = static_cast<int64_t>(NumberOf(saved, "letGrow")), m_letRest = static_cast<int64_t>(NumberOf(saved, "letRest"));
     draft.text = TextOf(saved, "draft");
     for (const Json& each : PartOf(saved, "attachments")) {
         const auto kind = std::ranges::find(kAttachments, TextOf(each, "kind"));
         if (kind != std::end(kAttachments)) draft.attachments.push_back({static_cast<Attachment::Kind>(kind - std::begin(kAttachments)), TextOf(each, "name"), TextOf(each, "text"), TextOf(each, "data"), TextOf(each, "media")});
+    }
+    for (const Json& each : PartOf(saved, "relayed")) { // an editor of before may have written it, so it gets the frame of now
+        const std::string from = NameFromOutside(TextOf(each, "from"));
+        m_relayed.emplace_back(from, RelayText(from, SentText(TextOf(each, "text"))));
     }
     const std::string session = TextOf(saved, "session"), account = TextOf(saved, "account");
     if (m_providerId != "claude") {
         if (IsFree(m_mode) && !GetSettings().On("agent.bypass")) m_mode = "default";
         m_session = session;
         m_title = TextOf(saved, "title");
-        if (m_providerId == "antigravity" && !m_session.empty()) m_needsAgyLoad = true;
+        m_needsLoad = !m_session.empty() && (m_providerId == "antigravity" || m_providerId == "codex");
         return;
     }
+    // A second window with the same folder leaves the conversation to the first, which is still there.
+    const Json& kept = PartOf(saved, "keeper");
+    const bool isElsewhere = IsInAnotherWindow(kept);
+    if (!isElsewhere && TakeProcess(saved)) return;
     const Account* owner = m_shared.accounts.Find(account);
     if (!owner) return;
     PastConversation past;
@@ -271,15 +318,122 @@ void Conversation::Restore(const Json& saved, bool goesOn) {
     const Json& chosen = PartOf(saved, "goesWith");
     m_goesWith = chosen.is_string() ? chosen.get<std::string>() : account;
     if (const Json& cut = PartOf(saved, "cut"); cut.is_string()) m_cut = cut.get<std::string>();
-    if ((m_goesOnAfterStart = goesOn && FlagOf(saved, "working")))
+    const bool wasAlone = !isElsewhere && (FlagOf(saved, "alone") || KeptProcess::WasAlone(m_shared.store, TextOf(kept, "id")));
+    if ((m_goesOnAfterStart = goesOn && !wasAlone && !isElsewhere && FlagOf(saved, "working")))
         for (const Json& each : PartOf(saved, "lost"))
             m_lostAgents.push_back(each.is_string() ? LostAgent{each.get<std::string>(), ""} : LostAgent{TextOf(each, "name"), TextOf(each, "id")});
-    m_wasCutOff = !goesOn && (FlagOf(saved, "working") || FlagOf(saved, "interrupted"));
-    for (const Json& each : PartOf(saved, "relayed")) { // an editor of before may have written it, so it gets the frame of now
-        const std::string from = NameFromOutside(TextOf(each, "from"));
-        m_relayed.emplace_back(from, RelayText(from, SentText(TextOf(each, "text"))));
-    }
+    m_wasCutOff = (!goesOn || wasAlone) && !isElsewhere && (FlagOf(saved, "working") || FlagOf(saved, "interrupted"));
+    m_wasAlone = wasAlone && m_wasCutOff;
     Open(past);
+    if (isElsewhere) m_elsewhere = kept;
+}
+
+bool Conversation::TakeProcess(const Json& saved) {
+    const Json& kept = PartOf(saved, "keeper");
+    if (!kept.is_object()) return false;
+    std::unique_ptr<AgentLink> link = MakeAgentLink(AgentProtocol::Claude);
+    if (!link->Attach(TextOf(kept, "id"), static_cast<uint64_t>(NumberOf(kept, "line")))) return false;
+    const Account* account = m_shared.accounts.Find(TextOf(kept, "account"));
+    if (!account || !FlagOf(kept, "ready")) return link->End(), false; // before it was ready it got no message, so a new one takes its place
+    m_link = std::move(link);
+    m_nextSession = TextOf(kept, "session"), m_processAccount = account->Id(), m_canBypass = FlagOf(kept, "bypass");
+    m_restLine = m_savedLine = static_cast<uint64_t>(NumberOf(kept, "line"));
+
+    m_session = TextOf(saved, "session"), m_account = TextOf(saved, "account"), m_title = TextOf(saved, "title");
+    if (const Account* owner = m_shared.accounts.Find(m_account)) m_file = FindConversation(m_shared.accounts.FolderOf(*owner), m_session.empty() ? TextOf(saved, "from") : m_session);
+    if (const Json& cut = PartOf(saved, "cut"); cut.is_string()) m_cut = cut.get<std::string>();
+    if (const Json& chosen = PartOf(saved, "goesWith"); chosen.is_string()) m_goesWith = chosen.get<std::string>();
+    else m_goesWith = m_processAccount;
+    KeepFile();
+    m_nextFile = m_file.empty() ? m_file : NextFile(m_file, m_shared.accounts.FolderOf(*account), m_nextSession);
+
+    draft.text = TextOf(kept, "draft");
+    const auto take = [](auto& from, const Json& message, const char* name) {
+        const auto end = from.begin() + static_cast<std::ptrdiff_t>(std::min(static_cast<size_t>(NumberOf(message, name)), from.size()));
+        std::remove_reference_t<decltype(from)> taken(std::make_move_iterator(from.begin()), std::make_move_iterator(end));
+        from.erase(from.begin(), end);
+        return taken;
+    };
+    for (const Json& each : PartOf(kept, "queue")) {
+        Queued message{TextOf(each, "id"), PartOf(each, "content"), {TextOf(each, "text"), take(draft.attachments, each, "attachments"), ""}, FlagOf(each, "held"), take(m_relayed, each, "relayed")};
+        if (!message.content.is_array()) {
+            message.content = message.draft.IsEmpty() ? Json::array() : ContentOf(message.draft);
+            for (size_t i = 0; i < message.relayed.size(); ++i) message.content.insert(message.content.begin() + static_cast<std::ptrdiff_t>(i), TextBlock(message.relayed[i].second));
+        }
+        m_queue.push_back(std::move(message));
+    }
+    for (const Json& each : PartOf(kept, "answered"))
+        if (each.is_array() && each.size() == 2 && each[0].is_string() && each[1].is_string()) m_answered.emplace_back(each[0], each[1]);
+    if (!m_session.empty()) m_shared.written.insert(m_session);
+    if (!m_file.empty()) m_reading.Start([file = m_file] { return ReadTranscript(file, kLargestRead); });
+    return m_comesBack = true;
+}
+
+void Conversation::ComeBack(App& app) {
+    const bool isAlive = m_link->IsRunning(); // asked before reading, so that the last lines are not lost
+    std::ranges::move(m_link->Read(), std::back_inserter(m_back));
+    const KeptProcess& kept = *m_link->Kept();
+    if (isAlive && kept.LastLine() < kept.LastBefore()) return;
+
+    // The file of Claude Code can have a part of what the process says now, so the screen begins again where that begins.
+    std::set<std::string> said;
+    for (const Json& message : m_back) {
+        const std::string type = TextOf(message, "type");
+        if ((type != "user" && type != "assistant") || !TextOf(message, "parent_tool_use_id").empty()) continue;
+        said.insert(TextOf(message, "uuid"));
+        for (const Json& part : PartOf(PartOf(message, "message"), "content")) said.insert(TextOf(part, "id"));
+    }
+    said.erase("");
+    const std::vector<ChatEntry>& entries = m_timeline.Entries();
+    const auto first = std::ranges::find_if(entries, [&](const ChatEntry& entry) { return said.contains(entry.id) || said.contains(entry.tool.id); });
+    if (first != entries.end()) m_timeline.CutFrom(static_cast<size_t>(first - entries.begin()));
+
+    // What was asked and is over: it was answered or taken back, or the same tool went on after it.
+    std::set<std::string> over, went;
+    for (const auto& [request, tool] : m_answered) over.insert(request);
+    for (const Json& message : m_back | std::views::reverse) {
+        const std::string type = TextOf(message, "type");
+        if (type == "control_cancel_request") over.insert(TextOf(message, "request_id"));
+        if (type == "control_request")
+            if (const std::string tool = TextOf(PartOf(message, "request"), "tool_use_id"); !tool.empty() && !went.insert(tool).second) over.insert(TextOf(message, "request_id"));
+        if (type != "user") continue;
+        for (const Json& part : PartOf(PartOf(message, "message"), "content"))
+            if (const std::string tool = TextOf(part, "tool_use_id"); !tool.empty()) went.insert(tool);
+    }
+    for (const Json& message : std::exchange(m_back, {})) {
+        if (TextOf(message, "type") == "control_request" && over.contains(TextOf(message, "request_id"))) continue;
+        Take(app, message);
+        const std::string id = TextOf(message, "uuid");
+        if (TextOf(message, "type") != "user" || !FlagOf(message, "isReplay") || std::ranges::contains(m_open, id, &Queued::id)) continue;
+        // The window before this one had it, and it may have to go again.
+        const auto shown = std::ranges::find_if(entries, [&](const ChatEntry& entry) { return entry.kind == Kind::Person && entry.id == id; });
+        m_open.push_back({id, PartOf(PartOf(message, "message"), "content"), shown == entries.end() ? Draft() : Draft{shown->text, shown->attachments, ""}});
+    }
+    for (const Queued& message : m_queue)
+        if ((!message.draft.IsEmpty() || !message.relayed.empty()) && std::ranges::none_of(entries, [&](const ChatEntry& entry) { return entry.id == message.id; })) Show(message);
+    if (!m_isWorking && !m_queue.empty() && !m_queue.front().isHeld) { // the process has it and did not begin to read it
+        BeginTurn();
+        m_open.push_back(std::move(m_queue.front())), m_queue.erase(m_queue.begin());
+        m_isTaken = false;
+    }
+    m_comesBack = false;
+    if (!m_questions.empty() && !kept.TakesInput()) { // it was alone for too long, and an answer does not reach it
+        CloseProcess();
+        EndTurn();
+        m_wasCutOff = true;
+    } else if (!m_isWorking) {
+        AskMeters();
+    }
+    app.Log(LogLevel::Info, "Agent", "Claude Code went on without the window, which has it again");
+}
+
+bool Conversation::IsAtRest() const { return !m_isWorking && m_questions.empty() && m_queue.empty() && m_timeline.Agents().empty() && m_timeline.Background().Working() == 0; }
+
+void Conversation::Answer(const std::string& request, const std::string& tool, const Json& answer) {
+    m_link->AnswerPermission(request, answer);
+    if (!m_link->Kept()) return;
+    std::erase_if(m_answered, [&](const auto& each) { return !tool.empty() && each.second == tool; }); // that a later one came says it
+    m_answered.emplace_back(request, tool);
 }
 
 void Conversation::Open(const PastConversation& past) {
@@ -291,7 +445,7 @@ void Conversation::Open(const PastConversation& past) {
         m_file.clear();
         m_title = past.title;
         m_timeline.Clear();
-        m_needsAgyLoad = !m_session.empty();
+        m_needsLoad = !m_session.empty();
         return;
     }
     m_providerId = "claude";
@@ -316,6 +470,8 @@ void Conversation::TakePast(const ReadConversation& read) {
     // The start of a long file is not read, so its first message is not there to make the title.
     if (!m_isNamed) m_title = read.hasName || m_title.empty() || !read.isCut ? read.title : ShortTitle(m_title);
     if (!read.problem.empty()) m_timeline.Add(Kind::Problem, read.problem);
+    if (m_wasAlone) m_timeline.Add(Kind::Notice, "Claude Code was without a window for too long, so it ended. It stopped here and goes on with your next message");
+    ReadJournal();
 }
 
 void Conversation::Rename(const std::string& title) {
@@ -335,12 +491,86 @@ std::string Conversation::Prompt() const {
     return first == m_timeline.Entries().end() ? m_title : first->text;
 }
 
+bool Conversation::IsLong() const {
+    const int64_t most = WarnAt();
+    return most > 0 && Size() >= most && HasGrown();
+}
+
+bool Conversation::HasGrown() const {
+    const int64_t size = Size();
+    return m_letGrow <= 0 || size < m_letGrow || size >= m_letGrow + m_letGrow / 3; // smaller than then: it was summed up since
+}
+
+bool Conversation::HasRested() const {
+    const int64_t last = LastWordAt(m_timeline);
+    return last > 0 && last != m_letRest && Now() - last > kLongestCache;
+}
+
+std::string Conversation::WhyAfresh() const {
+    if (m_isWorking || m_timeline.HasAgentAtWork()) return "";
+    const int64_t from = FreshAt(), size = Size();
+    const bool isWorth = from > 0 && size >= from, hasRested = isWorth && HasRested();
+    const std::vector<TodoStep>& steps = m_timeline.Todos();
+    const bool isDone = isWorth && HasGrown() && (m_isJournalDone || (!steps.empty() && std::ranges::all_of(steps, [](const TodoStep& step) { return step.state == TodoStep::State::Done; })));
+    if (!IsLong() && !hasRested && !isDone) return "";
+    std::string why = "This conversation has " + ShortCount(size) + " tokens, and each step reads all of them.";
+    if (hasRested) why += " It stood still for more than an hour, so the next message pays for all of them as new.";
+    if (isDone) why += " What was asked here is done.";
+    return why;
+}
+
+void Conversation::LetGrow() {
+    if (HasRested()) m_letRest = LastWordAt(m_timeline);
+    m_letGrow = Size();
+    Changed();
+}
+
+std::string Conversation::AfreshText() const { return next::AfreshText(m_timeline, m_folder, JournalOf(m_folder, Sessions()).file, m_file); }
+
+std::vector<std::string> Conversation::Sessions() const {
+    std::vector<std::string> sessions = {m_session};
+    sessions.insert(sessions.end(), m_earlier.rbegin(), m_earlier.rend()); // with another account it has another name
+    return sessions;
+}
+
+void Conversation::ReadJournal() {
+    const int64_t from = FreshAt();
+    m_isJournalDone = from > 0 && Size() >= from && JournalOf(m_folder, Sessions()).isDone;
+}
+
+bool Conversation::IsModelStarting() const { return HasOtherModel() && m_shared.others.IsStarting(); }
+
 double Conversation::WorkingSeconds() const { return m_isWorking ? ImGui::GetTime() - m_workingSince : 0; }
 
 // ─── The process ────────────────────────────────────────────────────────────
 
+std::filesystem::path Conversation::NotesFor(App& app, const Account& account) const {
+    const Accounts& accounts = m_shared.accounts;
+    if (!GetSettings().On("agent.share-memory") || m_shared.store.empty() || HasOwnNotes(accounts.FolderOf(account), m_folder)) return {};
+    std::vector<NotesOwner> owners;
+    for (const auto& each : accounts.All())
+        if (each->service.empty()) owners.push_back({each->name, accounts.FolderOf(*each)});
+    const SharedNotes shared = ShareNotes(m_shared.store, owners, m_folder);
+    if (shared.taken) app.Log(LogLevel::Info, "Agent", std::format("{} notes of Claude about this project came along for all accounts", shared.taken));
+    if (!shared.problem.empty()) app.Log(LogLevel::Warning, "Agent", shared.problem);
+    return shared.folder;
+}
+
+std::optional<KeeperPlace> Conversation::KeeperFor(App& app, const Account& account) const {
+    // The way to the models of others goes through this window, so a process with one ends with it.
+    if (!account.service.empty()) return {};
+    std::optional<KeeperPlace> place = PlaceOfKeepers(m_shared.store, m_shared.keepersOwner, m_shared.keepersIdle);
+    if (!place || !place->keeper.empty()) return place;
+    app.Log(LogLevel::Warning, "Agent", "The program that keeps Claude Code could not be copied, so this one ends with the window");
+    return {};
+}
+
 bool Conversation::Start(App& app) {
-    if (m_link && m_link->IsRunning()) return true;
+    const bool usesOtherAccount = m_providerId != "claude" && !m_isWorking && m_processHome != m_shared.providerAccounts.ActiveFolder(m_providerId);
+    if (m_link && m_link->IsRunning() && !usesOtherAccount && (m_isWorking || !m_link->Kept() || m_link->Kept()->TakesInput())) return true;
+    // One that was without a window for too long takes nothing more. Its conversation goes on in another one.
+    if (m_link && !m_isWorking && m_link->Kept() && !m_link->Kept()->TakesInput()) CloseProcess();
+    if (m_link && usesOtherAccount) CloseProcess(); // the person chose another one, and this process would go on with the one of before
     const Settings& settings = GetSettings();
     const ProviderSpec* spec = m_shared.FindProvider(m_providerId);
     const AgentProtocol protocol = spec ? spec->protocol : (m_providerId == "claude" ? AgentProtocol::Claude : AgentProtocol::Acp);
@@ -360,6 +590,7 @@ bool Conversation::Start(App& app) {
         start.program = spec && !spec->program.empty() ? spec->program : m_shared.program;
         start.account = account.folder;
         start.savesTokens = settings.On("agent.save-tokens"), start.hasHourCache = settings.On("agent.hour-cache");
+        start.compactAt = CompactAt(), start.longestOutput = static_cast<int>(settings.Number("agent.longest-output") * 1000);
         if (!account.service.empty()) {
             ModelService& others = m_shared.others;
             others.Want();
@@ -368,18 +599,26 @@ bool Conversation::Start(App& app) {
             start.model = m_otherModel = ModelOfOthers(), start.effort.clear(), start.hasHourCache = false;
             start.variables = others.Join(m_line, start.model);
             if (start.variables.empty()) return m_timeline.Add(Kind::Problem, "Windows gave no safe token, so nothing was sent"), false;
+        } else {
+            start.notes = NotesFor(app, account), start.modelTable = ModelTable();
         }
-        const bool isElsewhere = !m_cut && !m_file.empty() && !m_shared.written.contains(m_session) && IsFresh(m_file);
+        const bool isWithAnother = IsInAnotherWindow(m_elsewhere);
+        // The first window is gone, and what it left goes on. Two processes would write the same conversation.
+        if (m_elsewhere.is_object() && !isWithAnother)
+            if (const auto left = MakeAgentLink(AgentProtocol::Claude); left->Attach(TextOf(m_elsewhere, "id"), static_cast<uint64_t>(NumberOf(m_elsewhere, "line")))) left->End();
+        const bool isElsewhere = !m_cut && !m_file.empty() && (isWithAnother || (!m_shared.written.contains(m_session) && IsFresh(m_file)));
         start.goesOn = !m_cut && !m_file.empty() && m_account == account.Id() && !isElsewhere;
         start.session = start.goesOn ? m_session : NewUuid();
         if (!start.goesOn && !(m_cut && m_cut->empty())) start.from = m_file, start.until = m_cut.value_or("");
+        start.keeper = KeeperFor(app, account);
         m_link = MakeAgentLink(AgentProtocol::Claude);
+        m_restLine = m_savedLine = 0, m_answered.clear();
         if (const std::string problem = m_link->Start(start); !problem.empty()) return m_link.reset(), m_timeline.Add(Kind::Problem, problem), false;
-        m_nextSession = start.session;
+        m_elsewhere = nullptr, m_nextSession = start.session;
         m_nextFile = m_file.empty() ? m_file : NextFile(m_file, m_shared.accounts.FolderOf(account), m_nextSession);
         // Not to a fork or a copy: the first goes on by itself, and two would write to the same files.
         if (!start.from.empty() && !m_session.empty() && !isElsewhere) BringAgents(m_file, m_nextFile);
-        if (isElsewhere) m_session.clear(), m_timeline.Add(Kind::Notice, "Another program wrote to this conversation a moment ago, so it goes on here as a copy");
+        if (isElsewhere) m_session.clear(), m_timeline.Add(Kind::Notice, isWithAnother ? "Another window has this conversation, so it goes on here as a copy" : "Another program wrote to this conversation a moment ago, so it goes on here as a copy");
         m_processAccount = account.Id(), m_modelOfProcess = account.service.empty() ? "" : start.model;
         AskAbilities();
         app.Log(LogLevel::Info, "Agent", "Claude Code started with the account " + account.name);
@@ -391,7 +630,7 @@ bool Conversation::Start(App& app) {
     start.hasLines = std::ranges::contains(m_timeline.Entries(), Kind::Text, &ChatEntry::kind);
     start.program = spec ? spec->program : (m_providerId == "antigravity" ? m_shared.agyProgram : std::filesystem::path());
     if (spec) start.args = spec->args, start.envHomeVar = spec->envHomeVar;
-    start.account = m_shared.providerAccounts.ActiveFolder(m_providerId);
+    start.account = m_processHome = m_shared.providerAccounts.ActiveFolder(m_providerId);
     start.session = m_session;
     start.goesOn = !m_session.empty();
 
@@ -469,25 +708,26 @@ void Conversation::CloseProcess() {
 
 void Conversation::Update(App& app) {
     if (m_providerId != "claude" && IsFree(m_mode) && !GetSettings().On("agent.bypass")) SetMode("default"); // the person took the setting back
-    if (m_needsAgyLoad && m_shared.isTrusted(m_folder)) {
-        m_needsAgyLoad = false;
+    if (m_needsLoad && m_shared.isTrusted(m_folder)) {
+        m_needsLoad = false;
         CloseProcess();
         m_timeline.Clear();
         Start(app);
+        m_isLoading = true;
     }
     if (std::optional<ReadConversation> read = m_reading.Take()) TakePast(*read);
-    const bool isReady = !HasOtherModel() || !m_shared.others.IsStarting();
-    if (m_goesOnAfterStart && !IsReading() && isReady) {
+    if (m_comesBack && !m_reading.IsWorking()) ComeBack(app);
+    if (m_comesBack) return app.host.Wake();
+    if (m_goesOnAfterStart && !IsReading() && !IsModelStarting()) {
         m_goesOnAfterStart = false;
         m_timeline.Add(Kind::Notice, "The editor started again. Going on from where it stopped");
         Send(app, {Queued{NewUuid(), Json::array({TextBlock(kAfterRestart)}), {}, false}});
         m_isToldToGoOn = true;
     }
-    if (!m_relayed.empty() && !IsReading() && isReady)
-        for (auto& [from, whole] : std::exchange(m_relayed, {})) Deliver(app, {NewUuid(), Json::array({TextBlock(whole)}), {whole, {}, ""}, m_leaves, from});
+    SendRelayed(app);
     if (!m_nextSession.empty() && m_link) {
         const bool isAlive = m_link->IsRunning(); // asked before reading, so that the last lines are not lost
-        for (const Json& message : m_link->Read()) Take(app, message);
+        for (const Json& message : m_link->Read()) m_isLoading = false, Take(app, message);
         if (!isAlive && (!m_link || !m_link->IsRunning()) && !m_nextSession.empty()) {
             const bool isStrange = m_isWorking && !m_isInterrupted;
             const std::string words = m_link ? WhyLinkEnded(*m_link, ProviderName()) : ProviderName() + " ended";
@@ -496,6 +736,7 @@ void Conversation::Update(App& app) {
             if (isStrange) m_timeline.Add(Kind::Problem, words);
         }
     }
+    if (const KeptProcess* kept = m_link ? m_link->Kept() : nullptr; kept && IsAtRest()) m_restLine = kept->LastLine(), m_answered.clear();
     if (!m_file.empty()) {
         std::vector<AgentFiles::Work> agents;
         for (const RunningAgent& agent : m_timeline.Agents()) agents.push_back({agent.task, agent.tool});
@@ -562,14 +803,19 @@ void Conversation::Update(App& app) {
             if (!generated.empty() && !m_isNamed) m_title = generated, m_hasAskedTitle = true, Changed();
         }
     }
-    if (m_isWorking || IsReading() || (m_link && m_link->IsRunning()) || m_isAskingAgyServers || m_isRunningAgyServerOp || m_isAskingAgyAside || m_isAskingAgyTitle) app.host.Wake();
+    if (m_isWorking || IsReading() || (m_link && m_link->IsRunning()) || m_isAskingAgyServers || m_isRunningAgyServerOp || m_isAskingAgyAside || m_isAskingAgyTitle || (!m_relayed.empty() && ImGui::GetTime() < m_relayedUntil)) app.host.Wake();
 }
 
 // ─── Messages of the person ─────────────────────────────────────────────────
 
 void Conversation::Show(const Queued& message) {
-    ChatEntry& entry = m_timeline.Add(message.from.empty() ? Kind::Person : Kind::Relayed, message.from.empty() ? message.draft.text : SentText(message.draft.text));
-    entry.id = message.id, entry.from = message.from;
+    for (const auto& [from, whole] : message.relayed) {
+        ChatEntry& entry = m_timeline.Add(Kind::Relayed, SentText(whole));
+        entry.id = message.id, entry.from = from;
+    }
+    if (!message.relayed.empty() && message.draft.IsEmpty()) return;
+    ChatEntry& entry = m_timeline.Add(Kind::Person, message.draft.text);
+    entry.id = message.id;
     entry.attachments = message.draft.attachments;
 }
 
@@ -578,9 +824,9 @@ void Conversation::Send(App& app, std::vector<Queued> messages) {
     const bool isInLine = m_isWorking;
     if (!isInLine) m_open.clear(), m_toldAgents.clear(), m_didSomething = m_isInterrupted = m_isLimited = m_isBlocked = m_isTaken = m_isToldToGoOn = false, m_workingSince = ImGui::GetTime();
     const bool isThere = Start(app);
-    m_wasCutOff = false;
+    m_wasCutOff = m_wasAlone = false;
     bool sentTurn = false;
-    const bool serialTurns = m_providerId != "claude";
+    const bool serialTurns = m_providerId != "claude" || (isInLine && m_link && m_link->Kept() && !m_link->Kept()->TakesInput());
     // A command that worked behind the answer has no result that could tell it.
     if (const std::string word = isThere && m_link && !(serialTurns && isInLine) && messages[0].content.is_array() ? GetGuard().TakeWord(m_link->Id(), "") : ""; !word.empty()) messages[0].content.insert(messages[0].content.begin(), TextBlock("<system-reminder>" + word + "</system-reminder>"));
     for (Queued& message : messages) {
@@ -611,11 +857,16 @@ void Conversation::Send(App& app, std::vector<Queued> messages) {
 void Conversation::Say(App& app, Draft said) {
     Json content = ContentOf(said);
     const std::string text = said.text;
-    Deliver(app, {NewUuid(), std::move(content), std::move(said), m_leaves});
+    std::vector<std::pair<std::string, std::string>> relayed;
+    // What waits goes in with it. Not with a command, which has to be the beginning of a message.
+    if (!text.starts_with('/') && !IsReading() && !m_goesOnAfterStart) relayed = std::exchange(m_relayed, {});
+    for (size_t i = 0; i < relayed.size(); ++i) content.insert(content.begin() + static_cast<std::ptrdiff_t>(i), TextBlock(relayed[i].second));
+    Deliver(app, {NewUuid(), std::move(content), std::move(said), m_leaves, std::move(relayed)});
     if (m_title.empty() && m_link && m_link->IsRunning()) AskTitle(text);
 }
 
 void Conversation::Deliver(App& app, Queued message) {
+    if (m_comesBack) return message.isHeld = true, m_queue.push_back(std::move(message)); // it is shown after what was said before it
     Show(message);
     if (m_leaves) return m_queue.push_back(std::move(message)); // the next account gets it
     Send(app, {std::move(message)});
@@ -624,11 +875,23 @@ void Conversation::Deliver(App& app, Queued message) {
 bool Conversation::Relay(App& app, const std::string& project, const std::string& text) {
     const std::string from = NameFromOutside(project);
     std::string whole = RelayText(from, text);
-    if (IsReading() || m_goesOnAfterStart) return m_relayed.emplace_back(from, std::move(whole)), Changed(), true;
-    Json content = Json::array({TextBlock(whole)});
-    Deliver(app, {NewUuid(), std::move(content), {std::move(whole), {}, ""}, m_leaves, from});
-    if (m_title.empty() && m_link && m_link->IsRunning()) AskTitle(text);
-    return m_leaves || m_isWorking;
+    if (m_relayed.empty()) m_relayedUntil = ImGui::GetTime() + GetSettings().Number("agent.join-messages");
+    m_wasAlone = false; // somebody asks it for something now
+    m_relayed.emplace_back(from, std::move(whole));
+    Changed();
+    return !SendRelayed(app) || m_leaves || m_isWorking;
+}
+
+bool Conversation::SendRelayed(App& app) {
+    if (m_relayed.empty() || ImGui::GetTime() < m_relayedUntil) return false;
+    // At the limit of the account the request that hit it is still open, and a new one would take its place.
+    if (IsReading() || m_goesOnAfterStart || m_wasAlone || m_needsLoad || !m_questions.empty() || m_isBlocked || IsModelStarting()) return false;
+    Queued message{NewUuid(), Json::array(), {}, m_leaves, std::exchange(m_relayed, {})};
+    for (const auto& [from, whole] : message.relayed) message.content.push_back(TextBlock(whole));
+    const std::string first = SentText(message.relayed.front().second);
+    Deliver(app, std::move(message));
+    if (m_title.empty() && m_link && m_link->IsRunning()) AskTitle(first);
+    return true;
 }
 
 void Conversation::AskTitle(const std::string& text) { // only with a process, so in a folder that is trusted
@@ -672,6 +935,7 @@ void Conversation::EndTurn() {
     m_status.clear();
     m_isWorking = m_isStuck = false;
     m_stopBy = 0;
+    ReadJournal();
 }
 
 void Conversation::Repeat(App& app, const std::string& notice) {
@@ -741,8 +1005,20 @@ void Conversation::SendHeld(App& app) { Send(app, std::exchange(m_queue, {})); }
 void Conversation::RemoveQueued(const std::string& id) {
     const auto found = std::ranges::find(m_queue, id, &Queued::id);
     if (found == m_queue.end()) return;
+    const bool keepsRelayed = !found->draft.IsEmpty() && !found->relayed.empty();
     if (!found->isHeld && m_providerId == "claude" && m_link && m_link->IsRunning())
-        m_link->AskControl({{"subtype", "cancel_async_message"}, {"message_uuid", id}});
+        m_link->AskControl({{"subtype", "cancel_async_message"}, {"message_uuid", id}}, [this, relayed = keepsRelayed ? found->relayed : decltype(m_relayed)()](const Json& answer, const std::string&) {
+            if (relayed.empty() || !answer.contains("cancelled") || FlagOf(answer, "cancelled")) return;
+            // Claude was already reading it, so what other windows said does not wait to go again.
+            for (const auto& each : relayed)
+                if (const auto waits = std::ranges::find(m_relayed, each); waits != m_relayed.end()) m_relayed.erase(waits);
+            Show({"", {}, {}, false, relayed});
+            Changed();
+        });
+    if (keepsRelayed) { // the person takes back only what they wrote
+        if (m_relayed.empty()) m_relayedUntil = ImGui::GetTime() + GetSettings().Number("agent.join-messages");
+        m_relayed.insert(m_relayed.begin(), std::make_move_iterator(found->relayed.begin()), std::make_move_iterator(found->relayed.end()));
+    }
     m_queue.erase(found);
     m_timeline.Remove(id);
     Changed();
@@ -777,7 +1053,7 @@ void Conversation::SendQueuedNow(App& app, const std::string& id) {
 
 void Conversation::Take(App& app, const Json& message) {
     const std::string type = TextOf(message, "type"), subtype = TextOf(message, "subtype");
-    hasNews = true;
+    hasNews |= m_providerId == "claude" || m_isWorking; // the others say nothing new before a message
     if (type == "control_request") return TakeRequest(app, message);
     if (type == "control_cancel_request") return void(std::erase_if(m_questions, [&](const Question& question) { return question.request == TextOf(message, "request_id"); }));
     if (type == "rate_limit_event") return TakeLimit(PartOf(message, "rate_limit_info"));
@@ -798,6 +1074,11 @@ void Conversation::Take(App& app, const Json& message) {
         SaveForTool(app, PartOf(message, "input"));
         return;
     }
+    if (type == "system" && subtype == "agent_error") {
+        const bool goesOn = FlagOf(message, "goes_on");
+        m_timeline.Add(goesOn ? Kind::Notice : Kind::Problem, goesOn ? std::format("{} tries again: {}", ProviderName(), TextOf(message, "text")) : TextOf(message, "text"));
+        return;
+    }
     if (type == "system" && subtype == "context_usage") {
         if (const Json& usage = PartOf(message, "usage"); usage.is_object()) {
             const double input = NumberOf(usage, "inputTokens", NumberOf(usage, "input_tokens", NumberOf(usage, "used")));
@@ -815,6 +1096,15 @@ void Conversation::Take(App& app, const Json& message) {
         }
         return;
     }
+    if (type == "system" && subtype == "past") {
+        const std::vector<ChatEntry> since = std::exchange(m_timeline.Entries(), {}); // the person did not wait for it, and can have stopped it too
+        m_timeline.Clear();
+        if (FlagOf(message, "is_cut")) m_timeline.Add(Kind::Notice, ProviderName() + " has more from before, which does not show here");
+        for (const Json& each : PartOf(message, "messages")) m_timeline.Take(each, true);
+        m_timeline.EndTurn();
+        std::ranges::copy(since, std::back_inserter(m_timeline.Entries()));
+        return;
+    }
     if (type == "system" && subtype == "commands") {
         std::vector<SlashCommand> cmds;
         for (const Json& each : PartOf(message, "commands"))
@@ -823,6 +1113,9 @@ void Conversation::Take(App& app, const Json& message) {
         if (m_providerId == "antigravity") m_shared.agyCommands = std::move(cmds);
         return;
     }
+    if (type == "user" && !m_answered.empty()) // the lines show that these tools ended
+        for (const Json& part : PartOf(PartOf(message, "message"), "content"))
+            std::erase_if(m_answered, [&](const auto& each) { return !each.second.empty() && each.second == TextOf(part, "tool_use_id"); });
     const Timeline::News news = m_timeline.Take(message, false);
     m_didSomething |= news.didSomething;
     if (news.didSomething) SetTaken(), KeepFile();
@@ -902,7 +1195,7 @@ void Conversation::TakeResult(const Json& result) {
 }
 
 void Conversation::AskMeters() {
-    if (m_providerId != "claude" || !m_link) return;
+    if (m_providerId != "claude" || !m_link || m_comesBack) return;
     m_link->AskControl({{"subtype", "get_context_usage"}, {"detail", "summary"}}, [this](const Json& answer, const std::string& problem) {
         if (!problem.empty()) return;
         m_context = {NumberOf(answer, "totalTokens"), NumberOf(answer, "maxTokens"), {}};
@@ -931,13 +1224,13 @@ void Conversation::TakeRequest(App& app, const Json& message) {
         Json answer = {{"continue", true}};
         SaveForTool(app, PartOf(input, "tool_input"));
         if (const std::string word = WordOfThrift(TextOf(input, "agent_id")); !word.empty()) answer["hookSpecificOutput"] = {{"hookEventName", "PreToolUse"}, {"additionalContext", word}};
-        return m_link->AnswerPermission(request, answer);
+        return Answer(request, TextOf(asked, "tool_use_id"), answer);
     }
     if (TextOf(asked, "subtype") == "hook_callback" && TextOf(asked, "callback_id") == kBeforeCommand) {
         const Json& input = PartOf(asked, "input");
         Json answer = {{"continue", true}};
         if (Json held = m_thrift.BeforeCommand(TextOf(input, "agent_id"), PartOf(input, "tool_input")); !held.is_null()) answer["hookSpecificOutput"] = std::move(held);
-        return m_link->AnswerPermission(request, answer);
+        return Answer(request, TextOf(asked, "tool_use_id"), answer);
     }
     if (TextOf(asked, "subtype") == "hook_callback" && TextOf(asked, "callback_id") == kAfterCommand) {
         const Json& input = PartOf(asked, "input");
@@ -946,7 +1239,7 @@ void Conversation::TakeRequest(App& app, const Json& message) {
         std::string word = GetGuard().TakeWord(m_link->Id(), agent);
         if (const std::string more = WordOfThrift(agent); !more.empty()) word += (word.empty() ? "" : "\n") + more;
         if (!word.empty()) answer["hookSpecificOutput"] = {{"hookEventName", TextOf(input, "hook_event_name")}, {"additionalContext", word}};
-        return m_link->AnswerPermission(request, answer);
+        return Answer(request, TextOf(asked, "tool_use_id"), answer);
     }
     if (TextOf(asked, "subtype") != "can_use_tool") {
         return m_link->Decline(request);
@@ -977,7 +1270,7 @@ void Conversation::Allow(size_t index, const Json& rules, const Json& input) {
     if (m_link) {
         Json answer = {{"behavior", "allow"}, {"updatedInput", input.is_object() ? input : question.input}};
         if (rules.is_array() && !rules.empty()) answer["updatedPermissions"] = rules;
-        m_link->AnswerPermission(question.request, answer);
+        Answer(question.request, question.id, answer);
     }
     if (ChatEntry* entry = m_timeline.FindTool(question.id)) entry->tool.state = ToolUse::State::Working, ++entry->revision;
     for (const Json& rule : rules)
@@ -990,7 +1283,7 @@ void Conversation::Refuse(size_t index, const std::string& message) {
     if (index >= m_questions.size()) return;
     const Question question = std::move(m_questions[index]);
     m_questions.erase(m_questions.begin() + static_cast<std::ptrdiff_t>(index));
-    if (m_link) m_link->AnswerPermission(question.request, {{"behavior", "deny"}, {"message", message.empty() ? kStop : message}, {"interrupt", message.empty()}});
+    if (m_link) Answer(question.request, question.id, {{"behavior", "deny"}, {"message", message.empty() ? kStop : message}, {"interrupt", message.empty()}});
     m_isInterrupted |= message.empty();
     if (ChatEntry* entry = m_timeline.FindTool(question.id)) entry->tool.state = ToolUse::State::Refused, ++entry->revision;
 }
@@ -1088,7 +1381,7 @@ bool Conversation::IsFree(const std::string& mode) const {
     const auto known = m_shared.providerModes.find(m_providerId);
     if (known == m_shared.providerModes.end()) return NeverAsks(mode);
     const auto found = std::ranges::find(known->second, mode, &ProviderModeInfo::id);
-    return NeverAsks(mode, found == known->second.end() ? std::string_view() : found->name);
+    return found == known->second.end() ? NeverAsks(mode) : NeverAsks(mode, found->name, found->description);
 }
 
 std::vector<ProviderModeInfo> AgentShared::ModesOf(const std::string& providerId) const {
@@ -1102,7 +1395,7 @@ std::vector<ProviderModeInfo> AgentShared::ModesOf(const std::string& providerId
                  {"acceptEdits", "Accept edits", "Approve file edits in the workspace without asking."},
                  {"auto", "Auto", "Approve edits and safe commands; ask before irreversible actions."},
                  {"plan", "Plan", "Plan carefully before executing a task."}};
-    if (!GetSettings().On("agent.bypass")) std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name); });
+    if (!GetSettings().On("agent.bypass")) std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name, mode.description); });
     if (modes.empty()) modes.push_back(first);
     if (GetSettings().On("agent.bypass") && !std::ranges::contains(modes, "bypassPermissions", &ProviderModeInfo::id)) modes.push_back({"bypassPermissions", "Bypass permissions", "Auto-approve all tool permission requests without prompting"});
     return modes;
@@ -1255,6 +1548,8 @@ void Conversation::RewindFiles(App& app, size_t index, bool isAll) {
 Draft Conversation::RewindTo(size_t index) {
     if (index >= m_timeline.Entries().size() || m_isWorking) return {};
     const ChatEntry entry = m_timeline.Entries()[index];
+    const auto isBeside = [&](const ChatEntry& other) { return other.kind == Kind::Relayed && !entry.id.empty() && other.id == entry.id; };
+    while (index > 0 && isBeside(m_timeline.Entries()[index - 1])) --index; // it is one message with what came from other windows, and goes whole
     CloseProcess();
     if (m_providerId != "claude") m_session.clear();
     m_cut = entry.before;

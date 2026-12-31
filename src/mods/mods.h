@@ -124,9 +124,6 @@ public:
     ModAgents agents;
 
 private:
-    /// What is open now, to tell the mods when it changes.
-    struct Seen;
-
     void Look(App& app);
     void Load(App& app, Mod& mod);
     void Unload(App& app, Mod& mod);
@@ -146,8 +143,7 @@ private:
 
     App* m_app = nullptr;
     PluginPermissions m_permissions;
-    std::unique_ptr<Seen> m_seen;
-    std::vector<std::string> m_saved;
+    EditorEvents m_events;
     double m_nextLook = 0;
     bool m_isFirstLook = true;
     std::string m_pythonProblem;

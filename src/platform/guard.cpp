@@ -172,10 +172,12 @@ private:
 /// What all the windows see. Windows fills it with zeros for the first one.
 struct Board {
     struct Entry {
-        /// The window and the Claude Code of the program, 0 when nobody knows them any more.
-        DWORD window, agent;
+        /// Who started the Claude Code of the program, a window or a keeper, and that Claude Code. 0 when nobody knows them any more.
+        DWORD parent, agent;
         double at;
         bool stays;
+        /// The conversation itself knows it. This is here and not in its window, because the next one after a restart must not say it again.
+        bool isTold;
         std::array<char, 700> text, word;
     };
     std::atomic<DWORD> isSlow, count, closed;
@@ -259,7 +261,7 @@ struct Guard::State {
         const DWORD count = board->count, most = static_cast<DWORD>(board->entries.size());
         return std::max<DWORD>(from, count > most ? count - most : 0);
     }
-    const Board::Entry& At(DWORD number) const { return board->entries[number % board->entries.size()]; }
+    Board::Entry& At(DWORD number) const { return board->entries[number % board->entries.size()]; }
 };
 
 void Guard::State::Run() {
@@ -333,7 +335,7 @@ void Guard::State::End(const GuardStep& step, const GuardLook& look) {
 void Guard::State::Post(bool stays, const std::string& text, const GuardProgram& agent, const std::string& word) {
     const DWORD number = board->count;
     Board::Entry& entry = board->entries[number % board->entries.size()];
-    entry.window = agent.parent, entry.agent = agent.id, entry.at = Now(), entry.stays = stays;
+    entry.parent = agent.parent, entry.agent = agent.id, entry.at = Now(), entry.stays = stays, entry.isTold = false;
     Put(entry.text, text), Put(entry.word, word);
     board->count = number + 1; // the others read it only now
 }
@@ -344,7 +346,7 @@ Guard::~Guard() { Close(); }
 void Guard::Open(const std::string& name, const GuardLimits& limits, std::unique_ptr<GuardSenses> senses, std::function<void(std::string_view)> write) {
     auto state = std::make_unique<State>();
     // The number changes with the form of the board, so that windows of two builds never read what they do not know.
-    const std::wstring shared = L"Local\\NextEditor-guard1-" + std::wstring(name.begin(), name.end());
+    const std::wstring shared = L"Local\\NextEditor-guard2-" + std::wstring(name.begin(), name.end());
     state->memory = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Board), shared.c_str());
     state->board = state->memory ? static_cast<Board*>(MapViewOfFile(state->memory, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Board))) : nullptr;
     state->turn = CreateMutexW(nullptr, FALSE, (shared + L"-turn").c_str());
@@ -398,10 +400,14 @@ void Guard::CloseNotices() {
 std::string Guard::TakeWord(unsigned long agent, const std::string& who) {
     std::string words;
     if (!m_state || !agent) return words;
+    // The one that started it stays the same when a window takes it from its keeper, and another program with its number has another one.
+    const Opened program(agent, 0);
+    const unsigned long parent = program.Get() ? ParentOf(program.Get()) : 0;
+    if (!parent) return words;
     for (DWORD each = m_state->First(0); each < m_state->board->count; ++each) {
-        const Board::Entry& entry = m_state->At(each);
-        if (entry.agent != agent || entry.window != GetCurrentProcessId() || (!who.empty() && Now() - entry.at > kToldFor)) continue;
-        if (m_state->told.emplace(each, who).second) words += (words.empty() ? "" : "\n") + std::string(entry.word.data());
+        Board::Entry& entry = m_state->At(each);
+        if (entry.agent != agent || entry.parent != parent || (!who.empty() && Now() - entry.at > kToldFor)) continue;
+        if (who.empty() ? !std::exchange(entry.isTold, true) : m_state->told.emplace(each, who).second) words += (words.empty() ? "" : "\n") + std::string(entry.word.data());
     }
     return words;
 }

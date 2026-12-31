@@ -1,5 +1,6 @@
 #include "nexthost/services/services.h"
 #include "nexthost/services/project_files.h"
+#include "nexthost/services/replies.h"
 #include "platform/files.h"
 #include "platform/secrets.h"
 #include <algorithm>
@@ -23,10 +24,7 @@ double Steady() { return std::chrono::duration<double>(std::chrono::steady_clock
 /// The words of a service, without what looks like a secret and not longer than a person reads.
 std::string Readable(const std::string& reason) {
     std::string text = HideSecrets(reason);
-    if (text.size() <= kLongestReason) return text;
-    size_t end = kLongestReason;
-    while (end && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end; // not in the middle of a letter
-    return text.substr(0, end) + "...";
+    return text.size() <= kLongestReason ? text : CutText(text, kLongestReason) + "...";
 }
 
 /// Everything that waits for the network: the request, what its answer means, and the files that it only gave the address of.
@@ -58,11 +56,12 @@ void Services::Open(HostBase& host) {
         .send = [this, &host](const Service& service, WebRequest request, std::function<void(Outcome)> done) { Send(host, service, std::move(request), std::move(done)); },
         .keep = [this, &host] { Write(host); },
         .picture = [](const Job& job, const std::string& from) { return ReadPicture(job.project, from); },
+        .texts = [](const Job& job) { return ReadTexts(job.project, job.from, kMostText); },
         .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, static_cast<int>(job.files.size()) + 1, bytes); },
         .tell = [this, &host](const char* kind, const std::string& text, const Service& service, const Job* job) { Tell(host, kind, text, service, job); }});
     Resume(host);
     m_version = Now() * 1000; // of another life of the host than any before
-    m_board = Board();
+    m_board = Board(), m_asksVersion = m_version;
 }
 
 void Services::TakeStandIns(const std::filesystem::path& file) {
@@ -156,6 +155,7 @@ void Services::Update(HostBase& host) {
     for (const std::function<void()>& each : arrived) each();
     m_jobs->Update();
     LookAtCredits(host);
+    if (Json asks = Questions(); asks != m_asks) m_asks = std::move(asks), ++m_asksVersion;
     if (Json board = Board(); board != m_board) m_board = std::move(board), ++m_version;
     Write(host);
 }

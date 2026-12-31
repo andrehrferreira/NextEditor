@@ -5,12 +5,12 @@ namespace next::services {
 
 const std::vector<KindWords>& Kinds() {
     static const std::vector<KindWords> all = {
-        {Kind::Image, "image", "Images", {"openai", "higgsfield", "router"}},
-        {Kind::Model3d, "model-3d", "3D", {"meshy", "higgsfield", "tripo", "hitem3d"}},
-        {Kind::Speech, "speech", "Speech", {"elevenlabs"}},
-        {Kind::Sound, "sound", "Sounds", {"elevenlabs"}},
-        {Kind::Chat, "chat", "Opinion of another model", {"router", "openrouter", "kimi"}},
-        {Kind::Judge, "judge", "Small decisions", {"jev"}},
+        {Kind::Image, "image", "Images", {"openai", "higgsfield", "router"}, "picture", "pictures", 20},
+        {Kind::Model3d, "model-3d", "3D", {"meshy", "higgsfield", "tripo", "hitem3d"}, "3D model", "3D models", 5},
+        {Kind::Speech, "speech", "Speech", {"elevenlabs"}, "recording", "recordings", 30},
+        {Kind::Sound, "sound", "Sounds", {"elevenlabs"}, "sound", "sounds", 30},
+        {Kind::Chat, "chat", "Opinion of another model", {"router", "openrouter", "kimi"}, "answer", "answers", 0, 20},
+        {Kind::Judge, "judge", "Small decisions", {"jev"}, "decision", "decisions", 0, 200},
     };
     return all;
 }
@@ -19,16 +19,16 @@ const KindWords& WordsOf(Kind kind) { return *std::ranges::find(Kinds(), kind, &
 
 std::vector<Service> KnownServices() {
     return {
-        {.id = "openai", .name = "GPT", .kinds = {Kind::Image}},
+        OpenAi(),
         {.id = "higgsfield", .name = "Higgsfield", .kinds = {Kind::Image, Kind::Model3d}},
         LocalRouter(),
-        {.id = "meshy", .name = "Meshy", .kinds = {Kind::Model3d}},
-        {.id = "tripo", .name = "Tripo", .kinds = {Kind::Model3d}},
+        Meshy(),
+        Tripo(),
         {.id = "hitem3d", .name = "Hitem3D", .kinds = {Kind::Model3d}},
-        {.id = "elevenlabs", .name = "ElevenLabs", .kinds = {Kind::Speech, Kind::Sound}},
-        {.id = "openrouter", .name = "OpenRouter", .kinds = {Kind::Chat}, .addresses = {"https://openrouter.ai/api/"}},
-        {.id = "kimi", .name = "Kimi", .kinds = {Kind::Chat}},
-        {.id = "jev", .name = "Jev", .kinds = {Kind::Judge}},
+        ElevenLabs(),
+        OpenRouter(),
+        Kimi(),
+        Jev(),
     };
 }
 

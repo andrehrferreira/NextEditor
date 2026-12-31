@@ -56,6 +56,11 @@ class MessageTest(AgentTest):
         self.other.mkdir()
         (self.other / "notes.txt").write_text("one\n", encoding="utf-8")
         self.trust(self.folder, self.other)
+        self.join(0)
+
+    def join(self, seconds):
+        """How long a message waits for others."""
+        (self.store / "settings.json").write_text(json.dumps({"agent.join-messages": seconds}), encoding="utf-8")
 
     def trust(self, *folders):
         self.settle({"trusted": [folder.as_posix() for folder in folders]})
@@ -229,6 +234,107 @@ class SendTest(MessageTest):
         done = self.panel(*say("do m"), ASKS, 'click "Yes"', ENDS)[-1]
         self.assertEqual(done["agentSteps"], ["mcp__nexteditor__send_message done"])
         self.has_message(said["agentSession"], GO_ON)
+
+
+class JoinTest(MessageTest):
+    """Each message that goes in alone makes the conversation read all of itself again."""
+    def setUp(self):
+        super().setUp()
+        self.join(20)
+
+    def records(self, session):
+        """The texts of each message of the file that came from outside or from the person."""
+        file = next((self.home / ".claude").glob(f"projects/*/{session}.jsonl"))
+        records = [json.loads(line) for line in file.read_text(encoding="utf-8").split("\n") if line]
+        return [[part["text"] for part in record["message"]["content"] if part["type"] == "text"] for record in records if record["type"] == "user"]
+
+    def record_with(self, session, text):
+        self.has_message(session, text)
+        return next(record for record in self.records(session) if any(text in part for part in record))
+
+    def test_messages_that_come_one_after_the_other_are_one(self):
+        session = self.say_there("say Marks.", ENDS)["agentSession"]
+        here, there = self.window(self.folder), self.window(self.other)
+        for text in ("say first", "say second"):
+            self.assertIn("It waits up to 20 s there", here.send_message(folder=str(self.other), text=text)["state"])
+        record = self.record_with(session, "say first")
+        self.assertEqual([each.startswith("Another Claude session sent this") for each in record], [True, True])
+        self.assertIn("say second", record[1])
+        wait_until(lambda: self.state(here) == "idle")
+        there.close()
+        wait_until(lambda: there.process not in nexteditor.processes())
+        lines = self.there('until "agentLines":["person', "wait 5")["agentLines"]
+        self.assertEqual([line for line in lines if line.startswith("relayed")], ["relayed: say first", "relayed: say second"])
+
+    def test_what_waits_goes_in_when_the_person_writes_and_not_with_a_command(self):
+        self.join(600)
+        session = self.say_there("say Marks.", ENDS)["agentSession"]
+        here = self.window(self.folder)
+        there = self.window(self.other, *OPEN, 'until "agentRelayed":1', *say("/review it"), "wait 60", ENDS, *say("say mine"))
+        here.send_message(folder=str(self.other), text="say theirs")
+        record = self.record_with(session, "say mine")
+        self.assertIn("say theirs", record[0])
+        self.assertEqual(record[-1], "say mine")
+        self.assertEqual([each for each in self.records(session) if "/review it" in each and len(each) > 1 and "say theirs" in each[0]], [])
+        self.has_message(session, "/review it")
+        wait_until(lambda: self.state(here) == "idle")
+        there.close()
+        wait_until(lambda: there.process not in nexteditor.processes())
+        lines = self.there('until "agentLines":["person', "wait 5")["agentLines"]
+        self.assertEqual([line for line in lines if "mine" in line or "theirs" in line][:2], ["relayed: say theirs", "person: say mine"])
+
+    def test_message_taken_back_leaves_what_came_from_outside_once(self):
+        self.join(600)
+        (self.other / "t").write_text("say begun|pause 20|say end", encoding="utf-8")
+        for words, waits in ("say mine", True), ("say too late", False):  # the second was read at that moment
+            with self.subTest(words):
+                self.forget()
+                here = self.window(self.folder)
+                there = self.window(self.other, *OPEN, *say("do t"), 'until "agentRelayed":1', *say(words), 'until "agentQueue":1', "wait 5", 'click "Edit queued message"', "wait 5")
+                wait_until(lambda here=here: self.state(here) == "working" and self.described(here)["conversations"][0]["session"])
+                session = here.send_message(folder=str(self.other), text="say theirs")["session"]
+                if not waits:
+                    self.has_message(session, "say theirs")
+                wait_until(lambda here=here: self.state(here) == "idle")
+                self.assertEqual(any("say theirs" in each for each in self.written(session)), not waits)
+                wait_until(lambda waits=waits: ("relayed" in self.stored()["projects"][self.other.as_posix()]["open"][0]) == waits, 20, "it waits to go again" if not waits else "it is lost")
+                for window in here, there:
+                    window.close(discard=True)
+                    wait_until(lambda ended=window: ended.process not in nexteditor.processes())
+
+    def test_what_waits_survives_the_end_of_the_editor(self):
+        self.join(600)
+        for script in ("say Marks.", None):
+            with self.subTest(script):
+                if script:
+                    self.say_there(script, ENDS)
+                else:
+                    self.forget()
+                here, there = self.window(self.folder), self.window(self.other)
+                here.send_message(folder=str(self.other), text="say after")
+                wait_until(lambda: "say after" in json.dumps(self.stored()))
+                there.close(discard=True)
+                wait_until(lambda ended=there: ended.process not in nexteditor.processes())
+                back = self.there('until "relayed: say after', ENDS)
+                self.assertEqual((back["agentRelayed"], back["agentDraft"]), (0, ""))
+                here.close(discard=True)
+                wait_until(lambda ended=here: ended.process not in nexteditor.processes())
+
+    def test_card_of_the_queue_shows_the_words_and_keeps_them_out_of_the_box(self):
+        self.join(0)
+        (self.other / "t").write_text("say begun|pause 20|say end", encoding="utf-8")
+        here = self.window(self.folder)
+
+        def send():
+            wait_until(lambda: self.state(here) == "working" and self.described(here)["conversations"][0]["session"])
+            here.send_message(folder=str(self.other), text="say theirs")
+
+        sender = threading.Thread(target=send)
+        sender.start()
+        self.addCleanup(sender.join)
+        last = self.there(*say("do t"), 'until "agentQueue":1', "wait 5", "see From folder: say theirs", 'click "Edit queued message"', "wait 5", ENDS)
+        self.assertEqual(last["agentDraft"], "")
+        self.has_message(last["agentSession"], "say theirs")
 
 
 class FrameTest(MessageTest):

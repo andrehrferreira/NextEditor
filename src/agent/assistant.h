@@ -21,7 +21,10 @@ struct Document;
 /// Agents of other makers show only when a test names their program, until their permissions are as safe as those of Claude Code. Until
 /// then the lists of settings leave out what is only for them.
 constexpr bool kOthersAreReady = false;
-constexpr bool IsHiddenSetting(std::string_view id) { return !kOthersAreReady && (id == "agent.provider" || id == "agent.acp-agents"); }
+/// Codex alone, before the others.
+constexpr bool kIsCodexReady = true;
+constexpr bool IsHiddenSetting(std::string_view id) { return !kOthersAreReady && (id == "agent.acp-agents" || (id == "agent.provider" && !kIsCodexReady)); }
+constexpr bool IsHiddenOption(std::string_view id, std::string_view option) { return !kOthersAreReady && id == "agent.provider" && option != "Claude Code" && (option != "Codex" || !kIsCodexReady); }
 
 /// Where the assistant finds what it needs. A check gives its own places and never sees those of the person.
 struct AssistantPlaces {
@@ -47,6 +50,10 @@ struct AssistantPlaces {
     std::filesystem::path store;
     /// The editor started again after a restart or a crash, so the conversations that were working go on.
     bool goesOn = false;
+    /// The keepers of its programs end with this process, 0 for none. Only the window of a check has one.
+    unsigned long keepersOwner = 0;
+    /// Seconds that they work without a window in a check, 0 for what the settings say.
+    double keepersIdle = 0;
 };
 
 /// A window that talks to this one: its folder, and the name of its editor, such as "UzEditor".
@@ -66,7 +73,11 @@ public:
     ~Assistant();
     void Open(const App& app, const AssistantPlaces& places);
     /// Writes the conversations that are open, when they changed. `isLast` is when the editor closes, and nothing can be written later.
-    void Save(bool isLast = false);
+    /// False when the file does not have them as they are now.
+    bool Save(bool isLast = false);
+    /// The last thing before the window closes to open again: what a keeper has goes on, and the next window takes it. Without this the
+    /// programs end with their conversations, because the person closed the window.
+    void Leave();
     void Update(App& app);
     /// Draws the conversation of a tab of the workbench, by the name of the tab, with the panel of its own.
     void Draw(App& app, std::string_view tab);
@@ -76,8 +87,12 @@ public:
     void AskName(std::string_view tab);
     /// Members of a JSON object for the checks.
     std::string State() const;
+    /// The person fills in the form of an MCP server, which can have keys.
+    bool TypesSecret() const;
     /// What each conversation used, and each of its agents, for who watches over them.
     Json Tokens() const;
+    /// The conversations whose programs are in a keeper and speak with this window. By them such a program finds its window.
+    Json Keeps() const;
 
     // ─── Where it is seen ────────────────────────────────────────────────
     // Each open conversation is a tab of the workbench, named "agent:" and a number that stays from one start to the next.

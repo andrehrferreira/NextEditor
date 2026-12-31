@@ -16,6 +16,7 @@ if os.name != "nt":
 
 ACP = ROOT / "tests/fake_acp.py"
 CODEX = ROOT / "tests/fake_codex.py"
+CODEX_IS_READY = "constexpr bool kIsCodexReady = true;" in (ROOT / "src/agent/assistant.h").read_text(encoding="utf-8")
 NOTES = "notes.txt"
 LOOK = (f"open {NOTES}", "run agent.focus", "wait 5")
 OPEN = (*LOOK, 'click "Yes, I trust it"', "wait 5")
@@ -157,12 +158,42 @@ class MultiProviderTest(FolderTest):
         self.assertEqual(state["agentProvider"], "codex")
         self.assertTrue(any("CODEX_ENV=" in line and "work" in line.lower() for line in state["agentLines"]))
 
+    def test_the_next_message_goes_with_the_account_that_was_chosen(self):
+        work = self.home / ".nexteditor/accounts/codex/work"
+        work.mkdir(parents=True)
+        self.store.mkdir(parents=True)
+        (self.store / "assistant.json").write_text(json.dumps({"providers": {"codex": {"active": "", "list": [{"id": "work", "name": "Work", "folder": work.as_posix()}]}}}), encoding="utf-8")
+        show = ("run agent.focus", "wait 3", "type show_env", SEND, ENDS)
+        state = self.codex(*show, 'click "Account"', "wait 5", 'click "Accounts and limits..."', "wait 10", 'click "Use"', "wait 5", "key escape", "wait 5", *show)
+        homes = [line for line in state["agentLines"] if "CODEX_ENV=" in line]
+        self.assertEqual(["work" in line for line in homes], [False, True], state["agentLines"])
+
     def codex(self, *steps, extra=(), opens=OPEN):
         return self.play(*opens, *steps, "state", extra=["--codex", str(CODEX), "--accounts", str(self.home), "--settings", str(self.store), *extra], seconds=90)[-1]
 
     def names(self, *steps, extra):
         shown = self.play(*steps, "names", extra=[*extra, "--accounts", str(self.home), "--settings", str(self.store)], seconds=60)[-1]["names"]
         return [each[1] for each in shown]
+
+    def test_codex_tells_its_tokens_its_errors_and_a_question_that_is_closed_elsewhere(self):
+        state = self.codex("type fail_once", SEND, ENDS, "type fail_now", SEND, ENDS, "type ask_elsewhere", SEND, ASKS, 'until "Answered elsewhere"', "wait 5")
+        self.assertEqual([state["agentContext"], state["agentHears"], state["agentQuestion"], state["agentAnswering"]], [2, False, "", True])  # 2% of the context
+        for words in ("tries again: Reconnecting... 1/5", "The model is not there"):
+            self.assertEqual(sum(words in line for line in state["agentLines"]), 1, state["agentLines"])
+
+    def test_the_card_of_codex_shows_the_file_and_what_changes(self):
+        """A yes to a card without them would be a yes to anything."""
+        def card(*changes):
+            with mock.patch.dict(os.environ, {"FAKE_CODEX_CHANGES": json.dumps(changes)} if changes else {}):
+                state = self.play(*OPEN, "type ask_edit", SEND, ASKS, "state", extra=["--codex", str(CODEX), "--accounts", str(self.home), "--settings", str(self.place / f"store-{len(changes)}")], seconds=60)[-1]
+            return state
+
+        gone = {"path": "gone.txt", "kind": {"type": "delete"}, "diff": "old\n"}
+        moved = {"path": NOTES, "kind": {"type": "update", "move_path": "b.txt"}, "diff": "@@ -2 +2 @@\n-beta\n+gamma\n"}
+        cards = [card(), card(gone), card(gone, moved)]
+        self.assertEqual([each["agentQuestion"] for each in cards], ["Make this edit to ", "Make these changes to gone.txt?", "Make these changes to 2 files?"])
+        self.assertEqual([each["agentFile"] for each in cards], [NOTES, "", ""])
+        self.assertEqual([each["agentChange"] for each in cards], [[" alpha", "-beta", "+gamma"], ["gone.txt (deleted)", "-old"], ["gone.txt (deleted)", "-old", "notes.txt moves to b.txt", "-beta", "+gamma"]])
 
     def test_another_mode_gives_codex_other_rights(self):
         show = ("run agent.focus", "wait 3", "type show_rights", SEND, ENDS)
@@ -201,6 +232,42 @@ class MultiProviderTest(FolderTest):
         self.assertTrue(again["agentTitle"])
         self.assertEqual(again["agentMode"], "default")
 
+    def test_a_conversation_of_codex_comes_back_with_what_was_said(self):
+        self.codex("type first words", SEND, ENDS)
+        words = {"type": "text", "text": "old question"}
+        record = {"type": "text", "text": "[Conversation handoff from Claude Code — the record of what was said before:]\nPerson: hi\n[End of the handoff]"}
+        turns = [
+            {"id": "t2", "status": "interrupted", "startedAt": 1798520900, "items": [{"type": "userMessage", "id": "u2", "content": [{"type": "text", "text": "second question"}]}]},
+            {"id": "t1", "status": "completed", "startedAt": 1798520800, "completedAt": 1798520810, "items": [
+                {"type": "userMessage", "id": "u1", "content": [record, words]},
+                {"type": "reasoning", "id": "r1", "summary": [], "content": []},
+                {"type": "commandExecution", "id": "c1", "command": "dir", "status": "completed", "aggregatedOutput": "notes.txt"},
+                {"type": "commandExecution", "id": "c2", "command": "del notes.txt", "status": "declined", "aggregatedOutput": None},
+                {"type": "agentMessage", "id": "a1", "text": "old answer"},
+            ]},
+        ]
+        past = ["person: old question", "text: old answer", "person: second question", "notice: Interrupted"]
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_PAST": json.dumps(turns), "FAKE_CODEX_OLDER": "more"}):
+            alone = self.codex("until text: old answer", "wait 5", opens=LOOK)
+            more = self.codex("until text: old answer", "type next words", SEND, ENDS, opens=LOOK)
+        self.assertEqual([line for line in alone["agentLines"] if "Codex has more from before" not in line], past)
+        self.assertEqual(len(alone["agentLines"]), len(past) + 1)
+        self.assertEqual(alone["agentSteps"], ["PowerShell done", "PowerShell refused"])
+        self.assertEqual(alone["agentUnread"], 0)
+        self.assertFalse(alone["agentAnswering"])
+        self.assertEqual(more["agentLines"][-3], "person: next words")
+        self.assertIn("next words", more["agentLines"][-1])
+        self.assertEqual(more["agentLines"][1:-3], past)
+
+    def test_what_the_person_stops_before_the_past_is_there_stays(self):
+        self.codex("type first words", SEND, ENDS)
+        turns = [{"id": "t1", "status": "completed", "startedAt": 1798520800, "completedAt": 1798520810, "items": [{"type": "agentMessage", "id": "a1", "text": "old answer"}]}]
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_PAST": json.dumps(turns), "FAKE_CODEX_READS": "3"}):
+            opening = self.names(*LOOK, "wait 20", extra=["--codex", str(CODEX)])
+            state = self.codex("type too early", SEND, "wait 5", "key escape", ENDS, "until text: old answer", "wait 5", opens=LOOK)
+        self.assertNotIn("Explain how this project is organized", opening)  # it is not a new conversation
+        self.assertEqual(state["agentLines"], ["text: old answer", "person: too early", "notice: Interrupted"])
+
     def test_menu_has_only_the_modes_that_may_be_chosen(self):
         agent = ["--acp", str(ACP)]
         before = self.names(*OPEN, *MODES, extra=agent)
@@ -223,18 +290,18 @@ class MultiProviderTest(FolderTest):
                 self.assertFalse(any("hello" in line for line in asked["agentLines"]))
                 self.assertTrue(any("reply: " in line and "hello" in line for line in trusted["agentLines"]), trusted["agentLines"])
 
-    def test_provider_is_no_setting_while_the_others_are_not_ready(self):
+    def test_settings_offer_only_the_agents_that_are_ready(self):
         editor = self.start("--accounts", str(self.home))
-        listed = json.dumps(editor.settings())
+        listed = {setting["id"]: setting for section in editor.settings().values() for setting in section}
         self.assertIn("agent.permission", listed)
-        self.assertNotIn("agent.provider", listed)
+        self.assertEqual(listed.get("agent.provider", {}).get("options"), ["Claude Code", "Codex"] if CODEX_IS_READY else None)
         self.assertNotIn("agent.acp-agents", listed)
 
     def test_page_of_the_settings_does_not_show_what_is_only_for_the_others(self):
         def shown(name):
             return self.play_remembering("run tools.settings", "wait 5", 'click "center/##search"', f"type {name}", "wait 5", "state")[-1]["shown"]
 
-        self.assertEqual([shown(name) for name in ("agent.bypass", "agent.provider", "agent.acp-agents")], [1, 0, 0])
+        self.assertEqual([shown(name) for name in ("agent.bypass", "agent.provider", "agent.acp-agents")], [1, int(CODEX_IS_READY), 0])
 
     def both(self, *steps, extra=()):
         """The last state of an editor with the agent of ACP too, whose conversation begins with Codex."""

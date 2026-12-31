@@ -50,6 +50,28 @@ class ForgetTest(unittest.TestCase):
             self.assertEqual(tools.forget_changed(start + 30, root, cache), [])
 
 
+    def test_program_is_linked_again_when_a_header_that_its_note_leaves_out_is_new(self):
+        with tempfile.TemporaryDirectory(dir=tools.ROOT / "zig-out") as folder:
+            root, now = Path(folder), time.time()
+            cache = root / "cache"
+
+            def write(file, text, age):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text)
+                os.utime(file, (now - age, now - age))
+
+            write(root / "src/new.h", "", 10)
+            write(root / "src/old.h", "", 100)
+            sources = "0\n3 1 1 abc 0 src\\a.cpp\n3 1 1 abc 0 F:\\p\\src\\b.cpp\n"
+            write(cache / "left-out.txt", sources + "3 1 1 abc 0 src\\old.h\n", 50)
+            write(cache / "has-it.txt", sources + "3 1 1 abc 0 src\\new.h\n", 50)  # Zig sees that by itself
+            write(cache / "made-after.txt", sources, 5)
+            write(cache / "one-object.txt", "0\n3 1 1 abc 0 src\\a.cpp\n", 50)
+            self.assertEqual(tools.forget_left_out(root, cache), ["src/new.h"])
+            self.assertEqual(sorted(note.name for note in cache.iterdir()), ["has-it.txt", "made-after.txt", "one-object.txt"])
+            self.assertEqual(tools.forget_left_out(root, cache), [])
+
+
 class PartsTest(unittest.TestCase):
     def test_each_class_is_in_one_part(self):
         every = list(runner.classes([]))
@@ -94,6 +116,22 @@ with tools.turn(is_first=sys.argv[3] == "gate", place=Path(sys.argv[2]) / "turn.
                 for each in running:
                     each.kill()
                     each.wait()
+
+    def test_test_run_goes_beside_a_build_and_what_it_starts_waits_for_nobody(self):
+        without = {name: value for name, value in os.environ.items() if name != tools.HAS_TURN}
+        inner = "import os, sys; sys.path.insert(0, sys.argv[1]); import tools\nwith tools.turn(place=tools.Path(sys.argv[2])): print('in')"
+        outer = """import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import tools
+build, tests = (tools.Path(sys.argv[2]) / name for name in ("turn.txt", "tests.txt"))
+free = lambda place: tools.is_free(place.open("a+"))
+with tools.turn(place=tests):
+    print(free(build), free(tests))
+    with tools.turn(place=build), tools.turn(place=build):
+        print(free(build), free(tests))
+    print(free(tests), subprocess.run([sys.executable, "-B", "-c", sys.argv[3], sys.argv[1], str(tests)], capture_output=True, text=True, timeout=20).stdout.strip())
+print(free(tests), tools.HAS_TURN in os.environ)"""
+        with tempfile.TemporaryDirectory(dir=tools.ROOT / "zig-out") as folder:
+            done = subprocess.run([sys.executable, "-B", "-c", outer, str(tools.ROOT / "scripts"), folder, inner], env=without, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.stdout.split("\n"), ["True False", "False False", "False in", "True False", ""], done.stderr)
 
     def test_ticket_that_another_one_looks_at_ends_nothing(self):
         """Windows deletes no file that is open. What stays is nobody's, and the next one that looks takes it away."""

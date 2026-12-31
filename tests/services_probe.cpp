@@ -1,6 +1,8 @@
 // The parts of the AI services that know no network, and the sender of requests, for test_services.py. Each command takes a file of
 // JSON and prints what came of it.
 #include "nexthost/services/jobs.h"
+#include "nexthost/services/project_files.h"
+#include "platform/secrets.h"
 #include "platform/files.h"
 #include "platform/json_text.h"
 #include <cstdio>
@@ -55,6 +57,11 @@ Json Play(const Json& scene) {
     choices.Read(PathFrom(scene["file"].get<std::string>()));
     for (const Json& id : scene.value("off", Json::array())) choices.Turn(id, false);
     if (scene.contains("order")) choices.SetOrder(services, Kind::Image, scene["order"].get<std::vector<std::string>>());
+    const auto isIn = [&](const char* list, const Service& service) { return std::ranges::contains(scene.value(list, Json::array()), Json(service.id)); };
+    for (Service& service : services) service.isPaidByUse = isIn("paid", service), service.takesCredit = isIn("credit", service);
+    std::deque<Json> person;
+    for (const Json& each : scene.value("person", Json::array())) person.push_back(each);
+    Json questions = Json::array();
     Json asked = Json::array(), events = Json::array(), jobs = Json::array();
     std::string kept;
     std::unique_ptr<Jobs> all;
@@ -75,10 +82,16 @@ Json Play(const Json& scene) {
         },
         .keep = [&] { kept = all->Kept().dump(); },
         .picture = [](const Job&, const std::string& from) { return Work::Picture{"image/png", from}; },
+        .texts = [](const Job&) { return std::vector<Work::File>(); },
         .save = [](const Job& job, const std::string&) { return "file-" + std::to_string(job.files.size() + 1); },
         .tell = [&](const char* kind, const std::string& text, const Service& service, const Job*) { events.push_back({kind, service.id, text}); }}); };
     all = open();
     for (int i = 0; i < scene.value("jobs", 1); ++i) {
+        if (i) g_clock += scene.value("later", 0.0);
+        if (i && scene.value("restarts", false)) {
+            const Json before = all->Kept();
+            all = open(), all->Resume(before);
+        }
         std::string refused;
         const Job* job = nullptr;
         try {
@@ -90,7 +103,19 @@ Json Play(const Json& scene) {
             refused = wrong.what();
         }
         while (job && job->state == Job::State::Working) try {
-            all->Update(), g_clock = std::max(g_clock, job->at);
+            all->Update();
+            if (!job->question) {
+                g_clock = std::max(g_clock, job->at);
+                continue;
+            }
+            questions.push_back({job->service, job->question->why, Jobs::ThingsOf(*job)});
+            if (person.empty()) {
+                g_clock = job->question->endsAt; // nobody is there
+                continue;
+            }
+            const std::string reply = person.front()[0];
+            all->Answer(job->question->id, reply == "once" ? Jobs::Reply::Once : reply == "today" ? Jobs::Reply::Today : Jobs::Reply::No, person.front()[1]);
+            person.pop_front();
         } catch (const HostEnds&) {
             const std::string id = job->id;
             all = open(), all->Resume(Json::parse(kept)), job = all->Find(id);
@@ -99,7 +124,7 @@ Json Play(const Json& scene) {
         else jobs.push_back({{"id", job->id}, {"state", job->state == Job::State::Done ? "done" : "failed"}, {"service", job->service}, {"files", job->files}, {"note", job->note}, {"problem", job->problem}, {"seconds", job->ended - job->began}});
     }
     choices.Write();
-    return {{"jobs", jobs}, {"asked", asked}, {"events", events}};
+    return {{"jobs", jobs}, {"asked", asked}, {"events", events}, {"questions", questions}};
 }
 
 WebReply ReplyFrom(const Json& json) {
@@ -116,14 +141,16 @@ Json Read(const Json& scene) {
     const Outcome outcome = service.read(ReplyFrom(scene), kStart);
     Json results = Json::array();
     for (const Outcome::Result& each : outcome.results) results.push_back({each.bytes, each.address});
-    return {{"answer", NameOf(outcome.answer)}, {"reason", outcome.reason}, {"in", outcome.until ? outcome.until - kStart : 0}, {"mayBeMade", outcome.mayBeMade}, {"isOver", outcome.isOver}, {"handle", outcome.handle}, {"cost", outcome.cost}, {"results", results}};
+    return {{"answer", NameOf(outcome.answer)}, {"reason", outcome.reason}, {"in", outcome.until ? outcome.until - kStart : 0}, {"mayBeMade", outcome.mayBeMade}, {"isOver", outcome.isOver}, {"handle", outcome.handle}, {"cost", outcome.cost}, {"text", outcome.text}, {"results", results}};
 }
 
 Json Write(const Json& scene) {
     const std::vector<Service> services = KnownServices();
     const Service& service = *Find(services, scene.value("service", "router"));
     const std::string kind = scene.value("kind", "image"), what = scene.value("what", "begin");
-    Work work{.kind = std::ranges::find_if(Kinds(), [&](const KindWords& words) { return kind == words.id; })->kind, .prompt = scene.value("prompt", ""), .size = scene.value("size", ""), .format = scene.value("format", "png"), .voice = scene.value("voice", ""), .seconds = scene.value("seconds", 0.0)};
+    Work work{.kind = std::ranges::find_if(Kinds(), [&](const KindWords& words) { return kind == words.id; })->kind, .prompt = scene.value("prompt", ""), .size = scene.value("size", ""), .format = scene.value("format", "png"), .voice = scene.value("voice", ""), .seconds = scene.value("seconds", 0.0),
+              .questions = scene.value("questions", std::vector<std::string>()), .options = scene.value("options", std::vector<std::string>()), .levels = scene.value("levels", std::vector<std::string>())};
+    for (const auto& [name, text] : scene.value("files", Json::object()).items()) work.files.push_back({name, text});
     const auto standard = service.models.find(work.kind);
     work.model = scene.value("model", standard == service.models.end() ? "" : standard->second);
     for (const Json& bytes : scene.value("from", Json::array())) work.from.push_back({"image/png", bytes, "handle-of-" + bytes.get<std::string>()});
@@ -139,6 +166,14 @@ Json Send(const Json& scene) {
     return {{"status", reply.status}, {"headers", reply.headers}, {"body", reply.body}, {"problem", reply.problem}, {"mayHaveArrived", reply.mayHaveArrived}, {"isTooLarge", reply.isTooLarge}};
 }
 
+/// Which names are of files with keys, and which texts have one in them.
+Json Keys(const Json& scene) {
+    Json names = Json::array(), texts = Json::array();
+    for (const Json& each : scene["names"]) names.push_back(IsKeyFile(each));
+    for (const Json& each : scene["texts"]) texts.push_back(HasKey(each.get<std::string>()));
+    return {{"names", names}, {"texts", texts}};
+}
+
 } // namespace
 
 int main(int count, char** arguments) {
@@ -150,6 +185,7 @@ int main(int count, char** arguments) {
     else if (command == "read") said = Read(scene);
     else if (command == "write") said = Write(scene);
     else if (command == "send") said = Send(scene);
+    else if (command == "keys") said = Keys(scene);
     else return 2;
     std::printf("%s\n", said.dump(-1, ' ', false, Json::error_handler_t::replace).c_str());
     return 0;

@@ -2,45 +2,24 @@
 #include "platform/process.h"
 #include "platform/programs.h"
 #include <algorithm>
-#include <atomic>
 #include <condition_variable>
-#include <cstddef>
 #include <format>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <windows.h>
-
-#include <winternl.h>
 
 namespace next {
 namespace {
 
 constexpr size_t kMostInFrame = 1 << 18;
+constexpr size_t kMostAtOnce = 1 << 16;
 
 COORD SizeOf(int columns, int rows) { return {static_cast<SHORT>(std::clamp(columns, 1, 1000)), static_cast<SHORT>(std::clamp(rows, 1, 1000))}; }
 
 void Close(HANDLE& handle) {
     if (handle) CloseHandle(handle);
     handle = nullptr;
-}
-
-/// Windows has no call for the folder of another program, so this reads it where that program keeps it.
-/// @ref Microsoft "PEB structure" and "RTL_USER_PROCESS_PARAMETERS structure"
-std::filesystem::path FolderOf(HANDLE process) {
-    constexpr size_t kFolder = 0x38; // CurrentDirectory.DosPath of the parameters, in a program of 64 bits
-    const auto read = [&](const void* from, void* to, size_t size) {
-        SIZE_T done = 0;
-        return ReadProcessMemory(process, from, to, size, &done) && done == size;
-    };
-    PROCESS_BASIC_INFORMATION basic{};
-    const unsigned char* parameters = nullptr;
-    UNICODE_STRING text{};
-    if (NtQueryInformationProcess(process, ProcessBasicInformation, &basic, sizeof basic, nullptr) < 0 || !basic.PebBaseAddress) return {};
-    if (!read(reinterpret_cast<const unsigned char*>(basic.PebBaseAddress) + offsetof(PEB, ProcessParameters), static_cast<void*>(&parameters), sizeof parameters) || !read(parameters + kFolder, &text, sizeof text)) return {};
-    std::wstring folder(text.Length / sizeof(wchar_t), L'\0');
-    if (!read(text.Buffer, folder.data(), text.Length) || folder.starts_with(L"\\\\?\\") || folder.starts_with(L"\\\\.\\")) return {}; // such as /proc in bash
-    while (folder.size() > 3 && folder.ends_with(L'\\')) folder.pop_back();
-    return folder;
 }
 
 } // namespace
@@ -51,9 +30,9 @@ struct PseudoConsole::State {
     HANDLE input = nullptr;
     HANDLE output = nullptr;
     DWORD id = 0;
-    /// The program of the same name that this one started, once somebody asked for it.
-    HANDLE child = nullptr;
-    std::string name;
+    FolderOfShell folder;
+    /// Closes the console when the program ends, for who waits for the last of its output.
+    std::thread ender;
     /// A program that is busy may not read, and the editor cannot wait for it.
     std::thread writer;
     std::mutex mutex;
@@ -77,10 +56,21 @@ struct PseudoConsole::State {
         }
     }
 
+    /// Its last words come out before its output ends, so somebody has to read meanwhile.
+    void CloseConsole() {
+        HPCON closing = nullptr;
+        {
+            const std::lock_guard lock(mutex); // Resize may use it
+            closing = std::exchange(console, nullptr);
+        }
+        if (closing) ClosePseudoConsole(closing);
+    }
+
     ~State() {
         if (process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT) TerminateProcess(process, 1);
         Close(output); // before the console, which waits until somebody reads its last words
-        if (console) ClosePseudoConsole(console);
+        CloseConsole();
+        if (ender.joinable()) ender.join();
         {
             const std::lock_guard lock(mutex);
             isEnding = true;
@@ -88,7 +78,6 @@ struct PseudoConsole::State {
         arrived.notify_one();
         if (writer.joinable()) CancelSynchronousIo(writer.native_handle()), writer.join();
         Close(input);
-        Close(child);
         Close(process);
     }
 };
@@ -98,7 +87,7 @@ PseudoConsole::~PseudoConsole() = default;
 PseudoConsole::PseudoConsole(PseudoConsole&&) noexcept = default;
 PseudoConsole& PseudoConsole::operator=(PseudoConsole&&) noexcept = default;
 
-std::string PseudoConsole::Start(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, int columns, int rows) {
+std::string PseudoConsole::Start(const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, int columns, int rows, std::wstring variables) {
     auto state = std::make_unique<State>();
     HANDLE childInput = nullptr, childOutput = nullptr;
     if (!CreatePipe(&childInput, &state->input, nullptr, 0)) return std::format("Windows error {}", GetLastError());
@@ -119,7 +108,7 @@ std::string PseudoConsole::Start(const std::filesystem::path& program, const std
     std::wstring command = CommandLineOf(program, arguments);
     PROCESS_INFORMATION information{};
     SetConsoleCtrlHandler(nullptr, FALSE); // whoever started the editor may ignore Ctrl+C, and the shell would inherit that
-    const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+    const BOOL started = CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, variables.empty() ? nullptr : variables.data(),
                                         folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &information);
     const DWORD problem = GetLastError();
     DeleteProcThreadAttributeList(startup.lpAttributeList);
@@ -129,19 +118,20 @@ std::string PseudoConsole::Start(const std::filesystem::path& program, const std
     CloseHandle(information.hThread);
     state->process = information.hProcess;
     state->id = information.dwProcessId;
-    state->name = Utf8(program.filename().native());
     state->writer = std::thread([raw = state.get()] { raw->WriteAll(); });
     m_state = std::move(state);
     return "";
 }
 
-void PseudoConsole::Write(std::string_view text) {
-    if (!m_state || text.empty()) return;
+bool PseudoConsole::Write(std::string_view text) {
+    if (!m_state || text.empty()) return true;
     {
         const std::lock_guard lock(m_state->mutex);
+        if (m_state->waiting.size() + text.size() > kMostTyped) return false;
         m_state->waiting += text;
     }
     m_state->arrived.notify_one();
+    return true;
 }
 
 std::string PseudoConsole::Read() {
@@ -158,8 +148,22 @@ std::string PseudoConsole::Read() {
     return text;
 }
 
+std::string PseudoConsole::WaitForMore() {
+    if (!m_state) return {};
+    State& state = *m_state;
+    // Windows leaves the output open when the program ends, also when what it started goes on.
+    if (!state.ender.joinable()) state.ender = std::thread([&state] { WaitForSingleObject(state.process, INFINITE), state.CloseConsole(); });
+    std::string text(kMostAtOnce, '\0');
+    DWORD read = 0;
+    if (!ReadFile(state.output, text.data(), static_cast<DWORD>(text.size()), &read, nullptr)) read = 0;
+    text.resize(read);
+    return text;
+}
+
 void PseudoConsole::Resize(int columns, int rows) {
-    if (m_state) ResizePseudoConsole(m_state->console, SizeOf(columns, rows));
+    if (!m_state) return;
+    const std::lock_guard lock(m_state->mutex);
+    if (m_state->console) ResizePseudoConsole(m_state->console, SizeOf(columns, rows));
 }
 
 bool PseudoConsole::DrawsAgain() { return true; }
@@ -174,17 +178,6 @@ unsigned long PseudoConsole::ExitCode() const {
 
 unsigned long PseudoConsole::Id() const { return m_state ? m_state->id : 0; }
 
-std::filesystem::path PseudoConsole::Folder(bool ofChild) {
-    if (!m_state) return {};
-    if (!ofChild) return FolderOf(m_state->process);
-    HANDLE& child = m_state->child;
-    if (child && WaitForSingleObject(child, 0) != WAIT_TIMEOUT) Close(child);
-    if (!child) {
-        const std::vector<Program> programs = ReadPrograms();
-        const auto found = std::ranges::find_if(programs, [&](const Program& each) { return each.parent == m_state->id && _stricmp(each.name.c_str(), m_state->name.c_str()) == 0; });
-        if (found != programs.end()) child = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, FALSE, found->id);
-    }
-    return child ? FolderOf(child) : std::filesystem::path();
-}
+std::filesystem::path PseudoConsole::Folder(bool ofChild) { return m_state ? m_state->folder.Read(m_state->id, ofChild) : std::filesystem::path(); }
 
 } // namespace next

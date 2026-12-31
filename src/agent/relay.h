@@ -21,6 +21,8 @@ std::string NameFromOutside(const std::string& name, size_t longest = 80);
 /// Bytes of the name of a file, which can have a long path.
 inline constexpr size_t kLongestPlace = 400;
 
+/// How the record begins that an agent gets of what was said before with another one.
+inline constexpr const char* kHandoffStart = "[Conversation handoff from ";
 /// How the text that is selected in the editor begins for Claude.
 inline constexpr const char* kContextStart = "<editor_context ";
 /// The place of a selection and its text, in a frame that neither of them can end, as that of a message from another window.

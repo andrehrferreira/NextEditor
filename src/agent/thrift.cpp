@@ -1,17 +1,51 @@
 #include "agent/thrift.h"
 #include "agent/claude_link.h"
+#include "platform/files.h"
 #include "settings/settings.h"
+#include <algorithm>
 #include <cstdlib>
 #include <format>
+#include <string_view>
+#include <utility>
 
 namespace next {
 namespace {
 
 constexpr double kMinute = 60'000;
+/// Claude Code takes no smaller window.
+constexpr int64_t kLeastWindow = 100'000;
+
+/// A setting in thousands of tokens.
+int64_t ThousandsOf(std::string_view id) { return static_cast<int64_t>(GetSettings().Number(id)) * 1000; }
 
 } // namespace
 
-int64_t HandOverAt() { return static_cast<int64_t>(GetSettings().Number("agent.hand-over-at")) * 1000; }
+int64_t HandOverAt() { return ThousandsOf("agent.hand-over-at"); }
+
+int64_t CompactAt() {
+    const int64_t window = ThousandsOf("agent.compact-at");
+    return window > 0 ? std::max(window, kLeastWindow) : 0;
+}
+
+int64_t WarnAt() { return ThousandsOf("agent.warn-at"); }
+
+int64_t FreshAt() { return ThousandsOf("agent.fresh-at"); }
+
+std::filesystem::path ModelCounts() {
+    const std::filesystem::path& settings = GetSettings().Path(SettingLayer::Editor);
+    return settings.empty() ? settings : settings.parent_path() / "model-table.jsonl";
+}
+
+std::vector<std::string> ModelTable() {
+    constexpr const char* kPositions[] = {"", "count", "on"};
+    const int position = GetSettings().Choice("agent.model-table");
+    const std::filesystem::path counts = ModelCounts();
+    if (position <= 0 || counts.empty()) return {};
+    std::vector<std::string> table = {kPositions[position], PathText(counts)};
+    constexpr std::pair<const char*, const char*> kLines[] = {{"search", "agent.model-search"}, {"docs", "agent.model-docs"}, {"tests", "agent.model-tests"}, {"mechanical", "agent.model-mechanical"}};
+    for (const auto& [kind, setting] : kLines) table.push_back(std::format("{}={}", kind, GetSettings().Text(setting)));
+    return table;
+}
 
 Json Thrift::BeforeCommand(const std::string& agent, const Json& input) const {
     const double minutes = GetSettings().Number("agent.longest-wait"), limit = minutes * kMinute;

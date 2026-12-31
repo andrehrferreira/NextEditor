@@ -274,7 +274,7 @@ void Timeline::TakeResult(const Json& part, const Json& message, News& news) {
     ++entry->revision;
     news.didSomething = true;
     news.changedFiles |= tool.state == State::Done &&
-                         (tool.name == "Edit" || tool.name == "Write" || tool.name == "NotebookEdit" || tool.name == "Bash" ||
+                         (tool.name == "Edit" || tool.name == "Write" || tool.name == "NotebookEdit" || tool.name == "Bash" || tool.name == "PowerShell" ||
                           tool.name == "edit_file" || tool.name == "write_file" || tool.name == "run_command");
     if (tool.state == State::Done) FollowTodos(tool);
     // The file of the conversation says it too, so an agent that is called again after a restart is known by who began it.
@@ -312,6 +312,7 @@ struct Written {
 
     void Take(const std::string& piece) {
         if (piece.starts_with(kSeenStart) || piece == kGoOn || piece.starts_with(kAfterRestart) || std::ranges::any_of(kHidden, [&](std::string_view start) { return piece.starts_with(start); })) return;
+        if (piece.starts_with(kHandoffStart)) return void(attachments.push_back({Attachment::Kind::Text, "What was said before", piece, "", ""}));
         if (!piece.starts_with(kContextStart)) return void(text += (text.empty() ? "" : "\n") + piece);
         if (const auto context = ReadContext(piece)) attachments.push_back({Attachment::Kind::Text, context->first, context->second, "", ""});
     }
@@ -341,10 +342,10 @@ void Timeline::TakePerson(const Json& message, const Json& whole) {
             const std::string text = TextOf(part, "text");
             if (!text.starts_with(kFromWindow)) continue;
             ChatEntry& entry = Add(Kind::Relayed, SentText(text));
-            entry.from = SenderOf(Json::object(), text), hasRelayed = true;
+            entry.id = id, entry.from = SenderOf(Json::object(), text), hasRelayed = true;
         }
         if (hasRelayed) content.erase(std::remove_if(content.begin(), content.end(), [](const Json& part) { return TextOf(part, "text").starts_with(kFromWindow); }), content.end());
-        if (content.empty()) return void(m_entries.back().id = id);
+        if (content.empty()) return;
     }
     const std::string all = AllText(content);
     const auto relay = [&](std::string from) {
@@ -473,6 +474,7 @@ void Timeline::TakeTask(const Json& message, const std::string& subtype) {
 void Timeline::TakeSystem(const Json& message, bool isPast) {
     const std::string subtype = TextOf(message, "subtype");
     if (subtype == "compact_boundary") {
+        m_tokens[BegunBy(TextOf(message, "parent_tool_use_id"))].ForgetContext();
         const double before = std::max(NumberOf(PartOf(message, "compact_metadata"), "pre_tokens"), NumberOf(PartOf(message, "compactMetadata"), "preTokens"));
         Add(Kind::Notice, before > 0 ? std::format("The conversation was compacted. It had {:.0f}k tokens", before / 1000) : "The conversation was compacted");
     } else if (subtype == "local_command" && isPast) {
@@ -544,6 +546,7 @@ void Timeline::CutFrom(size_t index) {
     m_last = m_entries[index].before;
     m_entries.erase(m_entries.begin() + static_cast<std::ptrdiff_t>(index), m_entries.end());
     m_live.clear(), m_todos.clear();
+    m_tokens[""].ForgetContext();
     std::erase_if(m_ended, [&](const EndedAgent& ended) { return !FindTool(ended.agent.tool); });
 }
 

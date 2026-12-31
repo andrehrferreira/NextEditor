@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,7 @@ namespace next::services {
 struct Job {
     std::string id = {};
     std::shared_ptr<const Work> work = {};
-    /// The files of the project behind its pictures, to read them again after the end of the host.
+    /// The files of the project behind its pictures or its texts, to read them again after the end of the host.
     std::vector<std::string> from = {};
     int count = 1;
     /// Folder of the project, and the first file from there.
@@ -34,6 +35,8 @@ struct Job {
     std::string problem = {};
     /// As the service tells it.
     std::string cost = {};
+    /// The answer to a question, as in Outcome, and the model that gave it. Only in memory.
+    std::string text = {}, model = {};
     int64_t began = 0;
     int64_t ended = 0;
 
@@ -45,6 +48,18 @@ struct Job {
     std::string handle = {};
     /// The names that its pictures got at the service, for one that takes them before the work.
     std::vector<std::string> uploaded = {};
+    /// What the person is asked before it goes on, while they did not answer.
+    struct Question {
+        std::string id, why;
+        /// Without an answer until then it is a no. In steady seconds, and as time of the clock for the person.
+        double endsAt = 0;
+        int64_t until = 0;
+    };
+    std::optional<Question> question = {};
+    /// The services that the person said yes to, for this job.
+    std::vector<std::string> allowed = {};
+    /// It went out to a service, so it may have cost something.
+    bool wasSent = false;
     /// Times that this service was asked again: at the limit of the moment, without an answer, and while it works.
     int slow = 0, broken = 0, silent = 0;
     double waited = 0;
@@ -71,6 +86,8 @@ public:
         std::function<void()> keep;
         /// A picture of the project to start from. Throws when it is not there any more.
         std::function<Work::Picture(const Job& job, const std::string& from)> picture;
+        /// The texts of the project that go with a question. Throws as well.
+        std::function<std::vector<Work::File>(const Job& job)> texts;
         /// Writes a file of the project that is not there yet, and gives its name from there. Throws when it cannot.
         std::function<std::string(const Job& job, const std::string& bytes)> save;
         /// Tells whoever listens: the kind of the event, a text for the person and the job, null for a service.
@@ -88,6 +105,16 @@ public:
     /// paid, so it fails and is not asked for again.
     void Resume(const Json& kept);
     const Job* Find(std::string_view id) const;
+
+    enum class Reply { No, Once, Today };
+    /// The answer of the person to the question with this id. Today: yes to this one and to others of the project, `most` things in
+    /// all until midnight, from the same service. That is only in memory, so another host asks again. Throws when the question is
+    /// not there any more.
+    void Answer(std::string_view question, Reply reply, int most);
+    /// What it makes, such as "3 pictures".
+    static std::string ThingsOf(const Job& job);
+    /// What it costs at the service that it is at, and what the last one cost there. Empty when neither is known.
+    std::string PriceOf(const Job& job) const;
     /// The newest last.
     const std::vector<std::unique_ptr<Job>>& All() const { return m_jobs; }
     bool IsBusy() const;
@@ -96,6 +123,12 @@ private:
     /// Goes to the first service that was not asked yet and can do it. Fails the job when there is none.
     void GoOn(Job& job);
     void Send(Job& job);
+    /// Why the person has to be asked before this job goes to its service, empty when they do not have to.
+    std::string WhyAsk(const Job& job) const;
+    /// Asks the person when that has to be, and takes the end of the time as a no. True while the job may not go on.
+    bool WaitsForPerson(Job& job);
+    /// The job goes on without the service that the person did not want.
+    void Deny(Job& job, const std::string& why);
     /// The work as this service gets it, with its model and the names of the pictures there.
     Work WorkFor(const Job& job, const Service& service) const;
     void Take(Job& job, Outcome outcome);
@@ -113,6 +146,16 @@ private:
     Choices& m_choices;
     Outside m_outside;
     std::vector<std::unique_ptr<Job>> m_jobs;
+    /// What the person allowed for today: how many things are left, for a project, a service and a kind of work.
+    struct Allowance {
+        std::filesystem::path project;
+        std::string service;
+        Kind kind;
+        int left = 0;
+        int64_t until = 0;
+    };
+    Allowance* AllowanceOf(const Job& job);
+    std::vector<Allowance> m_allowances;
 };
 
 } // namespace next::services

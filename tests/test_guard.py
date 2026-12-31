@@ -147,6 +147,20 @@ class RulesTest(ProbeTest):
         steps = self.rules((10, {}), (17, child(100)), (12, child(101)))
         self.assertEqual(steps, [(15, "slow", 0), (26, "end", 100), (37, "end", BUILD)])
 
+    def test_of_many_small_ones_twice_the_starter_of_both_ends_and_all_of_them_count(self):
+        def family(id):
+            return {"free": 1, "programs": computer(more=[program(id, BUILD, "make.exe", agents=True), *(program(1000 + each, id, "part.exe", agents=True, memory=0.2) for each in range(100))])}
+        steps = self.rules((10, {}), (17, family(100)), (12, family(101)))
+        self.assertEqual(steps, [(15, "slow", 0), (26, "end", 100), (37, "end", BUILD)])
+        self.assertEqual(self.said["steps"][2]["deed"], "it took 20.0 GB with the programs that it started")
+
+    def test_nobody_ends_for_one_that_ended_and_is_still_there(self):
+        """Windows needs long to take a large program away from a full computer."""
+        full = {"free": 1, "programs": computer(build=20)}
+        self.assertEqual(self.rules((10, {}), (60, full)), [(15, "slow", 0), (26, "end", BUILD)])
+        more = {"free": 1, "programs": computer(build=20, more=[program(60, CLAUDE, agents=True, memory=5)])}
+        self.assertEqual(self.rules((10, {}), (17, full), (60, more))[2:], [(37, "end", 60)])
+
     def test_one_that_does_not_end_is_left_for_the_next(self):
         full = {"free": 1, "programs": computer(build=20, more=[program(60, SHELL, agents=True, memory=5)])}
         self.assertEqual(self.rules((10, {}), (18, full), refuses=BUILD), [(15, "slow", 0), (26, "end", BUILD), (27, "end", 60)])
@@ -382,10 +396,39 @@ class GuardTest(WindowsTest):
         self.guarded(self.folder, *say("program tool.py"), 'until "agentAnswering":false', "see Close the notice", "run agent.focus", "wait 3", *say("told"), 'until "agentMessages":3', 'until "agentAnswering":false', *say("run quick.py"))
         file = self.folder / "tool.txt"
         wait_until(file.is_file, 60, "the agent started nothing")
-        self.so(free=1, programs=[{"id": int(file.read_text()), "memory": 20}])
+        tool = int(file.read_text())
+        self.so(free=1, programs=[{"id": tool, "memory": 20}])
+        wait_until(lambda: not is_running(tool), 30, "it never ended")
+        self.so(free=32)  # as when its memory came back, or the guard goes on to look for a cause
         told, after = wait_until(lambda: (said := self.answers()) and len(said) == 2 and said, 60, "Claude was never told")
         self.assertRegex(told, r"^<system-reminder>NextEditor ended \S+ \(process \d+\), which a command of this conversation")
         self.assertEqual(after, "The editor told: nothing")
+
+    def test_a_conversation_learns_it_once_also_after_its_window_fell_twice(self):
+        """The program is ended while no window has the conversation, by the guard of another one."""
+        owner = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)  # the keeper ends with it
+        self.addCleanup(owner.stdin.close), self.addCleanup(owner.wait), self.addCleanup(owner.kill)
+        kept = "--guard", str(self.numbers), "--set", "keep.programs=true", "--host", f"--owner {owner.pid}"
+        self.write("tool.py", SLEEPER.format("tool.txt"))
+        self.write("t", "program tool.py|say begun")
+        first, _ = self.window(self.folder, *say("do t"), extra=kept)
+        self.guarded(self.other)
+        file = self.folder / "tool.txt"
+        wait_until(lambda: file.is_file() and self.answers() == ["begun"], 60, "the agent started nothing")
+        time.sleep(2)  # its window writes down that the answer is over
+        first.kill(), first.wait()
+        tool = int(file.read_text())
+        self.so(free=1, programs=[{"id": tool, "memory": 20}])
+        wait_until(lambda: not is_running(tool), 30, "it never ended")
+        self.so(free=32)
+        for count in (2, 3):
+            window, _ = self.window(self.folder, "open tool.py", "run agent.focus", "wait 5", *say("told"), extra=kept)
+            wait_until(lambda count=count: len(self.answers()) == count, 60, "Claude never answered")
+            time.sleep(2)
+            window.kill(), window.wait()
+        _, told, after = self.answers()
+        self.assertIn(f"(process {tool}), which a command of this conversation", told)
+        self.assertNotIn("NextEditor ended", after)
 
     def test_another_window_goes_on_when_the_one_that_watches_closes(self):
         first, _ = self.guarded(self.other)

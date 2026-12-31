@@ -95,6 +95,7 @@ The memory counts only when no look in between was good. A sleep that ended late
 - When Windows does not answer, the program that worked most is a guess: one that holds a lock and does nothing can be the cause.
 - It does not measure the disk or the video card.
 - It ends the program and not what that one had started, which goes on and is looked at again.
+- A program that ended can stay in the list of Windows for long when the computer is full. Until it is gone, nobody else ends for its memory.
 - A hidden editor, such as one of an agent or of a check, has no guard.
 
 `platform/guard_rules.cpp` decides and touches nothing, and `platform/guard.cpp` measures and ends. `tests/test_guard.py` checks both with numbers that are made up and programs that sleep. No test has ever brought a computer near its end.

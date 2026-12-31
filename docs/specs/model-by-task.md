@@ -1,6 +1,6 @@
 # The model for each task, and shorter conversations
 
-Built: the levers for agents that wait (Lever 0), the text for the model, and the page Spending. The rest is not. The table and the measures are in the [host](nexthost.md), as a part of the [services](ai-services.md).
+Built: the levers for agents that wait (Lever 0), the text for the model, the page Spending, and the table of models for agents, which only counts for now. The rest is not. The table and the measures are in the [host](nexthost.md), as a part of the [services](ai-services.md).
 
 ## Goal
 
@@ -62,13 +62,17 @@ What the editor does by itself:
 
 | When | What |
 |------|------|
-| Always | Shows the context beside the message box, and what the next step costs only for reading it |
-| Above `agent.warn-at`, 150 thousand | One line: this is the moment to close the task and begin afresh |
-| Above `agent.compact-at`, 200 thousand | Compacts, with the open requests and the decisions of the journal as what to keep. The editor gives the number to Claude Code as [`autoCompactWindow`](https://code.claude.com/docs/en/model-config) |
+| Always | Shows the size of the conversation beside the message box, and what the next step costs only for reading it: 5% of the size. In a narrow panel the cost goes first and then the size |
+| Above `agent.warn-at`, 120 thousand | When it does not work, a card over the message box: begin afresh, or not now. After a "not now" it comes back when the conversation grew by a third. Nothing is written to the model, so it costs nothing |
+| Before `agent.compact-at`, 200 thousand | Claude Code sums the conversation up. The editor gives it the number as [`autoCompactWindow`](https://code.claude.com/docs/en/model-config) in `--settings`, so it wins over the files of the person, and it counts for the agents too. See below |
 | The person comes back after the cache ended, with more than 100 thousand | Offers to begin afresh from the journal, because the next message pays for all of it as new. The cache of a main conversation lasts [1 hour in a plan](https://code.claude.com/docs/en/prompt-caching), and that of an agent 5 minutes |
 | A task ends and another begins | Offers a new conversation with the summary of the journal |
-| The output of a tool is longer than `agent.longest-output`, 12 thousand letters | Goes to a file, and the model gets the start, the end and the name of the file: a `PostToolUse` hook with [`updatedToolOutput`](https://code.claude.com/docs/en/hooks) |
+| The output of a command is longer than `agent.longest-output`, 12 thousand letters | Goes to a file, and the model gets its start and the place of the file. Claude Code does it by itself, with `bashOutputMaxChars` in the same `--settings` (from 2.1.261 on), for a command that worked |
 | Messages of agents and of other windows arrive one after the other | They wait up to 60 s and go in together, because each one alone makes the model read everything again. What the person writes never waits |
+
+**When it sums up.** Tried with Claude Code 2.1.337 against a server of a script: with a window of 200 thousand it sums up at the first message after 167 thousand, and by itself at 367 thousand. So it is 33 thousand below the number, and the card at 120 thousand, and once more at 160, comes before it. A step at the end costs 8.4 thousand tokens of new input for reading, and not 18.4. Between two summaries the conversation is about half as long, so by calculation its steps cost about half for reading. The price is a summary about twice as often, each one a request that reads all once and writes the new start to the cache. 0 leaves it to Claude Code, and it takes no window under 100 thousand.
+
+**What the summary keeps.** `python/nexteditor_keep.py` is a hook `PreCompact` of the kind command, in the same `--settings`. What it prints goes into the order for the summary; for an answer through the protocol of the editor nothing says so. It prints the open requests of the journal of Rulebook in the words of the person, with how far each one is, in at most about 3,000 letters: about 800 tokens, once for each summary. It asks no model. Without a journal, and for an agent, it prints nothing. The rules and decisions come back after the summary by the hook of Rulebook itself.
 
 What the editor tells the model, in its own text (`agent.save-tokens`, about 135 tokens in the cache of each request, so about 7 tokens of new input for each step; agents do not get it): answer the person with results, decisions and problems, and one line for a mere notice; read the lines that are needed and not the whole file; keep a script that runs twice in a file; give an agent the goal and the names of the files, not their content; an agent gives back under 200 words, and the rest in a file; wait for an event and do not ask "is it done".
 
@@ -111,9 +115,47 @@ The person edits it. The first line that fits is used.
 
 Who decides: a model that the person named, always; then the table; then, for a task that fits two lines, one question to Jev. A small model never decides for a whole project, and no request waits more than 1 s for a choice: without an answer it is the line "the rest".
 
-The editor applies it with a hook on the tool `Agent` that changes its `model` (`updatedInput`), or with [`agent.spawn`](https://code.claude.com/docs/en/plugins/mods/overview), which also sees an agent that comes back. Which of the two works in the way the editor runs Claude Code is **to be tried**.
+The editor applies it with a hook on the tool `Agent` that changes its `model` (`updatedInput`), or with [`agent.spawn`](https://code.claude.com/docs/en/plugins/mods/overview), which also sees an agent that comes back. Both work in the way the editor runs Claude Code. **The hook is the one to build.**
+
+Tried with Claude Code 2.1.358 on 2026-12-29: 8 short runs, the conversation with Sonnet, the agents changed to Haiku. The proof is the model in the messages of the agents. The settings and hooks of the person were not loaded.
+
+| | Hook on `Agent` | `agent.spawn` of a mod |
+|---|---|---|
+| Changes the model, in the mode that asks and in auto mode | yes | yes |
+| The call names a model, or the type of the agent fixes one | the hook wins | the mod wins |
+| Question to the person | none | none |
+| Check of auto mode | runs again for each call that was changed: 2.8 to 4.2 s, and about 700 new tokens and 10 thousand from the cache. None for a call that stays as it is | does not run |
+| Own time, without that check | 1 ms | 16 to 30 ms |
+| Tokens added to the conversation | 0 | 0 |
+| Agent started by an agent | seen, with `agent_id` | seen, with `parentAgentId` |
+| Agent that comes back through `SendMessage` | not seen, and it keeps the changed model | seen with `resume`, but the model cannot be changed (documented) |
+| Effort | can be changed in the same answer | cannot. The event `tool.call` can, but then the check of auto mode runs as well |
+
+The hook needs no plugin beside the editor, the table stays in the editor, and auto mode sees the call that really runs. Its rules:
+
+- Answer with `updatedInput` only when the table chooses another model, because only a changed call is checked again.
+- A call that names a model stays as it is. The hook cannot tell whether the person or the conversation named it.
+- The input of the hook does not say that the type of the agent fixes a model. The editor has to read that from the definition of the type, or it overrules it.
+- The conversation file keeps the call as the model wrote it. What an agent really used is in its own messages.
+
+Not tried: the hook together with hooks of the person, a fork (it always inherits, by the documentation), agents of a workflow, and agents in the background.
 
 Three positions of `agent.model-table`: **off**, **only count** (says what it would have chosen, changes nothing) and **on**. It begins with "only count" for a week.
+
+#### What is built
+
+`python/nexteditor_model.py`, a hook `PreToolUse` on `Agent` of the kind command, in the `--settings` of the editor. The position and the table count from the next start of Claude Code. An account of another company gets no hook.
+
+- **The lines**: searches (Haiku), documentation, tests and mechanical changes (Sonnet). Each has a setting, `agent.model-search`, `-docs`, `-tests` and `-mechanical`, with "As it is" to leave it out.
+- **It only goes down.** The line "the rest" keeps the model, and so does the one for architecture, where the table above names Fable: that would cost more. Going up is not built.
+- **The words** are those of the description, in English and Portuguese. Each part of it has to be known, so "Fix the login and add tests" stays. A word such as review, security, crash or design keeps the model, and so does an order that tells a search to change something.
+- **It stays** when the call names a model, when the definition of the type fixes one, for a type that is not found (those of plugins), for a fork, and with `CLAUDE_CODE_SUBAGENT_MODEL`.
+- **The model of now** is read from the answer that has the call. Claude Code writes it about 50 ms after the hook begins, so the hook looks for it for at most 0.5 s. Without a known model it stays.
+- **What is counted** is in `model-table.jsonl` beside the settings of the person: time, id of the call, kind, the two models, and whether it was changed. The page Spending joins it with the files of the agents by that id, and says what the same tokens cost with the other model. A smaller model can need more of them.
+
+It costs no token in "only count", and about 0.1 s for each start of an agent: 40 ms of its own and the wait for the answer. "On" adds the check of auto mode from the table above. If the hook fails or takes 3 s, the agent starts as it was asked.
+
+Tried with Claude Code 2.1.358 in two short runs, in auto mode and in the mode that asks, position "on": a search and an `Explore` began with Haiku, a call that named Sonnet and a task in doubt stayed. By its words, 23 of 162 agents without a model on the computer of the author would have been given a smaller one.
 
 ### When the result is poor
 
@@ -127,7 +169,7 @@ It begins again with the stronger model, with the brief, the changes made and th
 
 ## What is measured
 
-The host writes one line for each agent and each turn in `services/work.jsonl`: day, project, kind, model, effort, the four counts of tokens, requests, largest context, seconds, and how it ended: accepted, came back, went up, dropped. No text of the task.
+Not built, except the counts of the table above. The host writes one line for each agent and each turn in `services/work.jsonl`: day, project, kind, model, effort, the four counts of tokens, requests, largest context, seconds, and how it ended: accepted, came back, went up, dropped. No text of the task.
 
 | Number | Why |
 |--------|-----|
@@ -142,7 +184,7 @@ A line of the table stays on the cheaper model when, after 20 pieces of work, an
 
 - The week before and the week after are not the same work. The comparison is by kind, and it is an indication.
 - "Accepted" is guessed: the work was not sent back and the checks passed. The person can correct it.
-- Instructions of a project that name a model for each work, such as those of the rulebook, are read as the start of the table, so that two rules do not fight.
+- Instructions of a project that name a model for each work, such as those of the rulebook, win, because the conversation then names the model in the call, and the table leaves such a call as it is.
 
 ## Done when
 

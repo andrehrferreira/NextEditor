@@ -5,8 +5,8 @@ or more every request ends with the limit, and with "small" the step `limit` fil
 With "refuses" every request ends with the limit too, but the account goes on saying that it has room. With "expired" it says
 that it is logged in, and every request asks for the login. With "untitled" Claude Code makes no title for a conversation.
 With "waits" a login never ends, as when the person closed the page, and it writes its process in logins.txt for as long as it is alive.
-What the program was asked is added to asked.jsonl there, and how far each process came to steps.txt.
-While there is a file "holds" there, it has a message and does not take it, for a minute at most.
+What the program was asked is added to asked.jsonl there, the name of each request to requests.txt, and how far each process came to steps.txt.
+While there is a file "holds" there, it has a message and does not take it, for a minute at most. With "sleeps" it does not say that it is ready.
 
 A review is a turn of its own: the account says in "review" what is done, a list of
     {"read": "src/menu.cpp"}, {"pause": 2}, {"tool": "Bash", "input": {...}}, {"ask": "Bash"}, {"say": "text"}, {"result": {...}}, {"fields": {...}}, {"init": {...}}, "limit", "compact", "break"
@@ -43,6 +43,8 @@ What the person writes is the script of the turn, with | between the steps:
     limit                 the limit of a small account ends here
     fail <text>           ends the turn with a problem
     break                 ends the program
+    context <tokens>      its next answers have read this much, until it makes a summary
+    kept                  answers with what the hooks before the last summary printed
     remember              answers with everything that was said before, in one line
     told                  answers with what only the model was told
     seen, options         answers with what the editor said about itself, or gave at the start
@@ -63,8 +65,13 @@ import urllib.error
 import urllib.request
 import uuid
 
+import fake_agy
+import fake_mcp
+
 # Without a folder the real program uses the .claude of the person. Here only a check can say which one stands for that.
 CONFIG = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("FAKE_OWN_FOLDER") or "no-account")
+# Those that were added before this process started, as the real program knows them.
+SERVERS = fake_mcp.states_of(CONFIG)
 GO_ON = "Continue from where you left off"
 MODELS = [{"value": "default", "displayName": "Default (recommended)", "description": "The best for most of the work", "supportedEffortLevels": ["low", "medium", "high"], "supportsAutoMode": True},
           {"value": "opus", "displayName": "Opus", "description": "For the hardest work", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsAutoMode": True},
@@ -124,8 +131,14 @@ SENDING = threading.Lock()  # the agents write too
 def note(what):
     """For a check that waits in vain: when each process did what."""
     if CONFIG.is_dir():
-        with (CONFIG / "steps.txt").open("a", encoding="utf-8") as file:
-            file.write(f"{time.strftime('%H:%M:%S')} {os.getpid()} {(option('--session-id') or option('--resume') or 'none')[:8]} {what}\n")
+        fake_agy.note(str(CONFIG / "steps.txt"), f"{time.strftime('%H:%M:%S')} {os.getpid()} {(option('--session-id') or option('--resume') or 'none')[:8]} {what}\n")
+
+
+def wait_while(name):
+    """As long as a check leaves this file there."""
+    give_up = time.monotonic() + 60
+    while (CONFIG / name).exists() and time.monotonic() < give_up:
+        time.sleep(0.05)
 
 
 def send(message):
@@ -133,11 +146,27 @@ def send(message):
         print(json.dumps(message, ensure_ascii=False), flush=True)
 
 
+def project_name(folder):
+    """Name of the folder that Claude Code has for a folder: one "-" for each unit of UTF-16 that is no plain letter, and an end of its own for a long one."""
+    units = memoryview(str(folder).encode("utf-16-le")).cast("H")
+    name = "".join(chr(unit) if unit < 128 and chr(unit).isalnum() else "-" for unit in units)
+    if len(name) <= 200:
+        return name
+    total, end = 0, ""
+    for unit in units:
+        total = (total * 31 + unit) & 0xffffffff
+    total = min(total, 2**32 - total)
+    while total:
+        total, digit = divmod(total, 36)
+        end = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + end
+    return f"{name[:200]}-{end or 0}"
+
+
 class Transcript:
     """The file of the conversation, as Claude Code writes it."""
     def __init__(self):
         self.session = option("--session-id") or option("--resume") or str(uuid.uuid4())
-        folder = CONFIG / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+        folder = CONFIG / "projects" / project_name(os.getcwd())
         self.file = folder / f"{self.session}.jsonl"
         self.records = []
         if source := option("--resume"):
@@ -186,11 +215,13 @@ class Transcript:
         if self.file.exists():
             self.write()
 
-    def say(self, kind, content, id=None, **more):
+    def say(self, kind, content, id=None, use=None, **more):
         parent = next((each["uuid"] for each in reversed(self.records) if each.get("uuid")), None)
         now = time.time()
         record = {"type": kind, "uuid": id or str(uuid.uuid4()), "parentUuid": parent, "sessionId": self.session, "cwd": os.getcwd(), "isSidechain": False,
                   "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03}Z", "message": {"role": kind, "content": content}, **more}
+        if use:
+            record["message"].update(id=f"msg_{time.time_ns()}", usage={**use, "output_tokens": 50})
         self.add(record)
         return record["uuid"]
 
@@ -366,11 +397,12 @@ class Claude:
         self.lines = queue.Queue()
         self.messages = []
         self.answers = {}
+        self.context, self.kept = 0, ""
         self.mode = option("--permission-mode") or "default"
         self.model = option("--model")
         self.effort = option("--effort")
         self.allowed = set()
-        self.is_stopped = False
+        self.is_stopped = self.is_answering = False
         self.transcript = Transcript()
         self.tools = None
         self.has_begun = False
@@ -392,8 +424,12 @@ class Claude:
             line = self.lines.get(timeout=seconds)
         except queue.Empty:
             return
-        if line is None:
-            sys.exit(0)
+        if line is None:  # nothing more comes, and it ends after its answer
+            if not self.is_answering:
+                sys.exit(0)
+            self.lines.put(None)
+            time.sleep(min(seconds, 0.05))
+            return
         if line["type"] == "user":
             line["command"] = str(uuid.uuid4())  # Claude Code gives each command an id of its own, not the one of the message
             self.messages.append(line)
@@ -406,8 +442,8 @@ class Claude:
             self.answers[line["response"]["request_id"]] = line["response"]["response"]
         elif line["type"] == "control_request":
             request = line["request"]
-            with (CONFIG / "asked.jsonl").open("a", encoding="utf-8") as file:
-                file.write(json.dumps(request) + "\n")
+            fake_agy.note(str(CONFIG / "asked.jsonl"), json.dumps(request) + "\n")
+            fake_agy.note(str(CONFIG / "requests.txt"), f"{os.getpid()} {line['request_id']}\n")
             answer = getattr(self, "on_" + request["subtype"], None)
             response = {"subtype": "success", "request_id": line["request_id"], "response": answer(request) or {}} if answer else {"subtype": "error", "request_id": line["request_id"], "error": "Unsupported request"}
             send({"type": "control_response", "response": response})
@@ -416,6 +452,7 @@ class Claude:
         self.hooks = request.get("hooks") or {}
         if self.hooks:
             note("was asked to begin")
+            wait_while("sleeps")
         who = account()
         return {"commands": COMMANDS, "models": MODELS, "account": {"email": who.get("email"), "subscriptionType": who.get("plan", "max")}}
 
@@ -455,6 +492,8 @@ class Claude:
         self.transcript.name("custom-title", "customTitle", request["title"])
 
     def on_cancel_async_message(self, request):
+        if any(each["uuid"] == request["message_uuid"] and "too late" in json.dumps(each) for each in self.messages):
+            return {"cancelled": False}  # it was read at that moment
         before = len(self.messages)
         self.messages = [each for each in self.messages if each["uuid"] != request["message_uuid"]]
         return {"cancelled": len(self.messages) < before}
@@ -466,7 +505,7 @@ class Claude:
         self.agents[request["task_id"]].is_stopped.set()
 
     def on_mcp_status(self, _):
-        return {"mcpServers": [{"name": "nexteditor", "status": "connected", "scope": "dynamic"}, {"name": "weather", "status": "failed", "error": "It did not start", "scope": "user"}]}
+        return {"mcpServers": [{"name": "nexteditor", "status": "connected", "scope": "dynamic"}, {"name": "weather", "status": "failed", "error": "It did not start", "scope": "user"}, *SERVERS]}
 
     def on_mcp_toggle(self, _):
         return {}
@@ -480,20 +519,20 @@ class Claude:
 
     # ─── A turn ──────────────────────────────────────────────────────────────
 
-    def answer(self, content, **more):
-        id = self.transcript.say("assistant", content)
+    def answer(self, content, use=None, **more):
+        id = self.transcript.say("assistant", content, use=use)
         send({"type": "assistant", "uuid": id, "parent_tool_use_id": None, "session_id": self.transcript.session, "message": {"role": "assistant", "content": content}, **more})
 
     def say(self, text, kind="text"):
         field = "thinking" if kind == "thinking" else "text"
         def event(**values):
             send({"type": "stream_event", "parent_tool_use_id": None, "session_id": self.transcript.session, "event": values})
-        message, use = f"msg_{time.time_ns()}", {"input_tokens": 3, "cache_creation_input_tokens": 97, "cache_read_input_tokens": 1000}
+        message, use = f"msg_{time.time_ns()}", {"input_tokens": 3, "cache_creation_input_tokens": 97, "cache_read_input_tokens": (self.context or 1100) - 100}
         event(type="message_start", message={"role": "assistant", "id": message, "usage": {**use, "output_tokens": 1}})
         event(type="content_block_start", index=0, content_block={"type": kind, field: ""})
         for piece in re.findall(r"\S+\s*", text):
             event(type="content_block_delta", index=0, delta={"type": field + "_delta", field: piece})
-        self.answer([{"type": kind, field: text}])
+        self.answer([{"type": kind, field: text}], use=self.context and use)
         event(type="message_delta", usage={**use, "output_tokens": 50})
 
     def rest(self, seconds):
@@ -577,6 +616,10 @@ class Claude:
 
     def compact(self):
         """The file says what the summary is, and the stream only that it is not of the person, as Claude Code 2.1.358 does."""
+        told = {"session_id": self.transcript.session, "cwd": os.getcwd(), "hook_event_name": "PreCompact", "trigger": "auto", "custom_instructions": ""}
+        hooks = [hook for each in json.loads(option("--settings") or "{}").get("hooks", {}).get("PreCompact", []) for hook in each["hooks"]]
+        self.kept = "".join(subprocess.run([hook["command"], *hook["args"]], input=json.dumps(told), capture_output=True, encoding="utf-8", timeout=hook["timeout"], check=True).stdout for hook in hooks).strip()
+        self.context = 0
         id = str(uuid.uuid4())
         self.transcript.add({"type": "system", "subtype": "compact_boundary", "uuid": id, "parentUuid": None, "logicalParentUuid": self.transcript.records[-1]["uuid"], "sessionId": self.transcript.session,
                              "isSidechain": False, "content": "Conversation compacted", "compactMetadata": {"trigger": "auto", "preTokens": 369000}})
@@ -675,6 +718,10 @@ class Claude:
             send({"type": "user", "uuid": str(uuid.uuid4()), "parent_tool_use_id": None, "session_id": self.transcript.session, "message": {"role": "user", "content": order.pop("text")}, **order})
         elif word == "compact":
             self.compact()
+        elif word == "context":
+            self.context = int(rest)
+        elif word == "kept":
+            self.say(self.kept or "nothing")
         elif word == "told":  # what the editor said to the model and not to the person
             self.say(self.told or "nothing")
         elif word == "other":  # what another program does meanwhile
@@ -685,6 +732,8 @@ class Claude:
             self.say(opened)
         elif word == "options":
             self.say(f"model {self.model}, effort {self.effort}, mode {self.mode}, account {CONFIG.name}")
+        elif word == "settings":  # what the editor set for this process
+            self.say(option("--settings") or "{}")
         elif word == "pause":
             self.rest(float(rest))
         elif word == "wait":
@@ -813,9 +862,7 @@ class Claude:
             return
         if not self.has_begun:
             self.has_begun, self.tools = True, Tools()
-        give_up = time.monotonic() + 60
-        while (CONFIG / "holds").exists() and time.monotonic() < give_up:
-            time.sleep(0.05)
+        wait_while("holds")
         note("takes the message")
         send({"type": "system", "subtype": "init", "model": "claude-fake", "session_id": self.transcript.session, "tools": [], "mcp_servers": [{"name": "nexteditor", "status": "connected"}]})
         for message in messages:
@@ -846,7 +893,9 @@ class Claude:
         while True:
             self.take(0.05)
             if self.messages:
+                self.is_answering = True
                 self.turn()
+                self.is_answering = False
             elif self.ended:
                 self.go_on()
 
@@ -868,5 +917,7 @@ if __name__ == "__main__":
         stream.reconfigure(encoding="utf-8")
     if sys.argv[1:2] == ["auth"]:
         authenticate(sys.argv[2])
+    elif sys.argv[1:2] == ["mcp"]:
+        sys.exit(fake_mcp.change(CONFIG, sys.argv[2:]))
     else:
         Claude().run()

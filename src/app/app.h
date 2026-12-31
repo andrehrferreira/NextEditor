@@ -18,6 +18,7 @@
 #include "remote/remote.h"
 #include "rulebook/rulebook.h"
 #include "services_page/key_box.h"
+#include "services_page/question.h"
 #include "update/update.h"
 #include <filesystem>
 #include <functional>
@@ -262,6 +263,8 @@ public:
     SshVault ssh;
     /// Where the person types the key of an AI service.
     ServiceKeyBox serviceKey;
+    /// What the person is asked before an AI service is paid.
+    ServiceQuestion serviceQuestion;
     Plugins plugins;
     /// Python that runs inside of the editor.
     Mods mods;

@@ -1,5 +1,7 @@
 #include "platform/host.h"
 #include "platform/clipboard.h"
+#include "platform/crash_report.h"
+#include "platform/files.h"
 #include "platform/ico.h"
 #include "platform/screen_beat.h"
 #include "ui/theme.h"
@@ -151,7 +153,8 @@ LRESULT Host::State::Handle(UINT message, WPARAM wide, LPARAM low) {
         return 0;
     }
     case WM_CLOSE:
-        owner->RequestClose(wide != kClosesToReopen);
+        owner->reopens = wide == kClosesToReopen;
+        owner->RequestClose(!owner->reopens);
         return 0;
     case WM_QUERYENDSESSION:
         return !owner->mayClose || owner->mayClose();
@@ -446,12 +449,14 @@ void Host::Run(const std::function<void()>& drawFrame) {
             continue;
         }
         state.Frame();
-        if (!state.target || (state.hidden ? state.isPaced : !state.isShown || isMinimized)) Sleep(kUnseenFrame);
+        if (state.target && state.hidden && state.isPaced) MsgWaitForMultipleObjectsEx(0, nullptr, kUnseenFrame, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        else if (!state.target || (!state.hidden && (!state.isShown || isMinimized))) Sleep(kUnseenFrame);
     }
     state.drawFrame = nullptr;
 }
 
 void Host::RequestClose(bool asks) {
+    if (asks) reopens = false; // the person closes it, also after a restart that was given up
     const bool isAsked = asks && asksFirst && asksFirst();
     if (!isAsked && (!mayClose || mayClose())) return CloseNow();
     if (IsIconic(m_state->window)) ShowWindow(m_state->window, SW_RESTORE); // the question is inside the window
@@ -472,16 +477,17 @@ bool Host::UseKeyboard(unsigned long language) const {
 }
 
 void Host::PressWithCtrl(unsigned long place) const {
-    std::array<BYTE, 256> before{};
+    std::array<BYTE, 256> before{}, keys{}; // no key that the person holds just now
     GetKeyboardState(before.data());
-    std::array<BYTE, 256> keys = before;
     keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
     const WPARAM key = MapVirtualKeyW(place, MAPVK_VSC_TO_VK);
     const LPARAM where = static_cast<LPARAM>(place) << 16 | 1;
     SetKeyboardState(keys.data());
     SendMessageW(m_state->window, WM_KEYDOWN, key, where);
-    SetKeyboardState(before.data());
+    keys = {};
+    SetKeyboardState(keys.data());
     SendMessageW(m_state->window, WM_KEYUP, key, where | 0xC0000000);
+    SetKeyboardState(before.data());
 }
 
 void* Host::Device() const { return m_state->device; }
@@ -539,8 +545,11 @@ void Host::Capture(PictureTaker taker, Region region) {
 
 void Host::Wake() const {
     m_state->awakeUntil = GetTickCount64() + kAwake;
+    if (m_state->hidden && GetWindowThreadProcessId(m_state->window, nullptr) == GetCurrentThreadId()) return; // it draws anyway, and a message would take its rest
     PostMessageW(m_state->window, WM_NULL, 0, 0);
 }
+
+void Host::SetPaced(bool on) { m_state->isPaced = on; }
 
 void Host::SetCaption(float height, std::vector<CaptionSpan> controls) {
     m_state->captionHeight = height;
@@ -618,7 +627,8 @@ void Host::PickFiles(Later<std::vector<std::filesystem::path>>& result, const wc
 std::vector<std::filesystem::path> Host::TakeDropped() { return std::exchange(m_state->dropped, {}); }
 
 void Host::OpenFolder(const std::filesystem::path& folder) const {
-    if (!m_state->hidden) ShellExecuteW(m_state->window, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (m_state->hidden) return WriteLog("info", "Host", "Would show " + PathText(folder)); // for the tests
+    ShellExecuteW(m_state->window, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 std::string Host::MoveToBin(const std::filesystem::path& path) const {

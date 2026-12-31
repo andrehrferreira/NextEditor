@@ -14,6 +14,12 @@ bool IsSameProject(const std::filesystem::path& one, const std::filesystem::path
 /// program, with a name for what this kind of work makes, and not there yet.
 void CheckPlaces(const std::filesystem::path& project, Kind kind, const std::string& to, int count);
 Work::Picture ReadPicture(const std::filesystem::path& project, const std::string& from);
+/// The most that goes to a model with one question, about 30 thousand tokens: a decision of Jev takes no more.
+inline constexpr size_t kMostText = 96 << 10;
+/// The texts that go with a question, of at most `most` bytes together. One that may hold a key is never read for that.
+std::vector<Work::File> ReadTexts(const std::filesystem::path& project, const std::vector<std::string>& names, size_t most);
+/// If this is the name of a file that holds keys or passwords: the same rule as KEY_FILES of python/nextbrowser.py.
+bool IsKeyFile(const std::string& path);
 /// Writes the next file of a job and returns its name from the project. The end of the name follows what it is, and a file
 /// that came in the meantime is not written over.
 std::string SaveMade(const std::filesystem::path& project, Kind kind, const std::string& to, int number, const std::string& bytes);

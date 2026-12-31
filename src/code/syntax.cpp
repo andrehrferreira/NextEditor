@@ -413,6 +413,26 @@ std::vector<Token> TokenizeLine(const Language& language, std::string_view line,
     return Reader(language, line, state).Read();
 }
 
+std::string_view ClosingOf(const Language& language, std::string_view line, size_t column, LineState state, char typed) {
+    constexpr std::string_view kOpen = "([{", kClose = ")]}", kBefore = " ;:.,=}])>"; // as in VS Code
+    if (column < line.size() && !kBefore.contains(line[column])) return {};
+    if (const size_t bracket = kOpen.find(typed); bracket != std::string_view::npos) return kClose.substr(bracket, 1);
+    std::string before(line.substr(0, column));
+    LineState after = state;
+    if (const TokenKind kind = TokenizeLine(language, before + " ", after).back().kind; kind == TokenKind::String || kind == TokenKind::Comment || before.ends_with('\\')) return {};
+    const Language& spoken = after.inner && !after.isInside ? Languages()[after.inner - 1u] : language;
+    const std::string one(1, typed), three(3, typed);
+    const auto closing = [&](std::string_view open) {
+        const auto span = std::ranges::find_if(spoken.strings, [&](const TextSpan& each) { return each.open == open && each.close == open; });
+        return span == spoken.strings.end() ? std::string_view() : span->close;
+    };
+    if (spoken.grammar == Grammar::Markdown || closing(one).empty()) return {};
+    if (before.ends_with(typed)) return before.ends_with(three.substr(1)) && !before.ends_with(three) ? closing(three) : std::string_view();
+    if (before.empty() || !IsWord(before.back())) return closing(one);
+    const std::vector<Token> tokens = TokenizeLine(language, before + typed, state); // f"" has a word before it, and don't has one too
+    return tokens.size() > 1 && tokens[tokens.size() - 2].kind == TokenKind::Keyword && tokens.back().kind == TokenKind::String ? closing(one) : std::string_view();
+}
+
 std::vector<std::vector<Token>> Tokenize(const Language& language, const std::vector<std::string>& lines) {
     std::vector<std::vector<Token>> result;
     LineState state;

@@ -188,6 +188,9 @@ The command palette (`Ctrl+Shift+P`) lists every command.
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Shift+Alt+C` | On a file of the explorer: copy it, cut it, paste, copy its path |
 | ``Ctrl+` ``, ``Ctrl+Shift+` `` | Show or hide the terminal, open one more. It is the key left of `1`, which is `'` on a keyboard of Brazil |
 | `Ctrl+Shift+5`, `Alt+Left`, `Alt+Right` | Split the terminal in two side by side, go to the one beside it |
+| `Ctrl+F`, `Ctrl+H` | Find in the file, and replace. In the box: `Alt+C` case, `Alt+W` whole word, `Alt+R` regular expression, `Alt+L` only in the selection |
+| `Alt+Up`, `Alt+Down`, `Shift+Alt+Up`, `Shift+Alt+Down` | Move the lines, copy them. Join and sort are in the command palette |
+| `Ctrl+/` | Make the lines a comment, and back |
 | `Ctrl+\` | Split the editor to the right |
 | `Ctrl+Shift+V`, `Ctrl+K V` | Preview of Markdown in place, beside the text |
 | `Ctrl` and the wheel, a click, a drag | On a picture (PNG, JPEG, GIF, BMP, ICO, TIFF, WebP, SVG): zoom around the mouse, fit it or show its own size, move it. The keys of the zoom do it too while the mouse is over it |
@@ -220,9 +223,9 @@ Settings are plain JSON in three layers, the later one winning. The Settings pag
 <summary><b>Mods, plugins and Python</b></summary>
 
 - **Mods** are Python that runs inside the editor. A `.py` file in `%APPDATA%\NextEditor\mods` runs at once. One in `.nexteditor/mods` of a folder runs after you allow it. A mod adds commands, panels and colors, and runs again when you save it. Start from [`python/mods/example_mod.py`](python/mods/example_mod.py). All they can do is in [`docs/specs/mods.md`](docs/specs/mods.md).
-- **Plugins** are folders with a manifest and a `main.py`. Each runs in its own process, so a broken one cannot take the editor down, and asks for each permission it needs. A starting point is in [`plugin_template/`](plugin_template/).
+- **Plugins** are folders with a manifest and a `main.py`. Each runs in its own process, so a broken one cannot take the editor down, and asks for each permission it needs. [Write a plugin](docs/plugins.md) shows how, step by step.
 - **Python** scripts control a running editor with the module `nexteditor`.
-- **MCP servers** of your Claude Code are listed in the chat, where each one is turned off or connected again.
+- **MCP servers** of your Claude Code are listed in the chat (`/mcp`), where you add one, remove it, turn it off or connect it again.
 
 </details>
 
@@ -236,7 +239,7 @@ NextEditor starts the official command-line program of each provider and talks t
 | **Claude** | `claude` | stream-json | Works |
 | **Antigravity** | `agy acp --stdio` | [Agent Client Protocol](https://agentclientprotocol.com/) | In the code, switched off until it is tried with the real program |
 | **Gemini** | `gemini --acp` | Agent Client Protocol | Planned |
-| **OpenAI Codex** | `codex app-server` | JSON-RPC | In the code, switched off until it is tried with the real program |
+| **OpenAI Codex** | `codex app-server` | JSON-RPC | Works, with the login of ChatGPT that Codex has |
 | **Kimi** | `kimi acp` | Agent Client Protocol | Planned |
 | **opencode** | `opencode acp` | Agent Client Protocol | Planned |
 
@@ -245,7 +248,7 @@ Any other agent that speaks the Agent Client Protocol will be added with a few l
 - **Accounts.** Each account has its own folder, so logins never mix.
 - **One account for each project.** The account chosen in a window belongs to the folder of that window. It comes back with it, and no other window changes. A folder without a choice starts with the last account that was chosen.
 - **Changing account.** The same conversation goes on under the other account of that provider.
-- **Changing provider** (switched off for now, with the other agents). The editor keeps the conversation in a neutral form and hands it to the next AI (e.g. Claude Code ↔ Antigravity), with the files that were touched and the open task.
+- **Changing provider.** The editor keeps the conversation in a neutral form and hands it to the next AI (e.g. Claude Code ↔ Codex), with the files that were touched and the open task.
 
 </details>
 

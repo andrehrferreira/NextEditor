@@ -23,6 +23,8 @@ std::string TextAt(const Json& object, const char* name);
 Json ObjectAt(const Json& object, const char* name);
 double NumberAt(const Json& object, const char* name);
 std::string Lower(std::string text);
+/// The first letters of a text, at most so many bytes and none of them cut in the middle.
+std::string CutText(const std::string& text, size_t most);
 /// If this can be a part of an address, such as the name of a job at a service.
 bool IsPlainName(std::string_view name);
 

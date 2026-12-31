@@ -188,6 +188,19 @@ struct ChildProcess::State {
     HANDLE family = nullptr;
     DWORD id = 0;
     std::string pending;
+    /// What the program has no room for, when nobody waits for it.
+    std::string unsent;
+    bool neverWaits = false;
+
+    void SendWhatFits() {
+        DWORD written = 1;
+        // Small parts, because Windows takes a part as a whole or not at all.
+        for (std::size_t part; written && !unsent.empty(); unsent.erase(0, part)) {
+            part = std::min<std::size_t>(unsent.size(), 1 << 16);
+            if (!WriteFile(input, unsent.data(), static_cast<DWORD>(part), &written, nullptr)) return unsent.clear(); // it ended
+            part = written;
+        }
+    }
 
     ~State() {
         if (process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT) family ? TerminateJobObject(family, 1) : TerminateProcess(process, 1);
@@ -266,6 +279,10 @@ void ChildProcess::Send(const std::vector<std::string>& fields) {
 void ChildProcess::SendLine(const std::string& text) {
     if (!m_state || !m_state->input) return;
     const std::string line = text + "\n";
+    if (m_state->neverWaits) {
+        m_state->unsent += line;
+        return m_state->SendWhatFits();
+    }
     DWORD written = 0;
     WriteFile(m_state->input, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
 }
@@ -277,9 +294,17 @@ void ChildProcess::SendAllAndClose(const std::string& text) {
     Close(m_state->input);
 }
 
+void ChildProcess::NeverWait() {
+    DWORD mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
+    if (m_state && m_state->input) m_state->neverWaits = SetNamedPipeHandleState(m_state->input, &mode, nullptr, nullptr);
+}
+
+std::size_t ChildProcess::Waiting() const { return m_state ? m_state->pending.size() + m_state->unsent.size() : 0; }
+
 std::vector<std::string> ChildProcess::ReadLines() {
     std::vector<std::string> lines;
     if (!m_state || !m_state->output) return lines;
+    m_state->SendWhatFits();
     DWORD available = 0;
     std::size_t total = 0;
     while (total < kMaxReadPerFrame && PeekNamedPipe(m_state->output, nullptr, 0, nullptr, &available, nullptr) && available) {

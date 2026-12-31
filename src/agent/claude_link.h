@@ -1,10 +1,13 @@
 #pragma once
 #include "platform/json_text.h"
+#include "platform/kept_process.h"
 #include "platform/process.h"
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace next {
@@ -42,6 +45,14 @@ struct ClaudeStart {
     bool savesTokens = false;
     /// The cache of its agents lasts 1 hour and not 5 minutes, and costs more to write.
     bool hasHourCache = false;
+    /// Tokens of the window that it counts with: it sums a conversation up a little before. 0 leaves it to Claude Code.
+    int64_t compactAt = 0;
+    /// Letters of the output of a command that the model gets. A longer one goes to a file. 0 leaves it to Claude Code.
+    int longestOutput = 0;
+    /// For the hook that looks at the model of each new agent, see ModelTable. Empty is no hook.
+    std::vector<std::string> modelTable;
+    /// Folder of the notes that Claude Code keeps about the project. Empty leaves them in the folder of the account.
+    std::filesystem::path notes;
     /// Conversation of this process, a new one.
     std::string session;
     /// File of a conversation that it goes on with. Its history is copied to `session` and the file stays as it is.
@@ -57,9 +68,11 @@ struct ClaudeStart {
     std::vector<std::wstring> variables;
     /// Last message of the history that counts, empty for all of it.
     std::string until;
+    /// A keeper has the process, so that it goes on when the editor restarts or falls. Without one it ends with the editor.
+    std::optional<KeeperPlace> keeper;
 };
 
-/// Claude Code of the person, in a process of its own that ends with the editor. It speaks by lines of JSON, as the public
+/// Claude Code of the person, in a process of its own that ends with the editor, unless a keeper has it. It speaks by lines of JSON, as the public
 /// SDK of its agents. The editor starts the program as it is and never sees a login.
 class ClaudeLink {
 public:
@@ -70,14 +83,26 @@ public:
     static std::filesystem::path Find();
     /// Returns why it did not start, empty when it did.
     std::string Start(const ClaudeStart& start);
-    bool IsRunning() const { return m_process.IsRunning(); }
+    /// Takes the process that this keeper has, with its lines after this one. It costs no tokens: nothing is said to it, not even who asks.
+    /// Waits a moment for the keeper. False when it is gone.
+    bool Attach(const std::string& keeper, uint64_t after);
+    /// The keeper of the process, null without one.
+    KeptProcess* Kept() { return std::get_if<KeptProcess>(&m_process); }
+    const KeptProcess* Kept() const { return std::get_if<KeptProcess>(&m_process); }
+    bool IsRunning() const {
+        return std::visit([](const auto& process) { return process.IsRunning(); }, m_process);
+    }
     /// It told what it can do, so it reads what it gets.
     bool IsReady() const { return m_isReady; }
     /// Ends it in the middle of what it does. The conversation stays in its file.
     void End();
-    unsigned long ExitCode() const { return m_process.ExitCode(); }
+    unsigned long ExitCode() const {
+        return std::visit([](const auto& process) { return process.ExitCode(); }, m_process);
+    }
     /// Its process.
-    unsigned long Id() const { return m_process.Id(); }
+    unsigned long Id() const {
+        return std::visit([](const auto& process) { return process.Id(); }, m_process);
+    }
     /// What it said outside of JSON, for when it ends with a problem.
     const std::string& LastWords() const { return m_lastWords; }
 
@@ -92,11 +117,14 @@ public:
 
 private:
     void TakeAnswer(const Json& response);
+    void SendLine(const std::string& line);
 
-    ChildProcess m_process;
+    std::variant<ChildProcess, KeptProcess> m_process;
     std::map<std::string, Reply> m_replies;
     std::vector<std::string> m_waiting;
     std::string m_lastWords;
+    /// Start of the names of its requests. That of a window that came back is a new one: the answers to the window before it still come.
+    std::string m_asker = "editor";
     int m_requests = 0;
     bool m_isReady = false;
 };
@@ -105,6 +133,8 @@ private:
 bool OpenLogin(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& account, bool isLogin);
 /// Asks who is logged in with a folder. It answers with one JSON and ends.
 bool AskStatus(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& account);
+/// Runs `claude mcp` with these arguments in the folder of a project, which adds or removes a server for an account.
+bool StartServerChange(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& account, const std::filesystem::path& folder, std::vector<std::string> arguments);
 /// System prompt shared across agent providers describing NextEditor context.
 const char* EditorAgentRole();
 /// A new name for a conversation or a message.

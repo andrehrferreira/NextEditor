@@ -28,7 +28,7 @@ constexpr std::ptrdiff_t kMostLines = 1'000'000;
 /// Bytes of a line that are shown. All of it is compared.
 constexpr size_t kLongestLine = 2000;
 constexpr double kLookEvery = 1; // seconds
-constexpr int kCommitsOfFile = 20;
+constexpr int kCommitsOfFile = 100;
 
 bool IsMiddleOfLetter(char byte) { return (static_cast<unsigned char>(byte) & 0xC0) == 0x80; }
 
@@ -348,10 +348,10 @@ void DiffEditor::DrawLines() {
 void DiffEditor::DrawFileHistory(App& app) {
     if (std::optional<FileHistory> read = m_readingHistory.Take()) m_history = std::move(*read);
     const GitState& git = app.git.State();
-    if (!m_readingHistory.IsWorking() && app.git.HasLooked() && (!m_history || m_history->root != git.root || m_history->head != git.commit)) {
-        m_readingHistory.Start([root = git.root, head = git.commit, path = app.git.RelativePath(app.Resolve(m_path))] {
-            return FileHistory{root, head, path.empty() ? std::vector<GitCommit>() : Git::History(root, path, kCommitsOfFile)};
-        });
+    // The commits know a file that is renamed in no commit yet only by its name before.
+    const std::string path = !m_source ? "" : m_source->from.empty() ? m_source->path : m_source->from;
+    if (!m_readingHistory.IsWorking() && app.git.HasLooked() && (!m_history || m_history->root != git.root || m_history->head != git.commit || m_history->path != path)) {
+        m_readingHistory.Start([root = git.root, head = git.commit, path] { return FileHistory{root, head, path, path.empty() ? std::vector<GitCommit>() : Git::History(root, path, kCommitsOfFile)}; });
     }
     if (m_readingHistory.IsWorking()) app.host.Wake();
     if (!m_history) return EmptyState(icon::kHistory, "Loading history...", "");
@@ -377,6 +377,7 @@ void DiffEditor::DrawFileHistory(App& app) {
         draw->PopClipRect();
         draw->AddText({metaX, y}, color::kMuted, meta.c_str());
     }
+    if (m_history->commits.size() == static_cast<size_t>(kCommitsOfFile)) Muted(std::format("Only the last {} commits are shown", kCommitsOfFile).c_str());
     ImGui::EndChild();
 }
 

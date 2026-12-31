@@ -1,6 +1,7 @@
 #include "agent/assistant_view.h"
 #include "agent/assistant.h"
 #include "agent/model_menu.h"
+#include "agent/relay.h"
 #include "agent/tool_look.h"
 #include "app/app.h"
 #include "platform/files.h"
@@ -473,7 +474,7 @@ void AssistantView::DrawMessages(App& app, Assistant& assistant, Place& place, f
     place.page.Begin();
     ImGui::SetCursorPos({left, Px(metric::kMargin)});
     std::vector<ChatEntry>& entries = tab.Lines().Entries();
-    if (tab.IsReading()) Muted("Reading the conversation...");
+    if (tab.IsReading() || (tab.IsLoading() && entries.empty())) Muted("Reading the conversation...");
     else if (entries.empty()) DrawWelcome(app, assistant, width);
     if (tab.IsCut() && !tab.IsReading()) {
         ImGui::SetCursorPosX(left);
@@ -622,6 +623,22 @@ void AssistantView::DrawAgainCard(App& app, Conversation& tab) {
     if (TextButton(icon::kRefreshCw, "Try again", true)) tab.Continue(app);
 }
 
+void AssistantView::DrawLongCard(Assistant& assistant) {
+    Conversation& tab = assistant.Active();
+    const Card card("##long", ImGui::GetContentRegionAvail().x);
+    Wrapped(tab.WhyAfresh() + " A new one costs less, and gets a note of where this one is.", color::kMuted, metric::kSmallText);
+    if (TextButton(icon::kPlus, "Begin afresh", true)) {
+        tab.LetGrow();
+        Draft typed = std::exchange(tab.draft, {}); // before the new one, which may move the others
+        typed.text = tab.AfreshText() + (typed.text.empty() ? "" : "\n\n" + typed.text);
+        assistant.New().draft = std::move(typed), assistant.wantsFocus = true;
+        return;
+    }
+    Tooltip("A new conversation, with a note and what is in the box of the message. Nothing goes before you send it, and this one stays in its tab");
+    ImGui::SameLine();
+    if (TextButton(icon::kX, "Not now")) tab.LetGrow(), assistant.wantsFocus = true;
+}
+
 void AssistantView::DrawTodos(const Conversation& tab, Place& place, float width) {
     const std::vector<TodoStep>& todos = tab.Lines().Todos();
     const auto done = std::ranges::count(todos, TodoStep::State::Done, &TodoStep::state);
@@ -756,16 +773,21 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
             for (size_t i = 0; i < queue.size(); ++i) {
                 const auto& queued = queue[i];
                 ImGui::PushID(queued.id.c_str());
-                std::string preview = queued.draft.text;
+                const bool isOfPerson = !queued.draft.IsEmpty() || queued.relayed.empty();
+                std::string preview = isOfPerson ? queued.draft.text : "From " + queued.relayed.front().first + ": " + SentText(queued.relayed.front().second);
+                if (!isOfPerson && queued.relayed.size() > 1) preview = std::format("{} messages. {}", queued.relayed.size(), preview);
                 std::ranges::replace(preview, '\n', ' ');
                 std::ranges::replace(preview, '\r', ' ');
                 if (preview.empty()) preview = "(attachment)";
                 const float controls = Px(78);
                 ImGui::AlignTextToFramePadding();
                 ClippedText(std::format("#{}  {}", i + 1, preview).c_str(), std::max(Px(40), ImGui::GetContentRegionAvail().x - controls), color::kText);
+                NameItem(preview);
                 ImGui::SameLine();
                 AlignRight(controls);
+                ImGui::BeginDisabled(!isOfPerson); // the words of another window are not for the box of the person
                 if (IconButton("edit", icon::kPencil, "Edit queued message")) editId = queued.id;
+                ImGui::EndDisabled();
                 ImGui::SameLine(0, Px(2));
                 if (IconButton("now", icon::kArrowUp, "Stop current turn and send this now")) sendNowId = queued.id;
                 ImGui::SameLine(0, Px(2));
@@ -781,6 +803,7 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
         else if (isClaude && !assistant.shared.program.empty() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
         else if (tab.ProviderId() == "antigravity" && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
         else if (tab.CanContinue()) DrawAgainCard(app, tab);
+        else if (!tab.WhyAfresh().empty()) DrawLongCard(assistant);
         Do(app, assistant, m_composer.Draw(app, assistant, m_pictures, width));
     }
     m_question.Draw(app, tab, width, m_hasKeys);
@@ -1019,33 +1042,6 @@ void AssistantView::DrawPageTitle(const char* title) {
     if (m_hasKeys && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape)) m_page = Page::Chat;
 }
 
-void AssistantView::DrawServers(App& app, Assistant& assistant) {
-    Conversation& tab = assistant.Active();
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(metric::kWideMargin), Px(metric::kMargin)));
-    ImGui::BeginChild("##servers", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PopStyleVar();
-    Wrapped("Programs that give the agent more tools. The one of the editor is always there, with nothing to set up.", color::kMuted, metric::kSmallText);
-    if (const std::string why = tab.ProviderId() == "antigravity" ? assistant.shared.WhyNoAgyCommands() : ""; !why.empty()) Wrapped("The other ones are listed " + why + ".", color::kMuted, metric::kSmallText);
-    if (TextButton(icon::kRefreshCw, "Look again")) tab.AskServers(app);
-    ImGui::Spacing();
-    if (tab.Servers().empty()) Muted("Loading MCP servers...");
-    for (const ServerState& server : tab.Servers()) {
-        const Card card(server.name.c_str(), ImGui::GetContentRegionAvail().x);
-        const bool isOn = server.state != "disabled", isGood = server.state == "connected", isBad = server.state == "failed" || server.state == "needs-auth";
-        PushText(GetFonts().bold, metric::kText);
-        ImGui::TextUnformatted(server.name.c_str());
-        ImGui::PopFont();
-        ImGui::SameLine();
-        Tinted((server.state == "needs-auth" ? "needs a login, with /mcp in the terminal of Claude Code" : server.state).c_str(), isGood ? color::kGreen : isBad ? color::kGold : color::kFaint);
-        if (!server.problem.empty()) Wrapped(server.problem, color::kRed, metric::kSmallText);
-        if (server.name == "nexteditor") continue;
-        if (TextButton(isOn ? icon::kEyeOff : icon::kEye, isOn ? "Turn off" : "Turn on")) tab.ChangeServer(server.name, !isOn), tab.AskServers(app);
-        ImGui::SameLine();
-        if (isOn && TextButton(icon::kRefreshCw, "Connect again")) tab.ReconnectServer(server.name), tab.AskServers(app);
-    }
-    ImGui::EndChild();
-}
-
 void AssistantView::DrawContext(App& app, Assistant& assistant) {
     Conversation& tab = assistant.Active();
     const ContextUse& context = tab.Context();
@@ -1151,7 +1147,7 @@ void AssistantView::OpenPage(App& app, Assistant& assistant, Page page) {
     m_page = page;
     if (page == Page::Accounts) m_accounts.Open(assistant);
     if (page == Page::Spending) m_spending.Open(assistant);
-    if (page == Page::Servers && !assistant.MustAskTrust(assistant.Active())) assistant.Active().AskServers(app);
+    if (page == Page::Servers) m_servers.Open(app, assistant);
 }
 
 void AssistantView::Do(App& app, Assistant& assistant, const Composer::Asked& asked) {
@@ -1233,13 +1229,14 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
     switch (m_page) {
     case Page::Chat: DrawChat(app, assistant); break;
     case Page::Accounts: DrawPageTitle("Accounts"), m_accounts.Draw(app, assistant); break;
-    case Page::Servers: DrawPageTitle("MCP servers"), DrawServers(app, assistant); break;
+    case Page::Servers: DrawPageTitle("MCP servers"), m_servers.Draw(app, assistant); break;
     case Page::Context: DrawPageTitle("Memory of the model"), DrawContext(app, assistant); break;
     case Page::Rewind: DrawPageTitle("Go back"), DrawRewind(app, assistant); break;
     case Page::Agent: DrawAgent(app, assistant); break;
     case Page::Spending: DrawPageTitle("Spending"), m_spending.Draw(app, assistant); break;
     case Page::Task: DrawTask(assistant.Active()); break;
     }
+    m_servers.Update(app, assistant, m_page == Page::Servers);
     KeepKeys();
     ImGui::EndChild();
     if (std::exchange(m_wasChat, m_page == Page::Chat) != m_wasChat && m_wasChat) assistant.wantsFocus = true;
@@ -1247,7 +1244,7 @@ void AssistantView::Draw(App& app, Assistant& assistant) {
 
 std::string AssistantView::State() const {
     constexpr const char* kPages[] = {"chat", "accounts", "servers", "context", "rewind", "agent", "spending", "task"};
-    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : m_page == Page::Spending ? ",\"agentSpending\":" + m_spending.State() : m_page == Page::Task ? ",\"agentTaskText\":" + Quoted(m_taskText) : "";
+    const std::string lines = m_page == Page::Agent ? ",\"agentPageLines\":[" + m_agentLines + "]" : m_page == Page::Spending ? ",\"agentSpending\":" + m_spending.State() : m_page == Page::Servers ? ",\"agentServers\":" + m_servers.State() : m_page == Page::Task ? ",\"agentTaskText\":" + Quoted(m_taskText) : "";
     const char* work = m_hasColumn ? "column" : m_readsWork ? "page" : "hidden";
     std::string frames;
     for (const WorkFrame& each : m_workFrames) frames += std::format("{}[{},{},{},{}]", frames.empty() ? "" : ",", each.frame, each.below, each.first, each.top);

@@ -2,12 +2,15 @@
 #include "platform/files.h"
 #include "platform/procfs_linux.h"
 #include <charconv>
+#include <climits>
 #include <cstdint>
 #include <ctime>
+#include <fcntl.h>
 #include <format>
 #include <fstream>
 #include <sstream>
 #include <unistd.h>
+#include <utility>
 
 namespace next {
 namespace {
@@ -51,6 +54,30 @@ std::string StateOf(const fs::path& folder, const ProcessStat& own) {
     return text;
 }
 
+/// A descriptor of /proc/<process>. It stays the one of this process when another one gets its number later, and says nothing more
+/// then. Below 0 when there is no such process.
+int PlaceOf(pid_t process) { return open(FolderOf(process).c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC); }
+
+/// The link to the folder where the process of a place is now. Empty when it ended.
+std::string LinkToFolder(int place) {
+    std::string link(PATH_MAX, '\0');
+    const ssize_t size = readlinkat(place, "cwd", link.data(), link.size());
+    link.resize(size > 0 ? static_cast<size_t>(size) : 0);
+    return link;
+}
+
+bool IsThere(int place) { return !LinkToFolder(place).empty(); }
+
+fs::path FolderAt(int place) {
+    const fs::path folder = LinkToFolder(place);
+    std::error_code problem;
+    return fs::is_directory(folder, problem) ? folder : fs::path(); // one that was deleted is not there
+}
+
+/// The pointer of FolderOfShell holds a place: one more than its number, so that null is none.
+void* Kept(int place) { return reinterpret_cast<void*>(static_cast<intptr_t>(place) + 1); }
+int PlaceIn(void* kept) { return static_cast<int>(reinterpret_cast<intptr_t>(kept)) - 1; }
+
 } // namespace
 
 bool ReadStat(const fs::path& folder, ProcessStat& stat) {
@@ -64,7 +91,7 @@ bool ReadStat(const fs::path& folder, ProcessStat& stat) {
     unsigned long long user = 0, system = 0, childUser = 0, childSystem = 0;
     rest >> stat.state >> stat.parent;
     for (int field = 5; field < 14; ++field) rest >> skipped;
-    rest >> user >> system >> childUser >> childSystem >> skipped >> skipped >> stat.threads;
+    rest >> user >> system >> childUser >> childSystem >> skipped >> skipped >> stat.threads >> skipped >> stat.started;
     const double second = static_cast<double>(sysconf(_SC_CLK_TCK));
     stat.worked = static_cast<double>(user + system) / second;
     stat.workedByChildren = static_cast<double>(childUser + childSystem) / second;
@@ -98,6 +125,33 @@ std::vector<std::string> ArgumentsOfProcess(pid_t process) {
     return arguments;
 }
 
+FolderOfShell::~FolderOfShell() {
+    if (m_child) close(PlaceIn(m_child));
+}
+
+fs::path FolderOfShell::Read(unsigned long shell, bool ofChild) {
+    if (!shell) return {};
+    const auto process = static_cast<pid_t>(shell);
+    if (!ofChild) {
+        const int place = PlaceOf(process);
+        if (place < 0) return {};
+        fs::path folder = FolderAt(place);
+        close(place);
+        return folder;
+    }
+    if (m_child && !IsThere(PlaceIn(m_child))) close(PlaceIn(std::exchange(m_child, nullptr)));
+    if (!m_child) {
+        ProcessStat own, other;
+        if (!ReadStat(FolderOf(process), own)) return {};
+        for (const pid_t each : AllProcesses()) {
+            if (!ReadStat(FolderOf(each), other) || other.parent != process || other.name != own.name || other.state == 'Z') continue;
+            if (const int place = PlaceOf(each); place >= 0) m_child = Kept(place);
+            break;
+        }
+    }
+    return m_child ? FolderAt(PlaceIn(m_child)) : fs::path();
+}
+
 std::string Utf8(std::wstring_view text) {
     std::string result;
     for (const wchar_t letter : text) {
@@ -124,7 +178,7 @@ std::vector<Program> ReadPrograms() {
                 if (const std::string whole = fs::path(arguments.front()).filename().string(); whole.starts_with(name)) name = whole;
         const std::string status = ReadFile(folder / "status");
         // The memory that is its own, in the computer or moved to the disk: the closest to what Windows promised to it.
-        programs.push_back({static_cast<unsigned long>(process), static_cast<unsigned long>(stat.parent), name, stat.worked, BytesOf(status, "RssAnon:") + BytesOf(status, "VmSwap:"), stat.threads, StateOf(folder, stat), 0});
+        programs.push_back({static_cast<unsigned long>(process), static_cast<unsigned long>(stat.parent), name, stat.worked, BytesOf(status, "RssAnon:") + BytesOf(status, "VmSwap:"), stat.threads, StateOf(folder, stat), stat.started});
     }
     return programs;
 }

@@ -22,9 +22,17 @@ struct KindWords {
     const char* title;
     /// The services in the order to begin with.
     std::vector<const char*> order;
+    /// One of what it makes, and several.
+    const char *one, *many;
+    /// More of them than this in an hour, for one project, and the person is asked first. 0 never asks for that.
+    int mostInHour = 0;
+    /// What the question to the person begins with for "today up to".
+    int usualToday = 10;
 };
 const std::vector<KindWords>& Kinds();
 const KindWords& WordsOf(Kind kind);
+/// The answer goes to the session, and no file is made.
+constexpr bool IsAnswer(Kind kind) { return kind == Kind::Chat || kind == Kind::Judge; }
 
 /// What somebody asked for.
 struct Work {
@@ -46,6 +54,14 @@ struct Work {
     std::string voice = {};
     /// How long a sound is, 0 for what the service likes.
     double seconds = 0;
+    /// A file of the project whose text goes with a question.
+    struct File {
+        std::string name, text;
+    };
+    std::vector<File> files = {};
+    /// What is decided, and the only answers there are: one of `options`, or how far it is on `levels`, which begin with the lowest.
+    /// Without both it is yes or no. `prompt` is then what the questions are about.
+    std::vector<std::string> questions = {}, options = {}, levels = {};
     /// Given by the host, by the choice of the person for this service.
     std::string model = {};
 };
@@ -85,6 +101,8 @@ struct Outcome {
         std::string address = {};
     };
     std::vector<Result> results = {};
+    /// The answer to a question. Of decisions: a list in JSON, one for each question.
+    std::string text = {};
 };
 
 /// What is left at a service.
@@ -94,6 +112,10 @@ struct Credit {
     double left = 0;
     bool isKeyWrong = false;
 };
+
+/// If a service that takes credit, which was bought before, asks as one that is paid by use. With false it asks only above
+/// `mostInHour` of KindWords, as one that costs nothing more.
+inline constexpr bool kCreditAsksFirst = true;
 
 struct Service {
     const char* id;
@@ -108,6 +130,12 @@ struct Service {
     bool isKeyOptional = false;
     /// The model of each kind, until the person says another one.
     std::map<Kind, const char*> models = {};
+    /// Every request costs money, with no plan and no credit that was bought before. The person is asked before each of them.
+    bool isPaidByUse = false;
+    /// Every request takes from a credit that was bought before.
+    bool takesCredit = false;
+    /// What one of these costs, in words for the person and with where it is from. Empty, or null, when that is not known.
+    std::string (*price)(const Work& work) = nullptr;
     /// The most pictures that it takes to start from.
     size_t mostPictures = 0;
     WebRequest (*begin)(const Service& service, const Work& work) = nullptr;
@@ -123,6 +151,8 @@ struct Service {
     std::optional<Credit> (*credit)(const WebReply& reply) = nullptr;
 
     bool Can(Kind kind) const;
+    /// The person is asked before each request, and not only above the limit of an hour.
+    bool AsksFirst() const { return isPaidByUse || (takesCredit && kCreditAsksFirst); }
 };
 
 /// All that the editor knows of, with and without an adapter.

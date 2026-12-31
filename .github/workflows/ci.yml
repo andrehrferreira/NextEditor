@@ -119,7 +119,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.15.2
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libglfw3-dev libgl-dev libx11-dev libcurl4-openssl-dev libgl1-mesa-dri xvfb
+      # The fonts are those of an Ubuntu with a desktop. Some tests count columns, signs and pixels with them.
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libglfw3-dev libgl-dev libx11-dev libcurl4-openssl-dev libgl1-mesa-dri xvfb fonts-noto-core fonts-ubuntu fonts-freefont-ttf
       - run: zig build --summary failures
       - run: pip install -r scripts/requirements-test.txt
       - run: xvfb-run -a python scripts/test.py --part ${{ matrix.part }}/${{ strategy.job-total }}

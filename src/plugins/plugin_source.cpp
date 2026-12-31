@@ -63,6 +63,22 @@ std::optional<PluginPackage> UnpackPlugin(std::string_view bytes, std::string& p
     return problem.empty() ? ReadPackage(files, problem) : std::nullopt;
 }
 
+/// Reads the manifest of a repository, as it is in its main branch.
+WebAnswer ReadManifestOf(const GitHub& github, const std::string& repository) {
+    return github.isOff ? WebAnswer{} : ReadWeb(std::format("{}/{}/HEAD/{}", github.raw, repository, kPluginManifest), kLargestText);
+}
+
+/// The digits at the start of a text, without zeros before them, and the text after them.
+std::string_view TakeNumber(std::string_view& text) {
+    const size_t end = std::min(text.find_first_not_of("0123456789"), text.size());
+    std::string_view number = text.substr(0, end);
+    text.remove_prefix(end);
+    number.remove_prefix(std::min(number.find_first_not_of('0'), number.size()));
+    return number;
+}
+
+bool StartsWithDigit(std::string_view text) { return !text.empty() && text.front() >= '0' && text.front() <= '9'; }
+
 std::string ProblemOf(int status) {
     if (status == 0) return "GitHub did not answer. Check the connection";
     if (status == 403 || status == 429) return "GitHub limits how often it is read. Try again later";
@@ -70,6 +86,11 @@ std::string ProblemOf(int status) {
 }
 
 } // namespace
+
+std::string_view PermissionForEvent(std::string_view event) {
+    if (event == "selection") return "text";
+    return event == "open" || event == "close" || event == "save" || event == "document" ? "files" : "";
+}
 
 std::optional<PluginPackage> ReadManifest(std::string_view text, std::string& problem) {
     const Json json = Json::parse(text, nullptr, false);
@@ -84,7 +105,29 @@ std::optional<PluginPackage> ReadManifest(std::string_view text, std::string& pr
     if (package.name.empty() || package.version.empty()) return problem = std::format("{} needs a \"name\" and a \"version\"", kPluginManifest), std::nullopt;
     if (!package.entry.ends_with(".py")) return problem = std::format("{} needs an \"entry\", a .py file", kPluginManifest), std::nullopt;
     if (!IsInside(package.entry)) return problem = std::format("{} needs an \"entry\" inside the plugin", kPluginManifest), std::nullopt;
+    const Json asked = json.value("permissions", Json::array());
+    if (!asked.is_array()) return problem = std::format("The \"permissions\" of {} have to be a list", kPluginManifest), std::nullopt;
+    for (const Json& each : asked) {
+        const std::string name = each.is_string() ? each.get<std::string>() : each.dump(-1, ' ', false, Json::error_handler_t::replace);
+        if (!std::ranges::contains(kPluginPermissions, name, &PluginPermission::name)) return problem = std::format("{} asks for the permission {}, which this editor does not have", kPluginManifest, name), std::nullopt;
+        if (!std::ranges::contains(package.permissions, name)) package.permissions.push_back(name);
+    }
     return package;
+}
+
+bool IsNewerVersion(std::string_view version, std::string_view than) {
+    for (std::string_view* each : {&version, &than}) {
+        *each = each->substr(0, each->find('+')); // what follows says only how it was built
+        if (each->starts_with('v') && StartsWithDigit(each->substr(1))) each->remove_prefix(1);
+    }
+    if (!StartsWithDigit(version) || !StartsWithDigit(than)) return version != than;
+    while (StartsWithDigit(version) || StartsWithDigit(than)) {
+        const std::string_view a = TakeNumber(version), b = TakeNumber(than);
+        if (a != b) return a.size() != b.size() ? a.size() > b.size() : a > b;
+        for (std::string_view* each : {&version, &than})
+            if (each->starts_with('.') && StartsWithDigit(each->substr(1))) each->remove_prefix(1);
+    }
+    return version.empty() || than.empty() ? version.size() < than.size() : version > than; // 2.0-beta comes before 2.0
 }
 
 std::string RepositoryOf(std::string_view text) {
@@ -101,7 +144,7 @@ std::string RepositoryOf(std::string_view text) {
 
 PluginDownload GitHub::Download(const std::string& repository) const {
     // The manifest comes first: what is not a plugin can be very large.
-    const WebAnswer manifest = isOff ? WebAnswer{} : ReadWeb(std::format("{}/{}/HEAD/{}", raw, repository, kPluginManifest), kLargestText);
+    const WebAnswer manifest = ReadManifestOf(*this, repository);
     if (manifest.status == 404) return {{}, std::format("There is no public repository with a {} at its root there. A private one can be added as a folder or a .zip", kPluginManifest)};
     if (manifest.status != 200) return {{}, ProblemOf(manifest.status)};
     const WebAnswer answer = ReadWeb(std::format("{}/{}/zip/HEAD", archive, repository), kLargestPlugin);
@@ -111,6 +154,21 @@ PluginDownload GitHub::Download(const std::string& repository) const {
     result.package = UnpackPlugin(answer.body, result.problem);
     if (result.package) result.package->source = repository;
     return result;
+}
+
+NewestPlugins GitHub::ReadNewest(const std::vector<std::string>& repositories) const {
+    NewestPlugins newest;
+    for (const std::string& repository : repositories) {
+        const WebAnswer manifest = ReadManifestOf(*this, repository);
+        if (manifest.status == 404) continue; // it is not public anymore, and the plugin still works
+        if (manifest.status != 200) {
+            newest.problem = ProblemOf(manifest.status);
+            break;
+        }
+        std::string ignored;
+        if (std::optional<PluginPackage> package = ReadManifest(manifest.body, ignored)) newest.found[repository] = std::move(*package);
+    }
+    return newest;
 }
 
 std::optional<PluginPackage> ReadPluginZip(const std::filesystem::path& file, std::string& problem) {

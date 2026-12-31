@@ -31,8 +31,8 @@ public:
     /// Ends in one event of the mode that the agent is truly in, also when it does not take the wanted one.
     void SetMode(const std::string& mode) override;
     std::string Mode() const override { return m_isReady ? TrueMode() : ""; }
-    /// Antigravity takes the mode that never asks only when it starts.
-    bool NeedsNewStart(const std::string& mode) const override { return m_isAntigravity && m_startedFree != (mode == "bypassPermissions"); }
+    /// Antigravity and OpenCode take the mode that never asks only when they start.
+    bool NeedsNewStart(const std::string& mode) const override { return (m_isAntigravity || m_isOpenCode) && m_startedFree != (mode == "bypassPermissions"); }
     void SetEffort(const std::string& effort) override;
     void AnswerPermission(const std::string& requestId, const Json& answer) override;
     std::vector<Json> Read() override;
@@ -63,7 +63,8 @@ private:
     void AnswerOutcome(const PendingPermission& pending, Json outcome);
 
     std::string TrueMode() const;
-    bool IsForbidden(const std::string& mode) const;
+    bool IsFree(const std::string& mode) const;
+    bool IsForbidden(const std::string& mode) const { return !m_canBypass && IsFree(mode); }
     /// The mode of this agent for one of the editor: empty when the agent has no modes, and nothing when it has no such mode.
     std::optional<std::string> ModeFor(const std::string& mode) const;
     std::string NameOfMode(const std::string& mode) const;
@@ -99,6 +100,7 @@ private:
     int m_activePromptId = -1;
     int m_liveIndex = 0;
     bool m_isAntigravity = false;
+    bool m_isOpenCode = false;
     bool m_canBypass = false;
     bool m_startedFree = false;
     bool m_hasFailed = false;

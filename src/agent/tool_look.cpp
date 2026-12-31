@@ -94,6 +94,7 @@ ToolLook LookOf(const App& app, const ToolUse& tool, const Json& input) {
         if (tool.name == "MultiEdit") look.name = "Edit";
         if (tool.name == "NotebookEdit") look.name = "Edit notebook";
         look.isClosed = tool.name == "Read";
+        if (const Json& files = PartOf(input, "files"); files.is_array() && !files.empty()) look.what = files.size() == 1 && files[0].is_string() ? ShortPath(app, files[0].get<std::string>()) : std::format("{} files", files.size());
     } else if (tool.name == "Bash" || tool.name == "PowerShell") {
         look.what = FirstLine(TextOf(input, "description").empty() ? TextOf(input, "command") : TextOf(input, "description"));
         look.isClosed = false;
@@ -150,6 +151,12 @@ std::string DoingOf(const App& app, const RunningAgent& agent, const ChatEntry* 
 std::vector<DiffLine> ChangeOf(const App& app, const ToolUse& tool, const Json& input) {
     if (!ChangesFile(tool.name)) return {};
     if (const Json& patch = PartOf(tool.details, "structuredPatch"); patch.is_array() && !patch.empty()) return DiffFromPatch(patch);
+    if (Json patch = PartOf(input, "structuredPatch"); patch.is_array() && !patch.empty()) { // an agent that tells the patch before it writes
+        for (Json& part : patch)
+            if (const std::string file = TextOf(part, "file"), what = TextOf(part, "what"), moved = TextOf(part, "moved"); !file.empty())
+                part["title"] = ShortPath(app, file) + (what.empty() ? "" : " (" + what + ")") + (moved.empty() ? "" : " moves to " + ShortPath(app, moved));
+        return DiffFromPatch(patch);
+    }
     if (tool.name == "NotebookEdit") return DiffOf("", TextOf(input, "new_source"));
     const Json& edits = PartOf(input, "edits");
     if (tool.name == "MultiEdit") {

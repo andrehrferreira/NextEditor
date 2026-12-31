@@ -18,6 +18,8 @@ namespace fs = std::filesystem;
 
 constexpr const char* kAgents = "subagents";
 constexpr uintmax_t kEnd = 256 * 1024;
+/// Claude Code cuts the name of a folder here.
+constexpr size_t kWholeName = 200;
 constexpr size_t kLongestTitle = 120;
 /// Letters of a title made from a message, as a tab and the list have room for.
 constexpr size_t kShortTitle = 40;
@@ -85,14 +87,14 @@ struct Titles {
     std::string Best() const { return !given.empty() || !made.empty() ? TitleFrom(!given.empty() ? given : made) : ShortTitle(!first.empty() ? first : last); }
 };
 
-/// The folders of the account that belong to this one. A long name is cut by Claude Code, with letters of its own at the end.
+/// The folders of the account that belong to this one. Claude Code did not always end a cut name with the same letters, so without the
+/// folder of now it is each one that starts so.
 std::vector<fs::path> ProjectFolders(const fs::path& account, const fs::path& folder) {
-    constexpr size_t kWholeName = 200;
     const std::string name = ProjectName(folder);
     std::error_code problem;
     // The name has the whole path of the project in it.
     const fs::path projects = LongPath(account / "projects");
-    if (name.size() <= kWholeName) return {projects / PathFrom(name)};
+    if (name.size() <= kWholeName || fs::is_directory(projects / PathFrom(name), problem)) return {projects / PathFrom(name)};
     std::vector<fs::path> folders;
     for (const fs::directory_entry& entry : fs::directory_iterator(projects, problem))
         if (PathText(entry.path().filename()).starts_with(name.substr(0, kWholeName))) folders.push_back(entry.path());
@@ -139,11 +141,19 @@ std::vector<Json> LastBranch(std::vector<Json> records) {
 } // namespace
 
 std::string ProjectName(const fs::path& folder) {
-    std::string name = PathText(fs::path(folder).lexically_normal());
-    while (name.size() > 3 && name.ends_with('/')) name.pop_back();
-    for (char& letter : name)
-        if (!std::isalnum(static_cast<unsigned char>(letter))) letter = '-';
-    return name;
+    std::u16string path = PathUnits(folder.lexically_normal().make_preferred());
+    while (path.size() > 3 && path.back() == fs::path::preferred_separator) path.pop_back();
+    std::string name;
+    uint32_t sum = 0;
+    for (const char16_t letter : path) { // as Claude Code counts: one "-" for a letter with an accent and two for an emoji, whatever its bytes in UTF-8 are
+        name += letter < 0x80 && std::isalnum(letter) ? static_cast<char>(letter) : '-';
+        sum = sum * 31 + letter;
+    }
+    if (name.size() <= kWholeName) return name;
+    constexpr uint32_t kBase = 36;
+    std::string end;
+    for (uint32_t rest = sum >> 31 ? 0 - sum : sum; rest || end.empty(); rest /= kBase) end.insert(end.begin(), "0123456789abcdefghijklmnopqrstuvwxyz"[rest % kBase]);
+    return name.substr(0, kWholeName) + "-" + end;
 }
 
 std::vector<PastConversation> ListConversations(const AccountFolders& accounts, const fs::path& folder) {

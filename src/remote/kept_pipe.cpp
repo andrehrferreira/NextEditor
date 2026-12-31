@@ -17,6 +17,28 @@ std::wstring PathOf(const std::string& id) {
 
 std::string KeeperPipe(const std::string& id) { return "NextKeep-" + id; }
 
+std::string InOneLine(std::string_view bytes) {
+    std::string line;
+    line.reserve(bytes.size() + bytes.size() / 16);
+    for (const char each : bytes) {
+        if (each == '\n') line += "\\n";
+        else if (each == '\\') line += "\\\\";
+        else line += each;
+    }
+    return line;
+}
+
+std::string FromOneLine(std::string_view line) {
+    std::string bytes;
+    bytes.reserve(line.size());
+    for (size_t i = 0; i < line.size(); ++i) {
+        const bool isMarked = line[i] == '\\' && i + 1 < line.size();
+        if (isMarked) ++i;
+        bytes += isMarked && line[i] == 'n' ? '\n' : line[i];
+    }
+    return bytes;
+}
+
 std::string_view TakeWord(std::string_view& message) {
     const std::string_view word = message.substr(0, message.find(' '));
     message.remove_prefix(std::min(message.size(), word.size() + 1));
@@ -89,6 +111,8 @@ bool KeptPipe::Write(std::string_view text) {
 }
 
 void KeptPipe::Stop() { SetEvent(m_stops); }
+
+std::filesystem::path MarkOfAlone(const std::filesystem::path& store, const std::string& id) { return store / "host/keep" / (id + ".alone"); }
 
 unsigned long KeptPipe::Window() const {
     ULONG process = 0;

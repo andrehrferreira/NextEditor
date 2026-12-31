@@ -3,12 +3,14 @@
 Build first (zig build), then in this folder: python -m unittest test_agy_ui -v
 Uses tests/fake_agy.py via --agy so no real Antigravity account is touched.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import unittest
 
 from editor import ROOT, FolderTest, command, read_states, wait_until
+import fake_agy
 
 AGY = ROOT / "tests/fake_agy.py"
 CLAUDE = ROOT / "tests/fake_claude.py"
@@ -233,6 +235,14 @@ class AgyUiTest(FolderTest):
             extra_args=("--set", "agent.provider=Antigravity"),
         )
         self.assertTrue(any("Switched to Claude Code" in line for line in state["agentLines"]))
+
+    def test_runs_that_write_down_their_arguments_at_once_lose_no_line(self):
+        """Several subcommands run at the same time, and the other tests here read what each of them wrote."""
+        seen = self.place / "seen.txt"
+        lines = [f"line {number}" for number in range(400)]
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda line: fake_agy.note(str(seen), line + "\n"), lines))
+        self.assertEqual(sorted(seen.read_text(encoding="utf-8").splitlines()), sorted(lines))
 
 
 if __name__ == "__main__":

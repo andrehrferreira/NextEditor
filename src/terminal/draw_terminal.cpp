@@ -8,8 +8,9 @@
 #include "platform/later.h"
 #include "platform/places.h"
 #include "platform/process.h"
+#include "remote/keepers.h"
 #include "settings/settings.h"
-#include "terminal/pseudo_console.h"
+#include "terminal/shell_console.h"
 #include "terminal/shell_kinds.h"
 #include "terminal/sign_fonts.h"
 #include "terminal/terminal.h"
@@ -57,10 +58,20 @@ constexpr ImU32 kSelected = IM_COL32(38, 79, 120, 255);
 
 using Place = TerminalPlace;
 
+/// What a shell of the session before left.
+struct Before {
+    std::vector<std::string> lines;
+    fs::path folder;
+    /// What has its program, which goes on. Empty when it ended with its window.
+    std::string keeper;
+    /// Says what happened when that keeper is gone.
+    std::string gone;
+};
+
 struct Shell {
     Shell(int columns, int rows, size_t kept) : screen(columns, rows, kept), columns(columns), rows(rows) {}
 
-    PseudoConsole console;
+    ShellConsole console;
     TerminalScreen screen;
     /// The one of its program, until the person gives it another.
     std::string name;
@@ -71,6 +82,12 @@ struct Shell {
     fs::path folder;
     /// Shown over its last lines until the person types in it.
     std::string notice;
+    /// There while its keeper gives what its program said before this window came.
+    std::optional<Before> comesBack;
+    /// The screen has the size that it had in the window of before.
+    bool hasSizeBefore = false;
+    /// It came back, so it is told its size also when that is the same: then its program draws itself again.
+    bool wantsSize = false;
     /// If the folder is still there, asked outside of the window: a drive of the network can take long to say it. The program
     /// starts after the answer.
     Later<bool> looking;
@@ -156,10 +173,15 @@ void FollowFolder(Shell& shell) {
     if (now.is_absolute()) shell.folder = now;
 }
 
-void StartShell(Shell& shell, const fs::path& folder) {
+void SayStarted(Shell& shell, const std::string& problem) {
+    if (!problem.empty()) shell.problem = "The terminal could not be started: " + problem;
+}
+
+void StartShell(const App& app, Shell& shell, const fs::path& folder) {
     shell.folder = folder;
     if (shell.screen.IsResizing()) shell.screen.FinishResize(); // nothing draws it again before the program starts
-    if (const std::string problem = shell.console.Start(shell.kind.program, shell.kind.arguments, folder, shell.columns, shell.rows); !problem.empty()) shell.problem = "The terminal could not be started: " + problem;
+    const auto& shared = app.chat.shared;
+    SayStarted(shell, shell.console.Start(PlaceOfKeepers(shared.store, shared.keepersOwner, shared.keepersIdle), {shell.kind.program, shell.kind.arguments, folder}, shell.columns, shell.rows));
 }
 
 /// Starts it in its folder of before, or in the usual one when that is gone or does not answer.
@@ -167,15 +189,32 @@ void StartWhenKnown(const App& app, Shell& shell) {
     const std::optional<bool> isThere = shell.looking.Take();
     if (!isThere && ImGui::GetTime() - shell.lookingSince < kLongestLook) return;
     shell.looking.Drop();
-    if (isThere.value_or(false)) return StartShell(shell, fs::path(shell.folder));
+    if (isThere.value_or(false)) return StartShell(app, shell, fs::path(shell.folder));
     const fs::path usual = StartFolder(app);
-    shell.notice = std::format("{} {}, so this terminal opened in {}", PathText(shell.folder), isThere ? "is gone" : "does not answer", PathText(usual));
-    StartShell(shell, usual);
+    if (!shell.notice.empty()) shell.notice += ". ";
+    shell.notice += std::format("{} {}, so this terminal opened in {}", PathText(shell.folder), isThere ? "is gone" : "does not answer", PathText(usual));
+    StartShell(app, shell, usual);
 }
 
-/// `past` is what a shell of before left on the screen. The new one is on the right of `beside`, or alone. It starts in `folder`
-/// when that is still there.
-void Open(const App& app, const ShellKind& kind, const std::vector<std::string>& past = {}, const Shell* beside = nullptr, const fs::path& folder = {}) {
+/// Starts a new program under the lines of before, in the folder of then when that is still there.
+void StartAfter(const App& app, Shell& shell, const Before& before) {
+    if (!before.lines.empty()) {
+        std::string text = "\x1b[2m";
+        for (const std::string& line : before.lines) text += line + "\r\n";
+        // The new shell begins with an empty screen, so the lines go above it.
+        shell.screen.Write(text + "\x1b[0m" + std::string(static_cast<size_t>(shell.rows), '\n') + "\x1b[H");
+    }
+    shell.notice = before.gone;
+    if (before.folder.empty()) return StartShell(app, shell, StartFolder(app));
+    shell.folder = before.folder, shell.lookingSince = ImGui::GetTime();
+    shell.looking.Start([folder = before.folder] {
+        std::error_code problem;
+        return fs::is_directory(folder, problem);
+    });
+}
+
+/// The new one is on the right of `beside`, or alone.
+void Open(const App& app, const ShellKind& kind, const Shell* beside = nullptr, const Before& before = {}) {
     Terminals& all = All();
     const auto place = beside ? std::next(std::ranges::find(all.shells, beside->id, &Shell::id)) : all.shells.end();
     Shell& shell = *all.shells.emplace(place, all.columns, all.rows, static_cast<size_t>(GetSettings().Number("terminal.kept-lines")));
@@ -185,18 +224,8 @@ void Open(const App& app, const ShellKind& kind, const std::vector<std::string>&
     all.wantsFocus = true;
     shell.name = kind.name;
     shell.kind = kind;
-    if (!past.empty()) {
-        std::string text = "\x1b[2m";
-        for (const std::string& line : past) text += line + "\r\n";
-        // The new shell begins with an empty screen, so the lines go above it.
-        shell.screen.Write(text + "\x1b[0m" + std::string(static_cast<size_t>(shell.rows), '\n') + "\x1b[H");
-    }
-    if (folder.empty()) return StartShell(shell, StartFolder(app));
-    shell.folder = folder, shell.lookingSince = ImGui::GetTime();
-    shell.looking.Start([folder] {
-        std::error_code problem;
-        return fs::is_directory(folder, problem);
-    });
+    if (before.keeper.empty() || !shell.console.Attach(before.keeper)) return StartAfter(app, shell, before);
+    shell.folder = before.folder, shell.comesBack = before;
 }
 
 void CloseShell(int id) {
@@ -232,6 +261,26 @@ void Take(Shell& shell, std::string_view text) {
     shell.hasMoved |= shell.top - screen.Forgotten() != before;
 }
 
+/// The keeper has no program for this shell, so it gets one in another way.
+void StartOtherwise(App& app, Shell& shell, const std::string& why) {
+    if (const std::optional<Before> before = std::exchange(shell.comesBack, {})) return StartAfter(app, shell, *before);
+    app.Log(LogLevel::Info, "Terminal", std::format("{} ends with the window, because nothing keeps it: {}", shell.name, why));
+    SayStarted(shell, shell.console.StartWithout());
+}
+
+/// Gives the screen what a program said that goes on without a window. What it said before this window came is for the size of then, and its
+/// questions had their answers from the window of then.
+void TakeKept(Shell& shell, KeptTerminal& console) {
+    const std::string text = console.Read();
+    if (const KeptTerminal::Size size = console.SizeBefore(); shell.comesBack && !shell.hasSizeBefore && size.columns > 0 && size.rows > 0) {
+        shell.columns = size.columns, shell.rows = size.rows, shell.hasSizeBefore = true;
+        shell.screen = TerminalScreen(size.columns, size.rows, static_cast<size_t>(GetSettings().Number("terminal.kept-lines")));
+    }
+    Take(shell, text);
+    if (const std::string answers = shell.screen.TakeAnswers(); !console.WasBefore()) shell.console.Write(answers);
+    if (shell.comesBack && console.HasAllBefore()) shell.comesBack.reset(), shell.isFitted = shell.wantsSize = true;
+}
+
 void ReadShells(App& app) {
     Terminals& all = All();
     std::vector<int> ended;
@@ -241,11 +290,16 @@ void ReadShells(App& app) {
             StartWhenKnown(app, shell);
             continue;
         }
+        if (const std::string why = shell.console.Refusal(); !why.empty()) {
+            StartOtherwise(app, shell, why);
+            continue;
+        }
         const bool isRunning = shell.console.IsRunning(); // asked before reading, so that the last lines are not lost
-        Take(shell, shell.console.Read());
-        shell.console.Write(shell.screen.TakeAnswers());
+        if (KeptTerminal* kept = shell.console.Kept()) TakeKept(shell, *kept);
+        else Take(shell, shell.console.Read()), shell.console.Write(shell.screen.TakeAnswers());
         if (isRunning) continue;
-        if (const unsigned long code = shell.console.ExitCode()) shell.problem = std::format("{} ended with code {}", shell.name, code);
+        if (const std::string problem = shell.console.Kept() ? shell.console.Kept()->Problem() : ""; !problem.empty()) shell.problem = std::format("{} is not here any more. {}", shell.name, problem);
+        else if (const unsigned long code = shell.console.ExitCode()) shell.problem = std::format("{} ended with code {}", shell.name, code);
         else ended.push_back(shell.id);
     }
     for (const int id : ended) CloseShell(id);
@@ -331,8 +385,8 @@ void Paste(Shell& shell) {
         if (*letter == '\n' && (letter == clipboard || letter[-1] != '\r')) text += '\r';
         else if (*letter != '\n' && *letter != '\x1b') text += *letter; // an escape could end the marks of the paste
     }
-    if (shell.screen.MarksPaste()) return shell.console.Write("\x1b[200~" + text + "\x1b[201~");
-    if (text.find('\r') == std::string::npos) return shell.console.Write(text);
+    if (shell.screen.MarksPaste()) return void(shell.console.Write("\x1b[200~" + text + "\x1b[201~"));
+    if (text.find('\r') == std::string::npos) return void(shell.console.Write(text));
     All().paste = std::move(text), All().pastesTo = shell.id;
 }
 
@@ -608,9 +662,10 @@ void FollowSize(Shell& shell, int columns, int rows) {
     const double now = ImGui::GetTime();
     if (columns != shell.placeColumns || rows != shell.placeRows) shell.placeColumns = columns, shell.placeRows = rows, shell.sizeChanged = now;
     if (all.shown == shell.id) all.columns = columns, all.rows = rows;
-    if ((shell.columns == columns && shell.rows == rows) || (shell.isFitted && now - shell.sizeChanged < kSizeSettles)) return void(shell.isFitted = true);
+    if (shell.comesBack) return; // it has the size of before until all of that was read
+    if ((shell.columns == columns && shell.rows == rows && !shell.wantsSize) || (shell.isFitted && now - shell.sizeChanged < kSizeSettles)) return void(shell.isFitted = true);
     if (shell.screen.IsResizing()) return; // one at a time
-    shell.columns = columns, shell.rows = rows, shell.sizeAsked = now;
+    shell.columns = columns, shell.rows = rows, shell.sizeAsked = now, shell.wantsSize = false;
     shell.screen.ResizeAtRedraw(columns, rows);
     if (!std::exchange(shell.isFitted, true) || !shell.problem.empty()) Take(shell, ""), shell.screen.FinishResize(); // there is nothing to draw again
     else if (!PseudoConsole::DrawsAgain()) Take(shell, "");
@@ -813,7 +868,7 @@ void NewTerminal(App& app) {
 
 void SplitTerminal(App& app) {
     app.ShowBottom(BottomTab::Terminal);
-    if (const Shell* shell = Shown()) Open(app, ShellKind(shell->kind), {}, shell);
+    if (const Shell* shell = Shown()) Open(app, ShellKind(shell->kind), shell);
     else Open(app, UsualShell());
 }
 
@@ -849,9 +904,10 @@ void FindInTerminal(App& app) {
 Json KeepTerminals() {
     Json list = Json::array();
     size_t shown = 0;
+    bool isKept = false;
     for (Shell& shell : All().shells) {
         if (!shell.problem.empty()) continue;
-        FollowFolder(shell);
+        if (!shell.comesBack) FollowFolder(shell);
         if (shell.id == All().shown) shown = list.size();
         Json lines = Json::array();
         size_t end = shell.screen.IsFullScreen() ? 0 : shell.screen.Count(); // a program had the whole screen, and it is gone
@@ -861,21 +917,34 @@ Json KeepTerminals() {
             line += shell.screen.TextOf(i);
             if (!shell.screen.Row(i).isWrapped || i + 1 == end) lines.push_back(std::exchange(line, {}));
         }
+        if (shell.comesBack) lines = shell.comesBack->lines;
         list.push_back({{"shell", shell.kind.name}, {"name", shell.name}, {"group", shell.group}, {"share", shell.share}, {"folder", PathText(shell.folder)}, {"lines", std::move(lines)}});
+        if (const std::string keeper = shell.console.Keeper(); !keeper.empty()) list.back()["keeper"] = keeper, isKept = true;
     }
-    return {{"list", std::move(list)}, {"shown", shown}};
+    Json kept = {{"list", std::move(list)}, {"shown", shown}};
+    if (isKept) kept["window"] = OwnId(), kept["born"] = OwnBirth();
+    return kept;
+}
+
+void EndTerminals(bool goOn) {
+    for (Shell& shell : All().shells)
+        if (KeptTerminal* kept = shell.console.Kept()) goOn ? kept->Leave() : kept->Kill();
 }
 
 void RestoreTerminals(App& app, const Json& kept) {
     const std::vector<ShellKind> kinds = FindShells();
     std::vector<int> opened;
-    int before = 0; // group of the one before
+    int last = 0; // group of the one before
+    // A second window with the same folder leaves the programs to the first, which is still there.
+    const bool isOfAnother = IsAnotherWindow(kept.value("window", 0UL), kept.value("born", ""));
     for (const Json& each : kept.at("list")) {
         const int group = each.value("group", 0);
-        const Shell* beside = group && group == before && !opened.empty() ? Shown() : nullptr;
-        before = group;
+        const Shell* beside = group && group == last && !opened.empty() ? Shown() : nullptr;
+        last = group;
         const auto kind = std::ranges::find(kinds, each.at("shell").get<std::string>(), &ShellKind::name);
-        Open(app, kind != kinds.end() ? *kind : UsualShell(), each.at("lines").get<std::vector<std::string>>(), beside, PathFrom(each.value("folder", "")).make_preferred());
+        Before before{.lines = each.at("lines").get<std::vector<std::string>>(), .folder = PathFrom(each.value("folder", "")).make_preferred(), .keeper = isOfAnother ? "" : each.value("keeper", ""), .gone = ""};
+        if (!before.keeper.empty()) before.gone = KeptProcess::WasAlone(app.chat.shared.store, before.keeper) ? "No window was open for too long, so what ran here was ended. This is a new terminal" : "What ran here ended with the program that kept it. This is a new terminal";
+        Open(app, kind != kinds.end() ? *kind : UsualShell(), beside, before);
         Shown()->share = std::clamp(each.value("share", 1.0f), 0.01f, 100.0f);
         if (const std::string name = each.value("name", ""); !name.empty() && name != each.at("shell").get<std::string>()) Shown()->name = name;
         opened.push_back(All().shown);

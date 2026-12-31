@@ -4,6 +4,7 @@
 #include "platform/process.h"
 #include "remote/channel.h"
 #include "remote/kept_pipe.h"
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -22,6 +23,8 @@ namespace next {
 namespace {
 
 constexpr size_t kMaxReadPerFrame = 1 << 18;
+constexpr size_t kMostUnread = 1 << 20; // bytes of a terminal that wait for the window, and then the program waits
+constexpr size_t kMostUnsent = 1 << 26; // bytes for a terminal, as in PseudoConsole
 constexpr ULONGLONG kOpensIn = 20000;                    // milliseconds
 constexpr std::chrono::milliseconds kGoodbye(5000);      // that Kill and Leave wait at most, on a computer that is too busy
 constexpr const wchar_t* kProgram = L"nexthost.exe";
@@ -36,15 +39,8 @@ std::string NewName() {
     return name;
 }
 
-std::string Utf8(std::wstring_view text) {
-    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    std::string result(static_cast<size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), size, nullptr, nullptr);
-    return result;
-}
-
-/// What the keeper needs to start the program, in one line.
-std::string StartOf(const KeeperPlace& place, const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
+/// What the keeper needs to start the program.
+Json StartOf(const KeeperPlace& place, const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
     // The keeper has the variables of the desktop, so it is always told these.
     const std::wstring all = variables.empty() ? VariablesWith({}, {}) : variables;
     Json each = Json::array();
@@ -52,7 +48,14 @@ std::string StartOf(const KeeperPlace& place, const std::filesystem::path& progr
     std::error_code problem;
     Json start = {{"program", PathText(program)}, {"arguments", arguments}, {"folder", PathText(folder.empty() ? std::filesystem::current_path(problem) : folder)}, {"variables", std::move(each)}};
     if (!place.ceiling.empty()) start["ceiling"] = {{"name", place.ceiling}, {"processor", place.limits.processor}, {"memory", place.limits.memory}, {"programs", place.limits.programs}};
-    return "start " + start.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
+    return start;
+}
+
+std::string MessageOf(const Json& start) { return "start " + start.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n"; }
+
+bool CanStart(const KeeperPlace& place, const std::filesystem::path& program) {
+    std::error_code problem;
+    return std::filesystem::is_regular_file(place.keeper, problem) && std::filesystem::is_regular_file(program, problem);
 }
 
 } // namespace
@@ -73,16 +76,23 @@ struct KeptProcess::State {
     std::condition_variable changed;
     std::deque<std::string> toSend;
     std::deque<Line> lines;
+    /// Of a terminal, the number of its first byte that is still here, and how much waits for the keeper.
+    std::string output;
+    uint64_t outputFrom = 1;
+    size_t unsent = 0;
+    KeptTerminal::Size size;
     std::unique_ptr<KeptPipe> pipe;
     std::optional<unsigned long> code;
     std::string problem;
     unsigned long process = 0;
-    uint64_t last = 0, read = 0;
+    uint64_t last = 0, read = 0, before = 0;
     bool isAttached = false, isTaken = false, takesInput = true;
     /// All that the program will say is here, whatever the reason.
     bool isOver = false;
     /// Nobody is at the other end any more.
     bool isClosed = false;
+    /// Nobody reads any more.
+    bool isUnread = false;
     /// The window does not want it any more, so what waits has to end.
     bool stops = false;
     std::thread reader, writer;
@@ -151,16 +161,24 @@ struct KeptProcess::State {
     /// One message of the keeper. False when nothing more comes.
     bool Take(std::string_view message) {
         const std::string_view word = TakeWord(message);
-        const std::scoped_lock lock(mutex);
+        std::unique_lock lock(mutex);
         changed.notify_all();
-        if (word == "line") {
+        if (word == "bytes") {
+            changed.wait(lock, [this] { return stops || isUnread || output.size() < kMostUnread; });
+            if (!isUnread) output += FromOneLine(message);
+        } else if (word == "line") {
             const std::string_view number = TakeWord(message);
             uint64_t value = 0;
             std::from_chars(number.data(), number.data() + number.size(), value);
             if (value > last) lines.push_back({last = value, std::string(message)});
         } else if (word == "attached") {
             const Json said = Json::parse(message, nullptr, false);
-            if (said.is_object()) process = said.value("process", 0UL), takesInput = said.value("takesInput", true);
+            if (said.is_object()) process = said.value("process", 0UL), before = said.value("last", uint64_t{0}), takesInput = said.value("takesInput", true);
+            if (said.is_object() && said.contains("columns")) {
+                output = said.value("modes", ""), outputFrom = said.value("first", uint64_t{1}) - output.size();
+                size = {said.value("columns", 0), said.value("rows", 0)};
+            }
+            if (!keeper.empty()) before = 0; // this window started it, so the first questions of the terminal are for this one
             isAttached = true;
         } else if (word == "ended") {
             unsigned long value = 1;
@@ -188,6 +206,7 @@ struct KeptProcess::State {
             lock.lock();
             // It leaves the list only now, so that who waits for an empty one knows that all of it went.
             toSend.pop_front();
+            unsent -= text.size();
             changed.notify_all();
             if (!isWritten) return;
         }
@@ -196,8 +215,14 @@ struct KeptProcess::State {
     void Post(std::string message) {
         const std::scoped_lock lock(mutex);
         if (isTaken || isClosed) return;
+        unsent += message.size();
         toSend.push_back(std::move(message));
         changed.notify_all();
+    }
+
+    bool HasRoomFor(size_t size) const {
+        const std::scoped_lock lock(mutex);
+        return unsent + size <= kMostUnsent;
     }
 };
 
@@ -222,9 +247,8 @@ void KeptProcess::Open(std::string id, std::string first, const KeeperPlace* pla
 }
 
 bool KeptProcess::Start(const KeeperPlace& place, const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
-    std::error_code problem;
-    if (!std::filesystem::is_regular_file(place.keeper, problem) || !std::filesystem::is_regular_file(program, problem)) return false;
-    Open(NewName(), StartOf(place, program, arguments, folder, variables), &place);
+    if (!CanStart(place, program)) return false;
+    Open(NewName(), MessageOf(StartOf(place, program, arguments, folder, variables)), &place);
     return true;
 }
 
@@ -233,6 +257,11 @@ bool KeptProcess::Attach(const std::string& keeper, uint64_t after) {
     Open(keeper, std::format("attach {}\n", after), nullptr);
     m_state->last = m_state->read = after;
     return true;
+}
+
+bool KeptProcess::WasAlone(const std::filesystem::path& store, const std::string& keeper) {
+    std::error_code problem;
+    return !keeper.empty() && std::filesystem::exists(MarkOfAlone(store, keeper), problem);
 }
 
 void KeptProcess::Send(const std::vector<std::string>& fields) { SendLine(JoinFields(fields)); }
@@ -271,7 +300,7 @@ std::vector<std::string> KeptProcess::ReadLines() {
 bool KeptProcess::IsRunning() const {
     if (!m_state) return false;
     const std::scoped_lock lock(m_state->mutex);
-    return !m_state->isOver || !m_state->lines.empty();
+    return !m_state->isOver || !m_state->lines.empty() || !m_state->output.empty();
 }
 
 unsigned long KeptProcess::ExitCode() const {
@@ -294,7 +323,9 @@ void KeptProcess::Kill() {
         // A new keeper that nobody reached yet goes away by itself, without a program. One that this window comes back to has a program,
         // so it is told as soon as it is reached.
         if ((state.pipe || state.keeper.empty()) && !state.isTaken && !state.isClosed) {
+            state.isUnread = true;
             state.toSend.emplace_back("end\n");
+            state.unsent += state.toSend.back().size();
             state.changed.notify_all();
             // The keeper ends at once, and that closes the pipe. Another window that has the program meanwhile keeps it.
             state.changed.wait_for(lock, kGoodbye, [&] { return state.isClosed; });
@@ -324,6 +355,12 @@ uint64_t KeptProcess::LastLine() const {
     return m_state->read;
 }
 
+uint64_t KeptProcess::LastBefore() const {
+    if (!m_state) return 0;
+    const std::scoped_lock lock(m_state->mutex);
+    return m_state->before;
+}
+
 void KeptProcess::Have(uint64_t line) {
     if (m_state) m_state->Post(std::format("have {}\n", line));
 }
@@ -344,6 +381,60 @@ std::string KeptProcess::Problem() const {
     if (!m_state) return {};
     const std::scoped_lock lock(m_state->mutex);
     return m_state->problem;
+}
+
+std::string KeptTerminal::Start(const KeeperPlace& place, const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, int columns, int rows, const std::wstring& variables) {
+    if (!CanStart(place, program)) return "The program is not there, or the one that holds it";
+    KeeperPlace own = place;
+    own.ceiling.clear();
+    Json start = StartOf(own, program, arguments, folder, variables);
+    start["terminal"] = {{"columns", columns}, {"rows", rows}};
+    m_wasBefore = false;
+    m_process.Open(NewName(), MessageOf(start), &place);
+    return "";
+}
+
+bool KeptTerminal::Attach(const std::string& keeper) {
+    m_wasBefore = false;
+    return m_process.Attach(keeper, 0);
+}
+
+bool KeptTerminal::Write(std::string_view text) {
+    if (!m_process.m_state || text.empty()) return true;
+    if (!m_process.m_state->HasRoomFor(text.size())) return false;
+    m_process.m_state->Post("type " + InOneLine(text) + "\n");
+    return true;
+}
+
+std::string KeptTerminal::Read() {
+    if (!m_process.m_state) return {};
+    KeptProcess::State& state = *m_process.m_state;
+    const std::scoped_lock lock(state.mutex);
+    size_t size = std::min(state.output.size(), kMaxReadPerFrame);
+    // Either all of it is from before this window, or nothing.
+    if (size && state.outputFrom <= state.before) size = static_cast<size_t>(std::min<uint64_t>(size, state.before + 1 - state.outputFrom));
+    m_wasBefore = size && state.outputFrom <= state.before;
+    std::string text = state.output.substr(0, size);
+    state.output.erase(0, size);
+    state.outputFrom += size;
+    state.changed.notify_all();
+    return text;
+}
+
+bool KeptTerminal::HasAllBefore() const {
+    if (!m_process.m_state) return true;
+    const std::scoped_lock lock(m_process.m_state->mutex);
+    return m_process.m_state->isAttached && m_process.m_state->outputFrom > m_process.m_state->before;
+}
+
+KeptTerminal::Size KeptTerminal::SizeBefore() const {
+    if (!m_process.m_state) return {};
+    const std::scoped_lock lock(m_process.m_state->mutex);
+    return m_process.m_state->size;
+}
+
+void KeptTerminal::Resize(int columns, int rows) {
+    if (m_process.m_state) m_process.m_state->Post(std::format("size {} {}\n", std::max(columns, 1), std::max(rows, 1)));
 }
 
 } // namespace next

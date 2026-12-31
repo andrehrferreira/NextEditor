@@ -1,11 +1,13 @@
 #include "nexthost/keep/keeper.h"
 #include "nexthost/keep/kept_lines.h"
+#include "nexthost/keep/kept_output.h"
 #include "nexthost/roles.h"
 #include "platform/agent_ceiling.h"
 #include "platform/crash_report.h"
 #include "platform/json_text.h"
 #include "platform/process.h"
 #include "remote/kept_pipe.h"
+#include "terminal/pseudo_console.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -14,6 +16,7 @@
 #include <condition_variable>
 #include <deque>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,8 +34,10 @@ constexpr double kStartsIn = 30; // seconds that the first window has to say whi
 constexpr double kLooksAgain = 3600;
 constexpr size_t kMostAtOnce = 1 << 16;
 constexpr int kKeptLogs = 40;
+constexpr std::chrono::days kKeptMarks{90};
 constexpr size_t kLastWords = 1 << 20; // bytes that are still read when the program ended: what its pipe can hold
 constexpr const char* kNoWindow = "refused Only a window of the editor may talk to the keeper of a program\n";
+constexpr const char* kNoSuchMessage = "There is no such message";
 constexpr const char* kNotAttached = "refused The program is with another window now\n";
 
 std::filesystem::path PathFrom(const Json& text) {
@@ -81,7 +86,7 @@ struct Caller {
     KeptPipe pipe;
     /// Messages for it, each with its end of line, which go before the lines of the program.
     std::deque<std::string> says;
-    /// The next line that it gets while it is attached.
+    /// The next line that it gets while it is attached, or the next byte of a terminal.
     uint64_t next = 0;
     bool knowsEnd = false;
     /// The end is in its pipe, where it stays also when the keeper is gone.
@@ -103,6 +108,7 @@ public:
         if (m_options.owner) std::thread([this] { WaitForOwner(); }).detach();
         std::unique_lock lock(m_mutex);
         for (double left = SecondsLeft(); !m_isOver && left > 0; left = SecondsLeft()) m_changed.wait_for(lock, std::chrono::duration<double>(std::min(left, kLooksAgain)));
+        if (!m_isOver && m_id) std::ofstream(MarkOfAlone(m_options.store, m_options.id)); // so the next window does not go on by itself
         return EXIT_SUCCESS;
     }
 
@@ -113,10 +119,11 @@ private:
     double SecondsLeft() {
         if (m_attached) return kLooksAgain;
         const double alone = std::chrono::duration<double>(Clock::now() - m_aloneSince).count();
-        if (!m_process) return kStartsIn - alone;
+        if (!m_id) return kStartsIn - alone;
         if (alone < m_options.idle) return m_options.idle - alone;
         if (m_ended) return 0;
-        if (!std::exchange(m_closesInput, true)) {
+        // A shell has no answer to end after, so a terminal stays as it is until the end.
+        if (!m_terminal && !std::exchange(m_closesInput, true)) {
             WriteLog("info", "Keeper", "No window came back, so the program gets no more input and ends after its answer");
             m_changed.notify_all();
         }
@@ -163,45 +170,64 @@ private:
         const std::scoped_lock lock(m_mutex);
         caller->isGone = true;
         if (m_attached == caller.get()) m_attached = nullptr, m_aloneSince = Clock::now();
-        if (!m_process) m_isOver = true; // the window left without a program, and no other one knows this keeper
+        if (!m_id) m_isOver = true; // the window left without a program, and no other one knows this keeper
         m_changed.notify_all();
     }
 
     /// What a window asks for. Under the lock.
     void Take(Caller& caller, std::string_view word, std::string_view message) {
         if (word == "start") {
-            if (m_process) throw std::runtime_error("This keeper has a program already");
+            if (m_id) throw std::runtime_error("This keeper has a program already");
             if (const std::string problem = Start(Json::parse(message)); !problem.empty()) return caller.says.push_back("failed " + problem + "\n");
             return Attach(caller, 0);
         }
         if (word == "attach") {
-            if (!m_process) throw std::runtime_error("This keeper has no program yet");
+            if (!m_id) throw std::runtime_error("This keeper has no program yet");
             return Attach(caller, NumberIn(message));
         }
         // What was on its way when another window came is not for the program: only one speaks to it.
         if (m_attached != &caller) return caller.says.emplace_back(kNotAttached), void();
-        if (word == "send") {
+        if (word == "end") {
+            m_isOver = true;
+        } else if (m_terminal) {
+            TakeForTerminal(word, message);
+        } else if (word == "send") {
             if (!m_closesInput) m_input.append(message).push_back('\n');
         } else if (word == "last") {
             if (!std::exchange(m_closesInput, true)) m_input.append(message);
         } else if (word == "have") {
             m_lines.Forget(std::min(NumberIn(message), caller.next - 1));
             LookIfDone();
-        } else if (word == "end") {
-            m_isOver = true;
         } else {
-            throw std::runtime_error("There is no such message");
+            throw std::runtime_error(kNoSuchMessage);
+        }
+    }
+
+    void TakeForTerminal(std::string_view word, std::string_view message) {
+        if (word == "type") {
+            if (!m_terminal->Write(FromOneLine(message))) throw std::runtime_error("The program does not read, and no more can wait for it");
+        } else if (word == "size") {
+            const uint64_t columns = NumberIn(TakeWord(message));
+            Resize(columns, NumberIn(message));
+        } else {
+            throw std::runtime_error(kNoSuchMessage);
         }
     }
 
     /// Gives this window the lines after this one, and what comes. The window that had them gets nothing more.
     void Attach(Caller& caller, uint64_t after) {
-        if (after > m_lines.Last()) throw std::runtime_error(std::format("The program has said {} lines, and not {}", m_lines.Last(), after));
+        if (!m_terminal && after > m_lines.Last()) throw std::runtime_error(std::format("The program has said {} lines, and not {}", m_lines.Last(), after));
         if (m_attached && m_attached != &caller) m_attached->says.emplace_back("taken\n");
         m_attached = &caller;
         caller.next = std::max(after + 1, m_lines.First());
         caller.knowsEnd = caller.isToldEnd = false;
-        const Json answer = {{"process", m_id}, {"first", caller.next}, {"last", m_lines.Last()}, {"takesInput", !m_closesInput}};
+        Json answer = {{"process", m_id}, {"first", caller.next}, {"last", m_lines.Last()}, {"takesInput", !m_closesInput}};
+        if (m_terminal) {
+            // The screen of a window that comes back is empty, so it gets all that is here.
+            const KeptOutput::Beginning beginning = m_output.Begin();
+            answer["first"] = caller.next = beginning.first, answer["last"] = m_output.Last();
+            answer["modes"] = beginning.modes, answer["columns"] = m_columns, answer["rows"] = m_rows;
+        }
         caller.says.push_back("attached " + answer.dump() + "\n");
     }
 
@@ -217,6 +243,12 @@ private:
             text = std::move(caller.says.front());
             caller.says.pop_front();
         } else if (m_attached == &caller) {
+            if (caller.next <= m_output.Last()) {
+                const std::string_view bytes = m_output.Read(caller.next, kMostAtOnce);
+                caller.next += bytes.size();
+                m_changed.notify_all(); // the program may wait for that
+                return "bytes " + InOneLine(bytes) + "\n";
+            }
             for (; caller.next <= m_lines.Last() && text.size() < kMostAtOnce; ++caller.next) text.append(std::format("line {} ", caller.next)).append(m_lines.Read(caller.next)).push_back('\n');
             if (text.empty() && m_ended && !std::exchange(caller.knowsEnd, true)) text = std::format("ended {}\n", *m_ended);
         }
@@ -251,12 +283,14 @@ private:
             windows = ceiling->at("name").get<std::string>();
             limits = {ceiling->at("processor").get<double>(), ceiling->at("memory").get<double>(), ceiling->at("programs").get<double>()};
         }
-        const std::filesystem::path program = PathFrom(start.at("program")), folder = PathFrom(start.at("folder"));
+        // The Command Prompt takes the / of its own path for switches, and ends.
+        const std::filesystem::path program = PathFrom(start.at("program")).make_preferred(), folder = PathFrom(start.at("folder")).make_preferred();
         const auto arguments = start.at("arguments").get<std::vector<std::string>>();
         if (const std::string refusal = RefusalOf(program, folder); !refusal.empty()) {
             WriteLog("warning", "Keeper", refusal);
             return refusal;
         }
+        if (const auto terminal = start.find("terminal"); terminal != start.end()) return StartTerminal(*terminal, program, arguments, folder, variables);
         const WaitingProgram made = CreateWaiting(program, arguments, folder, variables);
         if (!made.process) {
             for (const HANDLE each : {made.input, made.output})
@@ -273,6 +307,42 @@ private:
         std::thread([this, input = made.input] { WriteProgram(input); }).detach();
         WriteLog("info", "Keeper", std::format("Keeps the process {}", m_id));
         return "";
+    }
+
+    /// The same in a terminal. The job of this process ends it, as the one of a window does, and no ceiling holds it.
+    std::string StartTerminal(const Json& size, const std::filesystem::path& program, const std::vector<std::string>& arguments, const std::filesystem::path& folder, const std::wstring& variables) {
+        auto terminal = std::make_unique<PseudoConsole>();
+        m_columns = size.at("columns").get<int>(), m_rows = size.at("rows").get<int>();
+        if (std::string problem = terminal->Start(program, arguments, folder, m_columns, m_rows, variables); !problem.empty()) return problem;
+        m_terminal = std::move(terminal);
+        m_id = m_terminal->Id();
+        std::thread([this] { ReadTerminal(); }).detach();
+        WriteLog("info", "Keeper", std::format("Keeps the process {} in a terminal", m_id));
+        return "";
+    }
+
+    void ReadTerminal() {
+        for (std::string text; !(text = m_terminal->WaitForMore()).empty();) {
+            std::unique_lock lock(m_mutex);
+            // A window that does not read holds the program up, as the one of a terminal does, and loses nothing.
+            m_changed.wait(lock, [&] { return !m_attached || m_output.Last() + 1 + text.size() - m_attached->next <= KeptOutput::kMost; });
+            m_output.Add(text);
+            m_changed.notify_all();
+        }
+        SetEnded(m_terminal->ExitCode());
+    }
+
+    void Resize(uint64_t columns, uint64_t rows) {
+        constexpr uint64_t kMostCells = 1000;
+        m_columns = static_cast<int>(std::min(columns, kMostCells)), m_rows = static_cast<int>(std::min(rows, kMostCells));
+        m_terminal->Resize(m_columns, m_rows);
+    }
+
+    void SetEnded(unsigned long code) {
+        WriteLog("info", "Keeper", std::format("The program ended with the code {}", code));
+        const std::scoped_lock lock(m_mutex);
+        m_ended = code, m_closesInput = true;
+        m_changed.notify_all();
     }
 
     void WriteProgram(HANDLE input) {
@@ -320,10 +390,7 @@ private:
         DWORD code = 0;
         GetExitCodeProcess(m_process, &code);
         CloseHandle(output);
-        WriteLog("info", "Keeper", std::format("The program ended with the code {}", code));
-        const std::scoped_lock lock(m_mutex);
-        m_ended = code, m_closesInput = true;
-        m_changed.notify_all();
+        SetEnded(code);
     }
 
     void TakeOutput(std::string& pending, std::string_view more) {
@@ -349,6 +416,12 @@ private:
     Caller* m_attached = nullptr;
     Clock::time_point m_aloneSince = Clock::now();
     HANDLE m_process = nullptr;
+    /// The program, when it is in a terminal, and then the places of the lines and of the input stay empty.
+    std::unique_ptr<PseudoConsole> m_terminal;
+    KeptOutput m_output;
+    /// Its size.
+    int m_columns = 0, m_rows = 0;
+    /// Of the program, 0 until there is one.
     unsigned long m_id = 0;
     /// What the program did not get yet.
     std::string m_input;
@@ -357,6 +430,13 @@ private:
     std::optional<unsigned long> m_ended;
     bool m_isOver = false;
 };
+
+/// Takes away the marks of keepers whose window did not come back for months.
+void ForgetOldMarks(const std::filesystem::path& folder) {
+    std::error_code problem;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, problem))
+        if (entry.path().extension() == ".alone" && std::filesystem::file_time_type::clock::now() - entry.last_write_time(problem) > kKeptMarks) std::filesystem::remove(entry.path(), problem);
+}
 
 } // namespace
 
@@ -368,6 +448,7 @@ int RunKeeper(const KeeperOptions& options) {
     // Apart from the ones of the editor, because there is a keeper for each conversation.
     StartCrashReports(folder, true);
     KeepNewestLogs(folder, kKeptLogs);
+    ForgetOldMarks(folder);
     // Never destroyed: its threads wait for the program and for windows until the process ends.
     auto* keeper = new Keeper(options);
     return keeper->Run();

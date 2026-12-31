@@ -137,4 +137,19 @@ private:
 
 std::string HideSecrets(std::string_view text) { return Hider(text).Run(); }
 
+bool HasKey(std::string_view text) {
+    if (text.contains("PRIVATE KEY-----")) return true;
+    for (std::size_t at = 0; at < text.size();) {
+        if (!IsLetterOrDigit(text[at])) {
+            ++at;
+            continue;
+        }
+        const std::size_t end = EndOf(text, at, IsOfName);
+        const std::string_view word = text.substr(at, end - at);
+        if (BeginsAsKey(word) && std::ranges::any_of(word, [](unsigned char letter) { return std::isdigit(letter) != 0; })) return true;
+        at = end;
+    }
+    return false;
+}
+
 } // namespace next

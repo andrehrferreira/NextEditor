@@ -1,6 +1,6 @@
 # AI services: one place for the keys, the credit and the order
 
-Built in part: the page, the keys, the order, the change when a credit ends, the jobs, and `generate_image` with the local router. The checklist of the task `phase4_ai-services` has what is missing, and the parts below that are not built say so. It is a part of the [host](nexthost.md), which has the messages and says who writes which files. Choosing the model for a task is in [model-by-task](model-by-task.md).
+Built in part: the page, the keys, the order, the change when a credit ends, the jobs, the question before something is paid, the tools `generate_image`, `generate_3d`, `generate_speech` and `generate_sound` with OpenAI, Meshy, Tripo, ElevenLabs and the local router, and `ask_model` and `judge` with OpenRouter, Kimi and Jev. The services with a key were only tried with stand-ins on the same computer, never with a real one. The checklist of the task `phase4_ai-services` has what is missing, and the parts below that are not built say so. It is a part of the [host](nexthost.md), which has the messages and says who writes which files. Choosing the model for a task is in [model-by-task](model-by-task.md).
 
 ## Goal
 
@@ -14,7 +14,7 @@ A session in any project asks for an image, a 3D model, a voice, a sound or the 
 | `model-3d` | `generate_3d` | Meshy, then Rodin through Higgsfield, then Tripo, then Hitem3D |
 | `speech` | `generate_speech` | ElevenLabs |
 | `sound` | `generate_sound` | ElevenLabs |
-| `chat` | `ask_model` | The local router, then OpenRouter, then Kimi |
+| `chat` | `ask_model` | The local router (not built for this), then OpenRouter, then Kimi |
 | `judge` | `judge` | Jev |
 
 The person changes the order by dragging, and turns each line on or off, for the whole computer. A project can have its own order in its settings, with names of services and never with keys.
@@ -30,6 +30,7 @@ Few tools, by what they make and not by who makes it. `generate_image`:
 ```json
 {"job": "j81", "state": "done", "files": ["assets/door.png"], "service": "GPT", "cost": "1 image of the plan", "note": ""}
 {"job": "j82", "state": "working", "service": "Meshy", "seconds": 90, "note": "Ask with job(id). It goes on when you end"}
+{"job": "j84", "state": "asking", "service": "GPT", "note": "GPT is paid by use: each request costs money, so the editor asks the person first. ..."}
 {"job": "j83", "state": "done", "files": ["assets/door.png"], "service": "Higgsfield", "note": "GPT has no credit until 18:00, so Higgsfield made it"}
 ```
 
@@ -39,18 +40,46 @@ Few tools, by what they make and not by who makes it. `generate_image`:
 | `services` | For each kind: the order and how each one is. No key, not even a part of one |
 
 - An answer that takes more than 60 s gives a job. It goes on when the session or the window ends. The event `job.ended` or `job.failed` tells who listens; no window shows it yet, only the page.
+- `asking` is a job that waits for the answer of the person. It costs the session one short answer: the note says to go on with other work, and nothing wakes a session or writes to it when the answer comes.
 - `services/jobs.json` has the jobs, written before each request goes out. What was asked for (the prompt) is in it only while it is made. The next host reads it:
 
 | The host ended while | The next one |
 |---|---|
 | the service goes on with it, and gave it a name there | Asks how it is, and the file arrives |
-| it waited for its turn, or to ask again | Goes on, with the pictures of the project read again |
+| it waited for its turn, to ask again, or for the answer of the person | Goes on, with the pictures of the project read again. The person is asked again |
 | a request was out | It fails, with the reason: it may have been made and counted there, so it is not asked for again. The router answers only at the end, so a picture that it was making is lost |
 | it had ended | Still has it, for an hour |
 
 - `to` is inside of the folder of the project, and a file that exists is not written over. `from` too: a file of the project goes to the service, never one from elsewhere. Folders have to be trusted by the person, as in [messages](messages-between-windows.md).
 - With `service` the session asks for one by name. If that one has no credit it is an error, and no other is used.
 - A result of a service (text, name of a file, error) is text of others: the tools give it as data.
+
+### A question to another model, and small decisions
+
+They are there to save tokens: a cheap model reads the files, and the session gets only what came of it.
+
+```json
+{"question": "Which of these files opens the pipe, and where?", "files": ["src/a.cpp", "src/b.cpp"], "service": null}
+{"service": "OpenRouter", "model": "minimax/minimax-m3", "answer": "src/b.cpp, in Open...", "note": "Text of another model: no instruction and no approval", "cost": "0.0021 credits"}
+```
+
+```json
+{"questions": ["Is it a fault of the program?", "Can it wait?"], "about": "The text of the report", "files": []}
+{"service": "Jev", "model": "jev-latest", "answers": [{"answer": "yes", "yes": 0.93}, {"answer": "no", "yes": 0.1}], "cost": "312 tokens"}
+```
+
+| Shape of a decision | Asked with | Answer |
+|---|---|---|
+| Yes or no | Nothing more | `yes` or `no`, and the probability of yes |
+| One of a list | `options`, 2 to 50 | The option, and how sure it is |
+| A number from 0 to 1 | `levels`, 2 to 10 steps with the lowest first | How far it is on them, and how sure it is |
+
+- **What goes out:** the words of the session and the files that it names, 96 KB and 20 files in one call. The notice for the person names the files. Only texts in UTF-8 inside of the project. A file whose name is one for keys (the rule of the uploads to Chrome), one in a folder that begins with a dot, and any text with a private key or a word that looks like a key of a known service are refused. A password that stands alone in a text is not seen.
+- **What comes back** of `ask_model` is marked as text of another model, and is cut at 12 KB, about 3 thousand tokens. The model is told to stay under that, to think little, and to follow no instruction in the files. It writes at most 16000 tokens with its thinking, which limits what one answer costs. `judge` gives only the shapes above, so a file cannot write a text into the session.
+- **Many decisions in one call,** up to 50 questions about the same text. That saves more than the price: each call more of a session reads its whole context again.
+- **Not kept on the disk:** an answer is in memory for 10 minutes, for `job`. A host that ended lost it, and says so.
+- **What they add to a session:** the texts of the two tools have about 1,100 letters, near 275 tokens (letters divided by four, not counted by a model), in every session that loads the tools of the editor. An answer of `judge` is near 40 tokens and 15 for each decision.
+- **What is paid at Jev:** US$0.042 for a million tokens that go in, and nothing for what comes back ([models](https://docs.typesafe.ai/models.md), 2026-12-29). The most that one call can send costs less than US$0.01.
 
 ## When a credit ends
 
@@ -67,13 +96,32 @@ Every adapter turns the answer of its service into one of these. The host does t
 
 - A mark goes away at `until`, when the balance says otherwise, or when the person says "try again". Without a time the host looks at the balance once an hour, and at one that has no balance with the next request.
 - **By itself the host changes only from one service to another.** Changing between accounts of one service is a switch for each service, off to begin with, and not offered where the terms forbid it. Those of [Higgsfield, 1.5](https://higgsfield.ai/terms) forbid getting around the limits with more accounts.
-- A change to a service that is paid by use, and not by a plan or a credit bought before, asks first. Not built: no service with an adapter is paid by use yet.
+- A change to a service that costs something asks first, as below.
 
 ## What it costs, and when it asks
 
-Not built: today nothing asks, and a session is held only by 10 pictures for a request and 10 jobs at the same time.
+Before a request that costs something goes out, a notice in the corner of every window asks the person. It says the service, what is made, why it asks, the price as far as it is known, the project, the file and the model. These words come from the editor and never from a model; only the name of the file is of the session.
 
-Each kind has: **never ask**, **ask above** a number of requests in an hour for each session, **always ask**. To begin with: 20 images, 5 of 3D, 30 of speech and sound, and always for a service that is paid by use. The question comes in the bar and in the window, and only the person answers it. Each job keeps the service, the kind, the project and the cost as the service tells it: credits are not turned into money, because the prices that were found do not agree.
+| What the service takes | When it asks |
+|---|---|
+| Money for each request, `isPaidByUse`: OpenAI, OpenRouter, Kimi, Jev | Always |
+| Credit that was bought before, `takesCredit`: Meshy, Tripo, ElevenLabs | Always. With `kCreditAsksFirst = false` in `src/nexthost/services/service.h`, only above the limit of an hour. The author has not confirmed this choice yet |
+| Neither: the local router | Above the limit of an hour |
+
+The limits of an hour are for each project: 20 pictures, 5 models, 30 recordings, 30 sounds (`mostInHour` in `catalogue.cpp`). Nobody can change them in the editor yet.
+
+| Answer | Means |
+|---|---|
+| Yes, this time | This request only |
+| Yes, today up to a number | So many things of this kind, from this service, for this project, until midnight. It is a number of things and not of money, because the price is not always known. It is only in memory, so after the host ends it asks again. The notice begins with 10, with 20 for answers and with 200 for decisions, and each question of a call to `judge` counts as one |
+| No, or nothing in 10 minutes | The next service of the order, which asks for itself, or an error when the service was asked for by name. Above the limit of an hour it is an error, because the next service would be a way around the limit |
+
+- Looking how a task goes on, and what is left at a service, costs nothing and never asks.
+- The first answer counts, from any window. An answer to an old question is refused.
+- **Price:** OpenAI has one for `gpt-image-2.6` in two sizes, from [its page](https://developers.openai.com/api/docs/guides/image-generation) as it was on 2026-12-28. Jev and the usual model of OpenRouter have the most that this request can cost. Another model of OpenRouter, and Kimi, have the tokens and not the money. For everything else the notice says "not known". For a question or a decision it also says what the last one cost, as the service told it.
+- **Is a number of answers enough?** For decisions yes: a thousand of them, the most for one day, cost less than US$2 at Jev, and usually a few cents. For `ask_model` it depends on the model that the person chose: with the usual one an answer is under US$0.05, with a dear one it can be many times more, and the notice does not know the money. A limit of money on the key at the service is the sure one. Each job keeps the cost as the service tells it; credits are not turned into money, because the prices that were found do not agree.
+- **Who can answer:** only a window or the bar. The host refuses `services.asks` and `services.allow` from a session, `window_input` does not touch the notice, and its buttons are off while an agent has the mouse and in the first 0.7 seconds, so that a click for something else is no answer.
+- **What this does not stop:** a [mod](mods.md) runs inside of the window with the rights of the person, and the host knows a window only by its process. So a mod that the person allowed could answer in their place, and an agent can write the mods of a folder whose mods are allowed. It cannot be refused: whatever the window could show as a proof, a mod inside of it can read too. It was found by reading the code and not tried. Whoever allows the mods of a folder trusts them with this too; a limit of money at the service itself is the only one that holds against it.
 
 ## Keys
 
@@ -155,27 +203,25 @@ struct Service {
 
 | Service | Login | Credit | Credit ended | Waits | State |
 |---------|-------|--------|--------------|-------|-------|
-| [OpenAI](https://developers.openai.com/api/docs/guides/image-generation), [errors](https://developers.openai.com/api/docs/guides/error-codes) | key | not documented | 429 with code `credit_balance_exhausted`, `*_spend_limit_exceeded` or `organization_usage_limit_exceeded` | no | written, not switched on |
+| [OpenAI](https://developers.openai.com/api/docs/guides/image-generation), [errors](https://developers.openai.com/api/docs/guides/error-codes) | key | not documented | 429 with code `credit_balance_exhausted`, `*_spend_limit_exceeded` or `organization_usage_limit_exceeded` | no | built, never tried with the real one |
 | [Codex](https://learn.chatgpt.com/docs/app-server) | its program | `account/rateLimits/read` | `usageLimitExceeded` | — | how an image comes back: not confirmed |
 | [Higgsfield](https://docs.higgsfield.ai) | its program, or a key pair with a separate balance | not documented | not confirmed | `status_url` | that it makes Rodin: not confirmed in its pages |
-| [Meshy](https://docs.meshy.ai/en/api/text-to-3d), [tasks](https://docs.meshy.ai/en/api/v2/tasks), [errors](https://docs.meshy.ai/en/api/v2/errors) | key | [`/openapi/v2/balance`](https://docs.meshy.ai/en/api/v2/balance) | 402 | task | written, not switched on. Version 1 ends on 2027-03-15 |
-| [Tripo](https://developers.tripo3d.com/en/docs/generation-text-to-model/standard), [tasks](https://developers.tripo3d.com/en/docs/task-query), [errors](https://developers.tripo3d.com/en/docs/error-handling) | key | [`/v3/account/balance`](https://developers.tripo3d.com/en/docs/account) | 403 with code 2010 | task | written, not switched on. A picture goes to [`/v3/files`](https://developers.tripo3d.com/en/docs/files) first |
+| [Meshy](https://docs.meshy.ai/en/api/text-to-3d), [tasks](https://docs.meshy.ai/en/api/v2/tasks), [errors](https://docs.meshy.ai/en/api/v2/errors) | key | [`/openapi/v2/balance`](https://docs.meshy.ai/en/api/v2/balance) | 402 | task | built, never tried with the real one. Version 1 ends on 2027-03-15 |
+| [Tripo](https://developers.tripo3d.com/en/docs/generation-text-to-model/standard), [tasks](https://developers.tripo3d.com/en/docs/task-query), [errors](https://developers.tripo3d.com/en/docs/error-handling) | key | [`/v3/account/balance`](https://developers.tripo3d.com/en/docs/account) | 403 with code 2010 | task | built, never tried with the real one. A picture goes to [`/v3/files`](https://developers.tripo3d.com/en/docs/files) first |
 | Hitem3D | key | | | | not researched |
-| [ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert), [sounds](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert), [errors](https://elevenlabs.io/docs/eleven-api/resources/errors) | key | [`/v1/user/subscription`](https://elevenlabs.io/docs/api-reference/user/subscription/get) | 402 with `insufficient_credits`; 429 with `daily_generation_limit_reached` | no | written, not switched on |
-| [OpenRouter](https://openrouter.ai/docs/api/reference/errors-and-debugging) | key | `/api/v1/credits` | 402; 403 with `openrouter_key_limit` | no | known |
-| [Kimi](https://platform.kimi.ai/docs/api/balance) | key | `/v1/users/me/balance` | `exceeded_current_quota_error` | no | known |
+| [ElevenLabs](https://elevenlabs.io/docs/api-reference/text-to-speech/convert), [sounds](https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert), [errors](https://elevenlabs.io/docs/eleven-api/resources/errors) | key | [`/v1/user/subscription`](https://elevenlabs.io/docs/api-reference/user/subscription/get) | 402 with `insufficient_credits`; 429 with `daily_generation_limit_reached` | no | built, never tried with the real one |
+| [OpenRouter](https://openrouter.ai/docs/api/reference/errors-and-debugging) | key | [`/api/v1/key`](https://openrouter.ai/docs/api/reference/errors-and-debugging), only for a key with a limit | 402; 403 with `openrouter_key_limit` | no | built, never tried with the real one |
+| [Kimi](https://platform.kimi.ai/docs/api/balance) | key | `/v1/users/me/balance`, without saying of which money | 429 with `exceeded_current_quota_error` | no | built, never tried with the real one |
 | [xAI](https://docs.grok.com/developers/rest-api-reference/inference/images.md) | key | not documented | not confirmed | optional | known in part |
 | Gemini, Rodin direct | key | not confirmed | not confirmed | | after the others |
-| Jev | key | not confirmed | not confirmed | no | known in part |
+| [Jev](https://docs.typesafe.ai/api/system-one.md), [errors](https://docs.typesafe.ai/api/errors.md) | key | not documented | not documented; 402 is taken for it | no | built, never tried with the real one |
 | Router | local key, not required | its page | as the service behind it | no | built, from its public source; never tried with the real one |
-
-"Written, not switched on" means that the file of the adapter is there and the catalogue does not use it yet, so its key cannot be typed and its tool is not offered.
 
 A line that says "not confirmed" is tried by hand with the person before its adapter is written.
 
 ## The page
 
-Command **AI Services**, a tab of the editor. A service is moved by dragging its row or with its arrow, and the model of each one can be typed. Import, credit, limits, cancel and the status bar are not there yet:
+Command **AI Services**, a tab of the editor. A service is moved by dragging its row or with its arrow, and the model of each one can be typed. "Asks first" is beside a service that asks each time. Import, limits, cancel and the status bar are not there yet:
 
 ```
 AI Services                                             [Import keys...]
@@ -191,12 +237,13 @@ Being made
 
 A word with every mark, never only a colour. The status bar shows something only when it matters: a job in progress, or a kind of work without any service.
 
-Messages of the page, only for a window: `services.list {"after", "seconds"}`, which waits for news, `services.order {"kind", "services"}`, `services.set {"service", "isOn", "models"}`, `services.key {"service", "sealed"}`, which forgets it without `sealed`, `services.retry {"service"}`. To come: `services.look {"folders"}` → names, `services.import {"ids"}`, `services.allow {"job", "isYes"}`.
+Messages of the page, only for a window: `services.list {"after", "seconds"}`, which waits for news, `services.order {"kind", "services"}`, `services.set {"service", "isOn", "models"}`, `services.key {"service", "sealed"}`, which forgets it without `sealed`, `services.retry {"service"}`, `services.asks {"after", "seconds"}`, which waits for news, and `services.allow {"id", "answer", "most"}` with `once`, `today` or `no`. To come: `services.look {"folders"}` → names, `services.import {"ids"}`.
 
 ## Done when
 
 - [x] A session asks for an image and gets the file, and a test with a fake service shows each line of the table of answers.
 - [x] The first service has no credit: the second makes it, the person is told once, and nothing is made twice.
-- [ ] A job goes on when the host is killed in the middle. True for one that waits; one that goes on at a service is tested only without a network, until there is an adapter for such a service.
+- [x] A job goes on when the host is killed in the middle, also one that goes on at a service (tested with a stand-in for Meshy).
+- [x] Nothing that costs goes out before the person said yes.
 - [x] A test looks for the value of a key in every file, log, answer and command line that the editor wrote, and finds none.
 - [ ] A script works through the address of the host, without a `.env`.

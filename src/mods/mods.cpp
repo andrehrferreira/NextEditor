@@ -75,13 +75,6 @@ void EndRequest(App& app, ModRequest& request) {
 
 } // namespace
 
-struct Mods::Seen {
-    std::vector<std::string> files;
-    std::string document;
-    Position cursor, anchor;
-    int revision = 0;
-};
-
 const char* StateName(const Mod& mod) {
     constexpr const char* kStates[] = {"off", "running", "failed"};
     return mod.isAllowed ? kStates[static_cast<int>(mod.state)] : "waiting";
@@ -165,7 +158,7 @@ void Mods::ReloadAll() {
 
 void Mods::FileSaved(const std::string& path) {
     m_nextLook = 0;
-    if (HasPython()) m_saved.push_back(path);
+    if (HasPython()) m_events.Saved(path);
 }
 
 void Mods::Make(App& app) {
@@ -281,24 +274,7 @@ void Mods::Tell(App& app, std::string_view event, const PyRef& arguments, ModPla
 }
 
 void Mods::TellWhatChanged(App& app) {
-    Seen now;
-    for (const Document& document : app.documents)
-        if (!document.path.empty()) now.files.push_back(document.path);
-    const Document* document = app.FileInFront();
-    if (document) now.document = document->path;
-    if (const CodeEditor* code = document ? dynamic_cast<const CodeEditor*>(document->editor.get()) : nullptr) now.cursor = code->Buffer().cursor, now.anchor = code->Buffer().anchor, now.revision = code->Buffer().Revision();
-    const auto path = [](const std::string& text) { return FromAll(text.empty() ? None() : FromText(text)); };
-    for (const std::string& saved : std::exchange(m_saved, {})) Tell(app, "save", path(saved), ModPlace::Nowhere);
-    if (!m_seen) return void(m_seen = std::make_unique<Seen>(std::move(now)));
-    const Seen before = std::exchange(*m_seen, now);
-    if (now.files != before.files) {
-        for (const std::string& file : now.files)
-            if (!std::ranges::contains(before.files, file)) Tell(app, "open", path(file), ModPlace::Nowhere);
-        for (const std::string& file : before.files)
-            if (!std::ranges::contains(now.files, file)) Tell(app, "close", path(file), ModPlace::Nowhere);
-    }
-    if (now.document != before.document) Tell(app, "document", path(now.document), ModPlace::Nowhere);
-    else if (now.cursor != before.cursor || now.anchor != before.anchor || now.revision != before.revision) Tell(app, "selection", path(now.document), ModPlace::Nowhere);
+    for (const EditorEvent& event : m_events.Take(app)) Tell(app, event.name, FromAll(event.path.empty() ? None() : FromText(event.path)), ModPlace::Nowhere);
 }
 
 // ─── Frame ──────────────────────────────────────────────────────────────────
@@ -326,7 +302,7 @@ void Mods::Update(App& app) {
     }
     PlacePanels(app);
     if (TakeColorChange()) GiveColors();
-    if (std::ranges::none_of(all, [](const Mod& mod) { return mod.version != nullptr; })) return m_seen.reset(), m_saved.clear();
+    if (std::ranges::none_of(all, [](const Mod& mod) { return mod.version != nullptr; })) return m_events.Forget();
     const PythonTurn first; // the one that just started has none yet
     TellWhatChanged(app);
 }

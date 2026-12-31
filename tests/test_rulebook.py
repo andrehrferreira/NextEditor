@@ -1,5 +1,6 @@
 """Checks what the editor does with the rulebook, without a window: where it installs it, that no text of the person is
-lost, the list of lessons, and what an AI without hooks gets. It builds only src/rulebook, not the editor.
+lost, the list of lessons, and what an AI without hooks gets. It builds only src/rulebook, except for the test of the
+setting, which runs the editor with a stand-in of the program.
 
 The program `rulebook` of this computer is used, so without it those checks are skipped.
 Run from this folder: python -m unittest test_rulebook.py
@@ -11,8 +12,9 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from editor import ROOT
+from editor import ROOT, FolderTest
 
 # scripts/test.py runs each class in a process of its own, at the same time, so each class has a folder of its own.
 PLACES = ROOT / "zig-out/tests/rulebook"
@@ -209,6 +211,65 @@ class InstallTest(RulebookTest):
         folder = self.folder({"CLAUDE.md": MINE, "AGENTS.override.md": "<!-- MIGRATED-FROM-CLAUDE-MD on 2026-01-01 -->\n"})
         self.assertIn("older CLAUDE.md", self.ask("install", folder)["problem"])
         self.assertEqual(self.names(folder), ["AGENTS.override.md", "CLAUDE.md"])
+
+
+class SettingTest(FolderTest):
+    """What the editor does in a folder without the rulebook, by the setting. A stand-in is the program: the true one of this
+    computer is in no folder that the editor looks at, so nothing is installed by it and nothing asks the network."""
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(["git", "init", "-q", self.folder], check=True)  # or the repository of NextEditor above it has one
+        program = self.place / "program"
+        modules, programs = (program, program) if os.name == "nt" else (program / "lib", program / "bin")  # where npm has them
+        package = modules / "node_modules/@hivehub/rulebook"
+        (package / "dist").mkdir(parents=True)
+        programs.mkdir(exist_ok=True)
+        stand_in = programs / ("rulebook.cmd" if os.name == "nt" else "rulebook")
+        stand_in.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+        (package / "package.json").write_text('{"version": "0.0.0-stand-in"}', encoding="utf-8")
+        self.calls = self.place / "calls.txt"
+        (package / "dist/index.js").write_text(
+            "const fs = require('fs');\n"
+            f"fs.appendFileSync({json.dumps(str(self.calls))}, process.argv[2] + '\\n');\n"
+            "if (process.argv[2] === 'init') fs.writeFileSync('.rulebook/rulebook.json', '{\"version\": \"0.0.0-stand-in\"}');\n", encoding="utf-8")
+        tools = [str(Path(shutil.which(name)).parent) for name in ("node", "git")]
+        path = os.pathsep.join([str(programs), *tools, str(Path(os.environ["SystemRoot"]) / "System32") if os.name == "nt" else "/usr/bin"])
+        patch = mock.patch.dict(os.environ, {"PATH": path, "APPDATA": str(self.place / "no-npm")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def open_folder(self, when, *steps):
+        return self.play(*steps, extra=["--set", f"rulebook.install={when}"])
+
+    def installed(self):
+        """What the program was asked to do, and whether the folder has the rulebook."""
+        calls = self.calls.read_text(encoding="utf-8").split() if self.calls.exists() else []
+        return calls.count("init"), (self.folder / ".rulebook/rulebook.json").exists()
+
+    @staticmethod
+    def shown(state):
+        return [name for _, name, _, _ in state["names"]]
+
+    def test_always_installs_without_a_question(self):
+        state, = self.open_folder("Always", "wait 300", "names")
+        self.assertEqual(self.installed(), (1, True))
+        self.assertNotIn("Not now", self.shown(state))
+
+    def test_ask_installs_only_after_a_yes(self):
+        asked, = self.open_folder("Ask", "see Install the rulebook/Install", "names", 'click "Install the rulebook/Not now"', "wait 120")
+        self.assertIn("Not now", self.shown(asked))
+        self.assertEqual(self.installed(), (0, False), "it installed although the person said no")
+        self.assertEqual(sorted(each.name for each in self.folder.iterdir()), [".git"])
+        self.open_folder("Ask", "see Install the rulebook/Install", 'click "Install the rulebook/Install"', "wait 300")
+        self.assertEqual(self.installed(), (1, True))
+
+    def test_never_neither_installs_nor_asks(self):
+        state, = self.open_folder("Never", "wait 300", "names")
+        self.assertNotIn("Not now", self.shown(state))
+        self.assertEqual(self.installed(), (0, False))
+        self.assertEqual(sorted(each.name for each in self.folder.iterdir()), [".git"])
 
 
 class LessonsTest(RulebookTest):

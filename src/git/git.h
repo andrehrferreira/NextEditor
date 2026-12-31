@@ -90,12 +90,14 @@ public:
     void Commit(const std::string& message);
     void SwitchBranch(const std::string& name);
     void CreateBranch(const std::string& name);
-    /// Brings the commits of the remote and joins them to the branch. Each of the two halves is ended when it takes longer than this.
+    /// Brings the commits of the remote and moves the branch forward to them. It never merges or rebases: when both sides have commits,
+    /// or a change here is in the way, Problem() says so and no file changes. Each of the two halves is ended when it takes longer than this.
     void Pull(double mostMinutes);
     /// Only while the commits come: a branch that is half joined would be left broken.
     void StopPull();
     bool IsFetching() const { return m_fetching.IsWorking(); }
     static std::vector<std::string> Branches(const std::filesystem::path& root);
+    /// The commits of all branches, or those of one file, also under the names that it had before.
     static std::vector<GitCommit> History(const std::filesystem::path& root, const std::string& path = "", int limit = 40);
     static std::vector<GitChange> CommitFiles(const std::filesystem::path& root, const std::string& hash);
     bool IsWorking() const { return m_action.IsWorking(); }

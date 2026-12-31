@@ -1,6 +1,6 @@
 # The host: one process for all the windows
 
-Not built yet. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
+Built in part: the base (the pipe, its messages, its life and `replace`), the first AI services and the keepers. The assistant, with its bar and its voice, is not built, so `take_order` is not either. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
 
 ## Goal
 
@@ -184,14 +184,44 @@ Both sides send lines that begin with a word. A line of the program goes as it i
 - Without a window for `keep.hours` the program gets no more input, so it ends after its answer. After as long again it is ended. A window that comes back between the two gets the lines, and `takesInput` is false.
 - A keeper costs no tokens. It says nothing to Claude, and a window that attaches sends nothing either: the program is the same one, so the conversation and its cache go on.
 - It runs from the copy of the host in `host/<build>/`, so an update never waits for it. `HostLink` takes an old build away only when no keeper runs from it.
-- `src/platform/kept_process.*` is the window's side, with the interface of `ChildProcess`. Its end is `Kill`, as there. A restart calls `Leave`, and a window that falls calls nothing: then the program goes on.
+- `src/platform/kept_process.*` is the window's side, with the interface of `ChildProcess`. Its end is `Kill`, as there. A restart and a change of build call `Leave` (`Host::reopens`, `Assistant::Leave`), but only when the file has the conversation with its keeper, and a window that falls calls nothing: then the program goes on. When the person closes the window or the tab, its programs end.
+
+A terminal (`PseudoConsole` in the keeper, `KeptTerminal` in the window, with its interface):
+
+- `start` has `"terminal": {"columns": 80, "rows": 25}` too. The window says `type <bytes>` and `size 90 30` in the place of `send`, `last` and `have`, and the keeper says `bytes <bytes>` in the place of `line`. In these bytes `\n` stands for an end of line and `\\` for a `\`.
+- The keeper has the last 1 MB of the output as it came, only in memory and never in a file. `attach 0` gives all of it, then what comes. A window that is attached and does not read holds the program up, as a terminal does, and loses nothing. Without a window the program never waits.
+- When more than that was said, the first byte is not in the middle of a letter or of a sequence. `modes` in the answer turns on again what the program turned on before it, such as the screen of its own and the marks around a paste.
+- `columns` and `rows` in the answer are the size that it had. After each `size`, also the same one, the console of Windows draws the whole screen again (measured on Windows 11 26300, with a program of the whole screen).
+- `KeptTerminal::WasBefore` says that what was read is from before this window. The questions of the terminal in it are not answered again, because the program would take the answer as typed.
+- Without a window a terminal takes input until the end, because a shell has no answer to end after. It is ended after twice `keep.hours`, and leaves the same mark.
+- The program and its children end with the keeper. No ceiling holds them, as in the terminals of today. At most 64 MB of input wait for a program that does not read, and more is refused.
+
+The terminals of the panel, with `keep.programs` on (`ShellConsole`, `src/terminal/draw_terminal.cpp`):
+
+- The session of the folder names the keeper of each terminal, with the process and the start of the window. A restart and a new build let go of them (`EndTerminals`), but only when the file was written. The person closes the terminal or the window: its program ends.
+- The next window begins with an empty screen of the size of then, reads what the keeper has, gives no answers to it, and then tells the size, always, so that a program of the whole screen draws itself again. Until that, the session keeps the lines of before.
+- When the keeper is gone, a new shell starts in the folder of then under the lines of before, and a line in the terminal says why.
+- A second window with the same folder starts shells of its own. It keeps the terminals of the first in the file (`others`) while a keeper has them, so the window that comes after the first finds them.
+- A program that the keeper refuses starts without one, with what was typed meanwhile. Only the log says so.
+- It costs no tokens: nothing is said to a conversation.
+
+The chat, with `keep.programs` on (`Conversation::TakeProcess` and `ComeBack`):
+
+- The conversation is saved with its keeper and with the number of the last line when it was at rest: no answer, question, agent or message that waits. `have` is said only when that is in the file.
+- A window that opens again attaches after that line, and reads what works, what waits and what is asked out of the lines. A question of permission that nobody answered is among them, so it comes back. The requests that were answered since the rest are saved, so none is answered twice.
+- The file of Claude Code can have the same turn already, so the screen is cut where the lines begin. Messages that Claude Code did not read are saved with their ids, so none is lost or sent twice.
+- When the keeper is gone, or the program did not begin yet, a new process goes on, which reads the conversation again and costs tokens. While the window that saved it still runs, a second one with the same folder leaves the program to it, and keeps what the file says of it for the next window. It knows that window by its process and the moment in which that started, because another window can get the same number later. A message that the person writes in the second one goes to a copy of the conversation.
+- A program that takes no input any more ends after its answer, and what the person writes meanwhile goes to a new one.
+- When a program ended because it was alone for too long, its keeper leaves an empty file, `host/keep/<id>.alone`. The next window then does not go on by itself, because that would read the whole conversation again and pay for it: it shows where the conversation stopped, says why, and waits for the next message. When the keeper fell, or there was none, the window goes on after a restart or a crash as it always did.
+- What a program got at its start stays as it was, so its window is found by the conversation. `NEXTEDITOR` is the number of the window that started it, which another window can get later, and `NEXTEDITOR_SESSION` is the conversation that it was started with. `status` lists those of its window in `keeps`. `nexteditor.connect()` takes only a window that has the conversation, never one because of its folder or its number, and otherwise says that there is none and nothing about the others. A script that names a folder itself gets that one, as before.
+- The MCP server gets the window in the same way. When it closed between two calls, the next call goes to the window of now. Without one, a call waits up to 20 s for it, and the calls after that do not wait until there was a window again. A call that was cut in the middle may have been done, so it is not repeated: the answer says to look first. `keeps` is taken out of what a tool or a script gets, so it costs no tokens.
+- The [guard](agent-ceiling.md) knows a program by its Claude Code and by who started that, which is the keeper, so the next window tells the conversation what was ended. That it was told is on the board of all the windows, so it pays for those words once. Its agents are told for 10 minutes, and again after a restart in that time. The board goes away with the last window, and nothing watches while there is none.
 
 Not built yet:
 
-- No window uses a keeper so far: the conversations come first, then the terminals. The settings `keep.programs` and `keep.hours` come with them.
-- A question of permission that nobody answered is among those lines, so it comes back on the screen.
-- `size`, and a terminal that gives back its last 1 MB as it came, and then takes the size again, so that the program draws itself. **To be tried** with a program of the whole screen.
-- What a program got at its start does not change, so nothing in it may name a window: the MCP server gets the folder and finds the window of now, and the SSH passphrases move from the window to the host ([ssh-keys](ssh-keys.md)).
+- `NEXTEDITOR` in a shell that went on is the number of the window that started it, so a script there does not find the window of now by itself. It can name the folder.
+- A conversation with a model of another company has no keeper, because its way to the model goes through the window.
+- The passphrases of SSH are still asked for at the window that started the program, so git with one fails in a program that went on without it. They move to the host, at an address that names no window ([ssh-keys](ssh-keys.md)).
 - The person closes a window: its programs end, as today. The window restarts or crashes: they go on.
 
 ## Settings
@@ -200,7 +230,7 @@ Not built yet:
 |---------|---------|---|
 | `host.enabled` | off until it is proven | Off: no host, no assistant, no services |
 | `host.with-windows` | on | Start when the person signs in to Windows. It counts only with the assistant on |
-| `keep.programs` | off until it is proven | AI programs and shells go in keepers |
+| `keep.programs` | off until it is proven | Claude Code and the terminals go in keepers. It does not need `host.enabled` |
 | `keep.hours` | 2 | Without a window |
 
 ## Tests

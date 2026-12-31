@@ -18,8 +18,8 @@ struct AccountLimit {
     int64_t returns = 0;
 };
 
-/// A login of Claude Code: a folder that belongs to that program, and what the program says about it. The editor never
-/// reads what is inside, except the conversations.
+/// A login of Claude Code: a folder that belongs to that program, and what the program says about it. Of what is
+/// inside the editor reads only the conversations, the notes about a project, and the one setting that says where those are.
 struct Account {
     enum class State { Unknown, In, Out, Failed };
 

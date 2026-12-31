@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -27,7 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from tools import find_zig
 
 NO_ROOM, IDLE, BELOW_NORMAL = 1816, 0x40, 0x4000
-SOURCES = ["tests/keep_probe.cpp", "src/remote/channel.cpp", "src/remote/host_copy.cpp", "src/remote/kept_pipe.cpp",
+SOURCES = ["tests/keep_probe.cpp", "src/nexthost/keep/kept_output.cpp", "src/remote/channel.cpp", "src/remote/host_copy.cpp", "src/remote/kept_pipe.cpp",
            *(f"src/platform/{name}.cpp" for name in ("kept_process", "agent_ceiling", "files", "guard", "guard_rules", "process", "processors", "programs"))]
 KEPT = """
 import hashlib, os, subprocess, sys, time
@@ -61,6 +62,49 @@ for line in sys.stdin.buffer:
     else:
         say("heard " + line.decode().rstrip("\\n"))
 say("no more input")
+"""
+
+IN_TERMINAL = """
+import msvcrt, os, shutil, subprocess, sys, time
+def say(text, end="\\n"):
+    sys.stdout.write(text + end)
+    sys.stdout.flush()
+def whole_screen():
+    say("\\x1b[?1049h\\x1b[?25l", "")
+    drawn = None
+    while not msvcrt.kbhit():
+        size = shutil.get_terminal_size()
+        if size != drawn:
+            drawn = size
+            say(f"\\x1b[2J\\x1b[Hdrawn at {size[0]}x{size[1]}\\x1b[{size[1]};1Hbottom", "")
+        time.sleep(0.02)
+    msvcrt.getwch()
+    say("\\x1b[?25h\\x1b[?1049l", "")
+say("ready")
+for line in sys.stdin:
+    word, _, rest = line.strip().partition(" ")
+    if word == "lines":
+        for number in range(int(rest)):
+            print(f"{number:06} \u00e9 " + "x" * 60)
+        say("all " + "said")
+    elif word == "later":
+        time.sleep(float(rest))
+        say("said " + "later")
+    elif word == "paste":
+        say("\\x1b[?2004h", "")
+    elif word == "size":
+        say("now {}x{}".format(*shutil.get_terminal_size()))
+    elif word == "child":
+        say("child {} runs".format(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid))
+    elif word == "go":
+        os.chdir(rest)
+        say("went")
+    elif word == "screen":
+        whole_screen()
+    elif word == "exit":
+        sys.exit(int(rest))
+    else:
+        say("heard " + line.strip().upper())
 """
 
 
@@ -115,6 +159,16 @@ class Line:
         if word != "attached":
             raise AssertionError(f"{word} {answer}")
         return json.loads(answer)
+
+    def output(self, until, seconds=20):
+        """What a terminal says, up to the message with this text in it."""
+        found = b""
+        while until.encode() not in found:
+            message = self.hear(seconds)
+            if message is None or not message.startswith(b"bytes "):
+                raise AssertionError(f"{message} came after {found[-300:]}")
+            found += re.sub(rb"\\(.)", lambda sign: b"\n" if sign[1] == b"n" else sign[1], message[6:])
+        return found
 
     def leave(self):
         self.pipe.close()
@@ -430,6 +484,111 @@ class FenceTest(KeptTest):
         self.assertEqual(line.lines(1), [(1, "heard one")])
 
 
+class TerminalTest(KeptTest):
+    """A keeper with a program in a terminal."""
+
+    def terminal(self, idle=60):
+        process, name = self.keeper(idle)
+        line, script = self.line(name), self.write("terminal.py", IN_TERMINAL)
+        line.say("start " + json.dumps({"program": sys.executable, "arguments": ["-X", "utf8", str(script)], "folder": str(self.folder), "variables": [f"{key}={value}" for key, value in os.environ.items()],
+                                        "terminal": {"columns": 80, "rows": 25}}))
+        word, _, answer = line.hear().decode().partition(" ")
+        self.assertEqual(word, "attached", answer)
+        line.output("ready")
+        return process, name, line, json.loads(answer)["process"]
+
+    def test_the_output_goes_on_without_a_window(self):
+        _, name, line, program = self.terminal()
+        line.say("type later 1\r")
+        line.leave()
+        time.sleep(2)
+        line = self.line(name)
+        answer = line.attach(0)
+        self.assertEqual([answer[key] for key in ("process", "first", "columns", "rows", "modes")], [program, 1, 80, 25, ""])
+        self.assertIn(b"ready", line.output("said later"))
+        line.say("type a\\\\n\r")  # a sign of its own, and not an end of line
+        line.output("heard A\\N")
+
+    def test_the_last_megabyte_is_kept(self):
+        _, name, line, _ = self.terminal()
+        line.say("type paste\r", "type lines 30000\r")
+        time.sleep(1)  # nobody reads for a while, and nothing is lost
+        text = line.output("all said").decode()
+        self.assertEqual(sorted(set(re.findall(r"(\d{6}) \u00e9 x", text))), [f"{number:06}" for number in range(30000)])
+        line.leave()
+        line = self.line(name)
+        answer = line.attach(0)
+        self.assertGreater(answer["first"], 1)
+        self.assertTrue(1000000 < answer["last"] - answer["first"] < 1400000, answer)
+        self.assertIn("\x1b[?2004h", answer["modes"])
+        line.output("all said").decode()  # no letter is cut
+        line.say("type hello\r")
+        line.output("heard HELLO")
+
+    def test_the_size(self):
+        _, name, line, _ = self.terminal()
+        line.say("size 100 30", "type size\r")
+        line.output("now 100x30")
+        line.say("size 0", "size 5", "send no")
+        self.assertEqual([line.hear() for _ in range(3)], [b"refused A number is missing", b"refused A number is missing", b"refused There is no such message"])
+        line.leave()
+        self.assertEqual(self.line(name).attach(0)["columns"], 100)
+
+    def test_a_program_of_the_whole_screen_draws_itself_again(self):
+        _, name, line, _ = self.terminal()
+        line.say("type screen\r")
+        line.output("bottom")
+        line.leave()
+        line = self.line(name)
+        line.attach(0)
+        self.assertIn(b"\x1b[?1049h", line.output("bottom"))
+        line.say("size 80 25")  # the same as before
+        self.assertIn(b"drawn at 80x25", line.output("bottom"))
+        line.say("size 90 30")
+        line.output("drawn at 90x30")
+        line.say("type q", "type back\r")
+        line.output("heard BACK")
+
+    def test_a_keeper_that_falls_ends_only_its_own_terminal(self):
+        keeper, _, line, program = self.terminal()
+        _, _, other, _ = self.terminal()
+        line.say("type child\r")
+        child = int(re.search(rb"child (\d+) runs", line.output(" runs"))[1])
+        keeper.kill()
+        self.ends(program)
+        self.ends(child)
+        other.say("type still here\r")
+        other.output("heard STILL HERE")
+
+    def test_the_end(self):
+        keeper, _, line, _ = self.terminal()
+        line.say("type child\r")  # it does not hold the terminal open
+        child = int(re.search(rb"child (\d+) runs", line.output(" runs"))[1])
+        line.say("type exit 7\r")
+        while (message := line.hear()).startswith(b"bytes "):
+            pass
+        self.assertEqual(message, b"ended 7")
+        self.assertEqual(keeper.wait(20), 0)
+        self.ends(child)
+        keeper, _, line, program = self.terminal()
+        line.say("end")
+        self.assertEqual(keeper.wait(20), 0)
+        self.ends(program)
+
+    def test_it_takes_input_until_nobody_came_for_too_long(self):
+        keeper, name, line, program = self.terminal(idle=2)
+        line.leave()
+        time.sleep(2.7)
+        line = self.line(name)
+        self.assertTrue(line.attach(0)["takesInput"])
+        line.say("type hello\r")
+        line.output("heard HELLO")
+        line.leave()
+        self.assertEqual(keeper.wait(15), 0)
+        self.ends(program)
+        self.assertTrue((self.store / f"host/keep/{name}.alone").exists())
+
+
 class ProbeTest(KeptTest):
     """Has kept_process in the hands of a small window."""
 
@@ -567,6 +726,63 @@ import json, sys
 for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": json.loads(line)["id"], "result": {}}), flush=True)
 """
+
+
+class KeptTerminalTest(ProbeTest):
+    def begin_terminal(self, window):
+        self.write("terminal.py", IN_TERMINAL)
+        self.assertEqual(self.ask(window, "terminal-start", {"keeper": str(HOST), "store": str(self.store), "owner": os.getpid(), "program": sys.executable, "arguments": ["-X", "utf8", str(self.folder / "terminal.py")],
+                                                             "folder": str(self.folder)}), "")
+        self.assertIn("ready", self.ask(window, "terminal-read", "ready")["now"])
+        return self.ask(window, "terminal-state")
+
+    def test_it_goes_on_when_the_window_falls(self):
+        window = self.window()
+        state = self.begin_terminal(window)
+        self.ask(window, "terminal-type", "later 1\r")
+        self.ask(window, "terminal-size", [90, 30])
+        time.sleep(0.5)
+        window.kill()
+        time.sleep(1.5)
+        again = self.window()
+        self.assertTrue(self.ask(again, "terminal-attach", state["keeper"]))
+        said = self.ask(again, "terminal-read", "said later")
+        self.assertIn("ready", said["before"])
+        self.assertEqual((said["now"], said["columns"]), ("", 90))
+        self.ask(again, "terminal-type", f"go {self.store}\r")
+        self.assertIn("went", self.ask(again, "terminal-read", "went")["now"])
+        now = self.ask(again, "terminal-state")
+        self.assertEqual((now["process"], Path(now["folder"])), (state["process"], self.store))
+
+    def test_leave_lets_it_go_on_and_kill_ends_it(self):
+        window = self.window()
+        state = self.begin_terminal(window)
+        self.assertFalse(self.ask(window, "terminal-leave")["running"])
+        self.assertTrue(is_running(state["process"]))
+        self.assertTrue(self.ask(window, "terminal-attach", state["keeper"]))
+        self.ask(window, "terminal-kill")
+        self.ends(state["process"])
+        self.assertFalse(self.ask(window, "terminal-attach", state["keeper"]))
+
+    def test_the_end_and_a_limit(self):
+        window = self.window()
+        self.begin_terminal(window)
+        self.assertFalse(self.ask(window, "terminal-much", (1 << 26) + 1))
+        self.assertTrue(self.ask(window, "terminal-type", "exit 7\r"))
+        self.ask(window, "terminal-read", "never said")
+        state = self.ask(window, "terminal-state")
+        self.assertEqual((state["running"], state["code"], state["problem"]), (False, 7, ""))
+
+    def test_a_cut_is_in_no_letter_and_in_no_sequence(self):
+        parts = ["a", "\u00e9", "\U0001f600", "\x1b[?1049;25h", "\x1b[38;5;1m", "\x1b]0;a title\x07", "\x1bP1$words\x1b\\", "\x1b(B", "\x1b[?25l", "z"]
+        unit = "".join(parts)
+        starts = {(unit * 2)[sum(map(len, parts[:i])):][:12] for i in range(len(parts))}
+        for cut in self.ask(self.window(), "cuts", unit):
+            self.assertIn(cut["text"][:12], starts)
+            self.assertIn("\x1b[?1049h", cut["modes"])
+            shown = "h" if cut["text"].startswith(tuple(unit[unit.index(part):][:12] for part in parts[4:9])) else "l"
+            self.assertIn(f"\x1b[?25{shown}", cut["modes"])
+            self.assertTrue((1 << 20) - len(unit.encode()) <= cut["kept"] <= 1 << 20)
 
 
 class ClaudeTest(ProbeTest, InstalledTest):

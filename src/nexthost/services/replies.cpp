@@ -41,6 +41,12 @@ std::string Lower(std::string text) {
     return text;
 }
 
+std::string CutText(const std::string& text, size_t most) {
+    if (text.size() <= most) return text;
+    while (most && (static_cast<unsigned char>(text[most]) & 0xC0) == 0x80) --most;
+    return text.substr(0, most);
+}
+
 bool IsPlainName(std::string_view name) {
     return !name.empty() && name.size() <= 200 && std::ranges::all_of(name, [](unsigned char letter) { return std::isalnum(letter) || letter == '-' || letter == '_'; });
 }

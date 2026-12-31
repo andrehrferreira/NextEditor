@@ -9,11 +9,11 @@ This is the target design. What already works is in the [README](../README.md#pr
 | `platform/` | Window, Direct3D 11 or OpenGL, files, processes, clipboard, reports of crashes and hangs ([spec](specs/reports.md)). On Linux `x_linux.cpp` takes the place of `x.cpp` ([Linux](linux.md)) | Windows or Linux |
 | `ui/` | Theme, widgets, workbench, command palette, the emoji of the system in their colours | platform, Dear ImGui |
 | `settings/` | Settings files (default, user, folder) and their page | platform |
-| `code/` | Text buffer, text view, highlighting, preview of Markdown, pictures in their tab | ui, settings |
+| `code/` | Text buffer, text view, find and the commands for lines ([spec](specs/code-editor.md)), highlighting, preview of Markdown, pictures in their tab | ui, settings |
 | `terminal/` | Terminal emulator over ConPTY or a pty, the shells of this computer side by side, each one back in its folder after a restart, wrapping of long lines at each width, signs from the fonts of the system, search and links in the text | platform, ui, settings |
-| `git/` | State of the repository, stage, commit, branches, history, diff, pull with a stop and a limit of time, push with the submodules ([spec](specs/push-all.md)), passphrases of SSH keys ([spec](specs/ssh-keys.md)) | platform |
+| `git/` | State of the repository, stage, commit, branches, history, diff, pull that only moves the branch forward, with a stop and a limit of time, push with the submodules ([spec](specs/push-all.md)), passphrases of SSH keys ([spec](specs/ssh-keys.md)) | platform |
 | `pulls/` | Pull requests of GitHub and merge requests of GitLab, through `gh` and `glab`: reader, list, page, notices, the review by Claude and the draft of its comments ([spec](specs/pull-requests.md)) | platform, ui, agent |
-| `agent/` | Link to each AI, accounts, conversations, timeline | platform, ui, settings |
+| `agent/` | Link to each AI, accounts, conversations, timeline, the notes of Claude for all accounts ([spec](specs/learning-and-memory.md#the-notes-of-claude-code)) | platform, ui, settings |
 | `plugins/` | Plugin processes, manifest, permissions | platform, settings |
 | `mods/` | Python inside the editor: mods that draw each frame and reload when saved ([spec](specs/mods.md)) | app, plugins, CPython |
 | `remote/` | Control channel for Python, MCP and the tests | app |

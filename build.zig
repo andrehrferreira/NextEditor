@@ -137,7 +137,7 @@ fn buildForLinux(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
         "backends/imgui_impl_glfw.cpp", "backends/imgui_impl_opengl3.cpp", "misc/cpp/imgui_stdlib.cpp",
     }, .flags = &.{ "-std=c++23", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" } });
     module.addIncludePath(b.path("src"));
-    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp", "platform/kept_process.cpp", "platform/web_send.cpp", "remote/host_copy.cpp", "remote/kept_pipe.cpp" }, .linux), .flags = &flags });
+    module.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "", &.{ updater, asker, bridge, "nexthost/", "nextvoice/", "platform/screen_beat.cpp", "platform/web_send.cpp", "remote/host_copy.cpp" }, .linux), .flags = &flags });
     for ([_][]const u8{ "glfw3", "gl", "x11", "xcb", "libcurl" }) |library| module.linkSystemLibrary(library, .{ .use_pkg_config = .force });
 
     const exe = b.addExecutable(.{ .name = "nexteditor", .root_module = module });
@@ -169,7 +169,7 @@ const bridge = "browser/bridge_main.cpp";
 /// What needs a window, so the host has none of it.
 const draws = [_][]const u8{ "platform/host.cpp", "platform/ico.cpp", "platform/live_texture.cpp", "platform/read_picture.cpp", "platform/screen_beat.cpp" };
 /// What the host uses of the other folders of the editor.
-const shared_with_host = [_][]const u8{ "agent/claude_link.cpp", "remote/channel.cpp", "remote/kept_pipe.cpp", "remote/parameters.cpp", "settings/settings.cpp" };
+const shared_with_host = [_][]const u8{ "agent/claude_link.cpp", "remote/channel.cpp", "remote/kept_pipe.cpp", "remote/parameters.cpp", "settings/settings.cpp", "terminal/pseudo_console.cpp" };
 const of_linux = "_linux.cpp";
 const flags = [_][]const u8{ "-std=c++23", "-Wall", "-Wextra", "-Werror", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DIMGUI_ENABLE_TEST_ENGINE", "-DIMGUI_USE_WCHAR32" };
 

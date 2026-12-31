@@ -18,7 +18,7 @@ PROBE = PLACE / "probe.exe"
 
 
 def setUpModule():
-    build(PROBE, "tests/agy_probe.cpp", "acp_link", "agent_link", "agy_link", "claude_link", "codex_link")
+    build(PROBE, "tests/agy_probe.cpp", "acp_link", "agent_link", "agy_link", "claude_link", "codex_link", "diff")
 
 
 def tearDownModule():

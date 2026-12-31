@@ -1,8 +1,13 @@
 #include "agent/codex_link.h"
+#include "agent/diff.h"
 #include "platform/agent_ceiling.h"
 #include "platform/files.h"
 #include "platform/places.h"
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <format>
 #include <iterator>
 #include <utility>
@@ -11,6 +16,9 @@ namespace next {
 namespace {
 
 namespace fs = std::filesystem;
+
+/// Of a thread of before, for the screen.
+constexpr int kMostTurns = 100;
 
 std::string RpcIdKey(const Json& id) {
     if (id.is_number_integer()) return std::to_string(id.get<int64_t>());
@@ -38,6 +46,17 @@ bool HasMoreRights(const Json& thread, const std::string& mode) {
     return !isPolicyRight || !isSandboxRight || (!reviewer.empty() && reviewer != "user"); // a Codex without the field has no other reviewer
 }
 
+/// Says to Codex that the person trusts the folder, which their yes in the editor did. Without it Codex writes that into the settings of the person.
+/// What a command line or a batch file could read in another way goes by its number.
+std::string TrustOf(fs::path folder) {
+    std::string name;
+    for (const char32_t letter : folder.make_preferred().u32string()) {
+        if (letter < 128 && std::isalnum(static_cast<int>(letter))) name += static_cast<char>(letter);
+        else name += std::format("\\U{:08x}", static_cast<uint32_t>(letter));
+    }
+    return "projects={\"" + name + "\"={trust_level=\"trusted\"}}";
+}
+
 Json ToCodexInput(const Json& content) {
     Json items = Json::array();
     if (content.is_string()) {
@@ -58,6 +77,162 @@ Json ToCodexInput(const Json& content) {
         }
     }
     return items;
+}
+
+/// Pictures come back as they went, in the address itself.
+Json FromCodexInput(const Json& content) {
+    Json parts = Json::array();
+    for (const Json& each : content) {
+        const std::string type = TextOf(each, "type"), url = TextOf(each, "url");
+        const size_t mark = url.find(";base64,");
+        if (type == "text") parts.push_back({{"type", "text"}, {"text", TextOf(each, "text")}});
+        else if (type == "image" && url.starts_with("data:") && mark != std::string::npos)
+            parts.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", url.substr(5, mark - 5)}, {"data", url.substr(mark + 8)}}}});
+    }
+    return parts;
+}
+
+/// The words of a command, which Codex joins as a shell of Unix: in '' all stays as it is, in "" a backslash can stand before a sign. None when a quote has no end.
+std::vector<std::string> WordsOf(std::string_view command) {
+    std::vector<std::string> words;
+    char quote = 0;
+    bool isInWord = false;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char sign = command[i];
+        if (!quote && sign == ' ') {
+            isInWord = false;
+            continue;
+        }
+        if (!std::exchange(isInWord, true)) words.emplace_back();
+        const bool isEscape = sign == '\\' && quote != '\'' && i + 1 < command.size() && (!quote || std::string_view("$`\"\\").contains(command[i + 1]));
+        if (isEscape) words.back() += command[++i];
+        else if (quote ? sign == quote : sign == '\'' || sign == '"') quote = quote ? 0 : sign;
+        else words.back() += sign;
+    }
+    return quote ? std::vector<std::string>{} : words;
+}
+
+/// What the person reads of a command: without the PowerShell around it, which Codex puts there. Any other program stays in the text, also a PowerShell of another folder.
+std::string ShownCommand(const std::string& command) {
+    constexpr std::string_view kShells[] = {R"(c:\program files\powershell\7\pwsh.exe)", R"(c:\windows\system32\windowspowershell\v1.0\powershell.exe)"};
+    const std::vector<std::string> words = WordsOf(command);
+    if (words.size() < 3) return command;
+    std::string shell = words[0];
+    std::ranges::transform(shell, shell.begin(), [](unsigned char sign) { return static_cast<char>(std::tolower(sign)); });
+    const size_t at = words[1] == "-NoProfile" ? 2 : 1;
+    return std::ranges::contains(kShells, shell) && words.size() == at + 2 && words[at] == "-Command" ? words.back() : command;
+}
+
+/// The shell of a command, by the first program that it names. On Windows Codex has PowerShell when it names none.
+const char* ShellOf(const std::string& command) {
+    const std::vector<std::string> words = WordsOf(command);
+    std::string shell = words.empty() ? "" : words[0].substr(words[0].find_last_of("/\\") + 1);
+    std::ranges::transform(shell, shell.begin(), [](unsigned char sign) { return static_cast<char>(std::tolower(sign)); });
+    return shell == "bash" || shell == "bash.exe" || shell == "sh" || shell == "sh.exe" ? "Bash" : "PowerShell";
+}
+
+/// The parts of a change of one file, each with the numbers of its first line. Codex writes a new and a deleted file as the whole text, and any other as a patch.
+Json PartsOf(const Json& change) {
+    const Json& kind = PartOf(change, "kind");
+    const std::string type = TextOf(kind, "type"), moved = TextOf(kind, "move_path");
+    const char* sign = type == "add" ? "+" : type == "delete" ? "-" : "";
+    std::string diff = TextOf(change, "diff");
+    if (const std::string end = "\n\nMoved to: " + moved; !moved.empty() && diff.ends_with(end)) diff.resize(diff.size() - end.size());
+    Json parts = Json::array();
+    const auto begin = [&](int before, int after) { parts.push_back({{"oldStart", before}, {"newStart", after}, {"lines", Json::array()}}); };
+    for (const std::string& line : LinesOf(diff)) {
+        int before = 1, after = 1;
+        if (!*sign && line.starts_with("@@")) {
+            if (std::sscanf(line.c_str(), "@@ -%d,%*d +%d", &before, &after) != 2) std::sscanf(line.c_str(), "@@ -%d +%d", &before, &after);
+            begin(before, after);
+            continue;
+        }
+        if (parts.empty()) begin(1, 1);
+        parts.back()["lines"].push_back(sign + line);
+    }
+    return parts;
+}
+
+/// The change of files as a tool of Claude Code: a file with other text is its Edit, and a new one its Write. Several files, or one that is deleted or moved, have a list, and each says what happens to it.
+Json UseOfChanges(const Json& changes) {
+    if (!changes.is_array() || changes.empty()) return {{"name", "Edit"}, {"input", Json::object()}};
+    if (changes.size() == 1) {
+        const Json& kind = PartOf(changes[0], "kind");
+        const std::string type = TextOf(kind, "type"), path = TextOf(changes[0], "path");
+        if (type == "add") return {{"name", "Write"}, {"input", {{"file_path", path}, {"content", TextOf(changes[0], "diff")}}}};
+        if (type == "update" && TextOf(kind, "move_path").empty()) return {{"name", "Edit"}, {"input", {{"file_path", path}, {"structuredPatch", PartsOf(changes[0])}}}};
+    }
+    Json files = Json::array(), all = Json::array();
+    for (const Json& change : changes) {
+        const Json& kind = PartOf(change, "kind");
+        const std::string type = TextOf(kind, "type");
+        Json parts = PartsOf(change);
+        if (parts.empty()) parts.push_back({{"lines", Json::array()}});
+        parts[0]["file"] = TextOf(change, "path"), parts[0]["moved"] = TextOf(kind, "move_path"), parts[0]["what"] = type == "add" ? "new" : type == "delete" ? "deleted" : "";
+        files.push_back(TextOf(change, "path"));
+        for (Json& part : parts) all.push_back(std::move(part));
+    }
+    return {{"name", "Edit"}, {"input", {{"files", std::move(files)}, {"structuredPatch", std::move(all)}}}};
+}
+
+bool IsTool(const Json& item) {
+    const std::string type = TextOf(item, "type");
+    return type == "commandExecution" || type == "fileChange" || type == "mcpToolCall";
+}
+
+Json ToolUseOf(const Json& item) {
+    const std::string type = TextOf(item, "type");
+    std::string name = type == "commandExecution" ? ShellOf(TextOf(item, "command")) : TextOf(item, "tool");
+    if (name.empty()) name = type;
+    Json input = Json::object();
+    if (type == "commandExecution") input["command"] = ShownCommand(TextOf(item, "command"));
+    else if (type == "fileChange") {
+        Json use = UseOfChanges(PartOf(item, "changes"));
+        name = use["name"], input = std::move(use["input"]);
+    }
+    else if (PartOf(item, "arguments").is_object()) input = PartOf(item, "arguments");
+    return {{"type", "tool_use"}, {"id", TextOf(item, "id")}, {"name", name}, {"input", std::move(input)}};
+}
+
+Json ToolAnswerOf(const Json& item) {
+    std::string output = TextOf(item, "aggregatedOutput");
+    if (output.empty()) output = TextOf(item, "output");
+    const std::string status = TextOf(item, "status");
+    if (status == "declined" && output.empty()) output = "The tool use was rejected"; // the words by which the editor shows it as not done
+    return {{"type", "tool_result"}, {"tool_use_id", TextOf(item, "id")}, {"content", output}, {"is_error", status == "failed" || status == "declined"}};
+}
+
+/// The turns of a thread of before, the newest first, as the messages of a conversation that was read from a file.
+Json PastOf(const Json& turns) {
+    Json past = Json::array();
+    for (auto turn = turns.rbegin(); turn != turns.rend(); ++turn) {
+        const double began = NumberOf(*turn, "startedAt"), ended = NumberOf(*turn, "completedAt", began);
+        const auto add = [&](const char* type, Json content, double time, bool isProblem = false) {
+            const std::chrono::sys_seconds when{std::chrono::seconds(static_cast<int64_t>(time))};
+            past.push_back({{"type", type}, {"message", {{"content", Json::array({std::move(content)})}}}, {"timestamp", time > 0 ? std::format("{:%FT%TZ}", when) : ""}, {"isApiErrorMessage", isProblem}});
+        };
+        for (const Json& item : PartOf(*turn, "items")) {
+            const std::string type = TextOf(item, "type");
+            if (type == "userMessage") {
+                add("user", nullptr, began);
+                past.back()["message"]["content"] = FromCodexInput(PartOf(item, "content"));
+            } else if (type == "agentMessage") {
+                add("assistant", {{"type", "text"}, {"text", TextOf(item, "text")}}, ended);
+            } else if (type == "reasoning") {
+                std::string thought;
+                for (const Json& each : PartOf(item, "summary"))
+                    if (each.is_string()) thought += (thought.empty() ? "" : "\n\n") + each.get<std::string>();
+                if (!thought.empty()) add("assistant", {{"type", "thinking"}, {"thinking", thought}}, ended);
+            } else if (IsTool(item)) {
+                add("assistant", ToolUseOf(item), ended);
+                if (TextOf(item, "status") != "inProgress") add("user", ToolAnswerOf(item), ended);
+            }
+        }
+        const std::string status = TextOf(*turn, "status");
+        if (status == "interrupted") add("user", {{"type", "text"}, {"text", "[Request interrupted by user]"}}, ended);
+        if (const std::string why = TextOf(PartOf(*turn, "error"), "message"); status == "failed" && !why.empty()) add("assistant", {{"type", "text"}, {"text", why}}, ended, true);
+    }
+    return past;
 }
 
 } // namespace
@@ -105,6 +280,7 @@ std::string CodexLink::Start(const LinkStart& start, SessionCallback onSession, 
     m_lastWords.clear();
     m_threadId.clear();
     m_activeTurnId.clear();
+    m_helperTurns.clear();
     m_liveKind.clear();
     m_liveIndex = 0;
     m_isReady = false;
@@ -115,6 +291,7 @@ std::string CodexLink::Start(const LinkStart& start, SessionCallback onSession, 
 
     std::vector<std::string> arguments = start.args;
     if (arguments.empty()) arguments = {"app-server"};
+    arguments.insert(arguments.begin(), {"-c", TrustOf(start.folder)});
     fs::path executable = start.program;
     if (!PrepareProgramLaunch(executable, arguments)) return "Could not prepare Codex CLI executable";
 
@@ -127,7 +304,12 @@ std::string CodexLink::Start(const LinkStart& start, SessionCallback onSession, 
             [this, start, onSession = std::move(onSession), onModels = std::move(onModels)](const Json& msg) mutable {
                 if (msg.contains("error")) return Fail(TextOf(PartOf(msg, "error"), "message"));
                 SendNotification("initialized", Json::object());
-                OpenThread(start, std::move(onSession), std::move(onModels));
+                // Codex opens a thread also without a login, and says it only after the message, with several tries.
+                SendRpc("account/read", Json::object(), [this, start, onSession = std::move(onSession), onModels = std::move(onModels)](const Json& told) mutable {
+                    const Json& account = PartOf(told, "result");
+                    if (FlagOf(account, "requiresOpenaiAuth") && !PartOf(account, "account").is_object()) return Fail("Codex is not logged in with this account. Log in on the page \"Accounts and limits\", and send the message again");
+                    OpenThread(start, std::move(onSession), std::move(onModels));
+                });
             });
     return "";
 }
@@ -141,7 +323,7 @@ void CodexLink::OpenThread(const LinkStart& start, SessionCallback onSession, Mo
         {"approvalsReviewer", "user"}, // for some accounts another model answers the questions
     };
     if (!start.model.empty()) params["model"] = start.model;
-    if (resume) params["threadId"] = start.session;
+    if (resume) params["threadId"] = start.session, params["excludeTurns"] = true; // Codex wants them asked for by pages
 
     const std::string method = resume ? "thread/resume" : "thread/start";
     SendRpc(method, std::move(params),
@@ -179,9 +361,18 @@ void CodexLink::OpenThread(const LinkStart& start, SessionCallback onSession, Mo
                     onModels(models, Modes(), currentModel, m_mode);
                 });
 
-                m_isReady = true;
-                TellMode();
-                FlushWaiting();
+                const auto begin = [this] {
+                    m_isReady = true;
+                    TellMode();
+                    FlushWaiting();
+                };
+                if (!fallbackStart.goesOn || fallbackStart.session.empty() || fallbackStart.hasLines) return begin();
+                // The next message waits for them, so that it comes after them. This costs no tokens: Codex reads its own files.
+                SendRpc("thread/turns/list", {{"threadId", m_threadId}, {"limit", kMostTurns}, {"sortDirection", "desc"}, {"itemsView", "full"}}, [this, begin](const Json& told) {
+                    const Json& turns = PartOf(PartOf(told, "result"), "data");
+                    if (turns.is_array() && !turns.empty()) m_events.push_back({{"type", "system"}, {"subtype", "past"}, {"messages", PastOf(turns)}, {"is_cut", !TextOf(PartOf(told, "result"), "nextCursor").empty()}});
+                    begin();
+                });
             });
 }
 
@@ -195,6 +386,7 @@ void CodexLink::End() {
     m_isReady = false;
     m_turnActive = false;
     m_activeTurnId.clear();
+    m_helperTurns.clear();
 }
 
 void CodexLink::SendRpc(const std::string& method, Json params, std::function<void(const Json&)> onReply) {
@@ -220,7 +412,7 @@ void CodexLink::SendPrompt(const Json& content, const std::string&) {
         return;
     }
     m_turnActive = true;
-    m_stopsTurn = false;
+    m_stopsTurn = m_isStopped = false;
     Json params = {{"threadId", m_threadId}, {"input", ToCodexInput(content)}};
     if (!m_model.empty()) params["model"] = m_model;
     if (!m_effort.empty()) params["effort"] = m_effort;
@@ -238,6 +430,8 @@ void CodexLink::SendPrompt(const Json& content, const std::string&) {
 }
 
 void CodexLink::Interrupt() {
+    m_isStopped = true;
+    for (const auto& [thread, turn] : m_helperTurns) SendRpc("turn/interrupt", {{"threadId", thread}, {"turnId", turn}}); // they go on without the turn that began them
     if (!m_turnActive && !m_waitingPrompts.empty()) { // Codex has no turn yet, so what waits to begin one does not go
         m_waitingPrompts.clear();
         m_events.push_back({{"type", "result"}, {"is_error", false}, {"stop_reason", "interrupted"}});
@@ -258,6 +452,7 @@ void CodexLink::AnswerPermission(const std::string& requestId, const Json& answe
     const bool always = PartOf(answer, "updatedPermissions").is_array() && !PartOf(answer, "updatedPermissions").empty();
     const char* decision = allow ? (always ? "acceptForSession" : "accept") : FlagOf(answer, "interrupt") ? "cancel" : "decline"; // after "decline" the turn goes on
     m_process.SendLine(OneLine({{"jsonrpc", "2.0"}, {"id", rpcId}, {"result", {{"decision", decision}}}}));
+    if (!allow && FlagOf(answer, "interrupt") && !m_helperTurns.empty()) Interrupt(); // "cancel" ends only the turn that asked, which can be the one of a helper
 }
 
 void CodexLink::CloseLiveBlock(std::vector<Json>& out) {
@@ -267,11 +462,12 @@ void CodexLink::CloseLiveBlock(std::vector<Json>& out) {
 }
 
 void CodexLink::HandleNotification(const std::string& method, const Json& params, std::vector<Json>& out) {
+    const bool isOfThread = TextOf(params, "threadId") == m_threadId; // a helper of Codex has a thread of its own, and its words and its end are not ours
     if (method == "item/agentMessage/delta" || method == "item/reasoning/summaryTextDelta" || method == "item/reasoning/textDelta") {
         const bool isThought = method != "item/agentMessage/delta";
         const std::string target = isThought ? "thinking" : "text";
         const std::string delta = TextOf(params, "delta");
-        if (delta.empty()) return;
+        if (!isOfThread || delta.empty()) return;
         if (m_liveKind != target) {
             CloseLiveBlock(out);
             m_liveKind = target;
@@ -284,35 +480,58 @@ void CodexLink::HandleNotification(const std::string& method, const Json& params
         return;
     }
 
+    if (!isOfThread && (method == "turn/started" || method == "turn/completed")) {
+        const std::string thread = TextOf(params, "threadId"), turn = TextOf(PartOf(params, "turn"), "id");
+        if (method == "turn/completed") m_helperTurns.erase(thread);
+        else if (m_isStopped) SendRpc("turn/interrupt", {{"threadId", thread}, {"turnId", turn}}); // it began as the person stopped the work
+        else m_helperTurns[thread] = turn;
+        return;
+    }
+
+    if (method == "thread/tokenUsage/updated") {
+        const Json& usage = PartOf(params, "tokenUsage");
+        const Json& last = PartOf(usage, "last"); // what the context holds now, where `total` counts each request again
+        if (!isOfThread || !last.is_object()) return;
+        // Codex counts the cache in the input and the thoughts in the output, and the editor shows each apart.
+        const double cached = NumberOf(last, "cachedInputTokens"), thought = NumberOf(last, "reasoningOutputTokens");
+        Json told = {{"inputTokens", NumberOf(last, "inputTokens") - cached}, {"cachedInputTokens", cached}, {"outputTokens", NumberOf(last, "outputTokens") - thought}, {"reasoningTokens", thought}, {"totalTokens", NumberOf(last, "totalTokens")}};
+        if (const Json& most = PartOf(usage, "modelContextWindow"); most.is_number()) told["maxTokens"] = most;
+        out.push_back({{"type", "system"}, {"subtype", "context_usage"}, {"usage", std::move(told)}});
+        return;
+    }
+
+    if (method == "serverRequest/resolved") {
+        const std::string requestId = RpcIdKey(PartOf(params, "requestId"));
+        if (m_permissions.erase(requestId) > 0) out.push_back({{"type", "control_cancel_request"}, {"request_id", requestId}}); // it was closed without the person
+        return;
+    }
+
+    if (method == "error") {
+        const std::string why = TextOf(PartOf(params, "error"), "message");
+        if (!isOfThread) return;
+        CloseLiveBlock(out);
+        out.push_back({{"type", "system"}, {"subtype", "agent_error"}, {"goes_on", FlagOf(params, "willRetry")}, {"text", why.empty() ? "Codex had a problem and did not say which" : why}});
+        return;
+    }
+
     if (method == "item/started") {
         const Json& item = PartOf(params, "item");
-        const std::string type = TextOf(item, "type");
-        if (type == "commandExecution" || type == "fileChange" || type == "mcpToolCall") {
+        if (TextOf(item, "type") == "agentMessage" && isOfThread) CloseLiveBlock(out); // two messages can come with nothing between them
+        if (IsTool(item)) {
             CloseLiveBlock(out);
-            const std::string id = TextOf(item, "id");
-            std::string name = type == "commandExecution" ? "Bash" : type == "fileChange" ? "Edit" : TextOf(item, "tool");
-            if (name.empty()) name = type;
-            Json input = Json::object();
-            if (type == "commandExecution") input["command"] = TextOf(item, "command");
-            else if (type == "fileChange") input["changes"] = m_changes[id] = PartOf(item, "changes");
-            else if (PartOf(item, "arguments").is_object()) input = PartOf(item, "arguments");
-            out.push_back({{"type", "system"}, {"subtype", "pre_tool_use"}, {"tool_name", name}, {"input", input}});
-            out.push_back({{"type", "assistant"}, {"message", {{"content", Json::array({{{"type", "tool_use"}, {"id", id}, {"name", name}, {"input", input}}})}}}});
+            if (TextOf(item, "type") == "fileChange") m_changes[TextOf(item, "id")] = PartOf(item, "changes");
+            Json use = ToolUseOf(item);
+            out.push_back({{"type", "assistant"}, {"message", {{"content", Json::array({std::move(use)})}}}});
         }
         return;
     }
 
     if (method == "item/completed") {
         const Json& item = PartOf(params, "item");
-        const std::string type = TextOf(item, "type");
-        if (type == "commandExecution" || type == "fileChange" || type == "mcpToolCall") {
+        if (IsTool(item)) {
             CloseLiveBlock(out);
-            const std::string id = TextOf(item, "id");
-            m_changes.erase(id);
-            std::string output = TextOf(item, "aggregatedOutput");
-            if (output.empty()) output = TextOf(item, "output");
-            const bool isError = TextOf(item, "status") == "failed";
-            out.push_back({{"type", "user"}, {"message", {{"content", Json::array({{{"type", "tool_result"}, {"tool_use_id", id}, {"content", output}, {"is_error", isError}}})}}}});
+            m_changes.erase(TextOf(item, "id"));
+            out.push_back({{"type", "user"}, {"message", {{"content", Json::array({ToolAnswerOf(item)})}}}});
         }
         return;
     }
@@ -327,7 +546,6 @@ void CodexLink::HandleNotification(const std::string& method, const Json& params
         const bool isError = status == "failed";
         Json evt = {{"type", "result"}, {"is_error", isError}, {"stop_reason", status}};
         if (isError) evt["result"] = TextOf(PartOf(turn, "error"), "message");
-        if (const Json& usage = PartOf(params, "tokenUsage"); usage.is_object()) evt["usage"] = usage;
         out.push_back(std::move(evt));
         FlushWaiting();
         return;
@@ -337,15 +555,22 @@ void CodexLink::HandleNotification(const std::string& method, const Json& params
 void CodexLink::HandleApprovalRequest(const std::string& method, const Json& message, std::vector<Json>& out) {
     CloseLiveBlock(out);
     const Json& id = PartOf(message, "id");
+    // A yes lifts the sandbox of Codex, also the one that only reads, so in this mode there is nothing to ask the person.
+    if (m_mode == "plan") return void(m_process.SendLine(OneLine({{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"decision", "decline"}}}})));
     const std::string requestId = RpcIdKey(id);
     const Json& params = PartOf(message, "params");
     m_permissions[requestId] = id;
 
     const bool isCommand = method == "item/commandExecution/requestApproval";
-    const std::string toolName = isCommand ? "Bash" : "Edit";
-    Json input = Json::object();
-    if (isCommand) input["command"] = TextOf(params, "command");
-    else if (const auto found = m_changes.find(TextOf(params, "itemId")); found != m_changes.end()) input["changes"] = found->second;
+    std::string toolName = ShellOf(TextOf(params, "command"));
+    Json input = {{"command", ShownCommand(TextOf(params, "command"))}};
+    if (!isCommand) {
+        const auto found = m_changes.find(TextOf(params, "itemId"));
+        Json use = UseOfChanges(found == m_changes.end() ? Json() : found->second);
+        toolName = use["name"], input = std::move(use["input"]);
+        // Only here Codex waits: without a question it writes at once, and saving the text of the editor after that would undo it.
+        out.push_back({{"type", "system"}, {"subtype", "pre_tool_use"}, {"tool_name", toolName}, {"input", input}});
+    }
 
     out.push_back({
         {"type", "control_request"},

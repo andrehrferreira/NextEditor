@@ -51,6 +51,12 @@ struct AgentShared {
     std::vector<ProviderSpec> providers;
     Accounts accounts;
     ProviderAccounts providerAccounts;
+    /// Where the editor keeps the notes of Claude Code for all accounts. Empty leaves each account with its own.
+    std::filesystem::path store;
+    /// The keepers of the processes end with this one, 0 for none.
+    unsigned long keepersOwner = 0;
+    /// Seconds that the processes work without a window in a check, 0 for what the settings say.
+    double keepersIdle = 0;
     /// What the conversations say about the last change of the account.
     std::string accountNews;
     /// What the newest process said that it can do.
@@ -178,8 +184,14 @@ public:
     const std::vector<std::string>& Earlier() const { return m_earlier; }
     /// Name of the account that has its file, empty for a new one.
     const std::string& AccountId() const { return m_account; }
-    bool IsNew() const { return m_timeline.Entries().empty() && m_session.empty() && !IsReading(); }
+    bool IsNew() const { return m_timeline.Entries().empty() && m_session.empty() && m_relayed.empty() && !IsReading(); }
     Json Saved() const;
+    /// What Saved gave is in the file now, so the keeper of its process does not have to keep the lines before it.
+    void LinesAreSaved();
+    /// Its process goes on in its keeper without this window. Only after Saved is in the file, and then this one is not used any more.
+    void Leave();
+    /// The conversation that its program in a keeper was started with, which that program goes by. Empty without one.
+    std::string KeptSession() const { return m_link && std::as_const(*m_link).Kept() ? m_nextSession : std::string(); }
     /// `goesOn` is for the start after a restart or a crash: a conversation that was working then goes on by itself.
     void Restore(const Json& saved, bool goesOn = false);
 
@@ -187,7 +199,9 @@ public:
     void Open(const PastConversation& past);
     /// Reads what was left out of a long one.
     void ReadAll();
-    bool IsReading() const { return m_reading.IsWorking(); }
+    bool IsReading() const { return m_reading.IsWorking() || m_comesBack; }
+    /// If its agent starts, to tell what was said before.
+    bool IsLoading() const { return m_isLoading && m_link; }
     bool IsCut() const { return m_isCut; }
 
     // ─── The work ────────────────────────────────────────────────────────
@@ -195,8 +209,11 @@ public:
     /// Shows a message and sends it. In the middle of an answer Claude Code reads it as soon as it can.
     void Say(App& app, Draft draft);
     /// A message of a conversation in the window of another `project`. The person did not write it: Claude is told so, and on
-    /// the screen it is not one of the person. It goes in line as those do. False when Claude Code does not start.
+    /// the screen it is not one of the person. It waits up to `agent.join-messages` for more, and goes
+    /// in line as those do. False when Claude Code does not start.
     bool Relay(App& app, const std::string& project, const std::string& text);
+    /// Messages of other windows that are here and not sent yet.
+    size_t CountRelayed() const { return m_relayed.size(); }
     /// Ends the turn, and what the person wrote meanwhile is read after it. When Claude Code does not listen in time, a second
     /// time ends its process with its agents.
     void Stop();
@@ -247,6 +264,7 @@ public:
     const std::string& ModelInUse() const { return m_modelInUse; }
     /// A model of another company answers it.
     bool HasOtherModel() const { return m_providerId == "claude" && !GoesOnWith().service.empty(); }
+    bool IsModelStarting() const;
     /// Which one, as its service names it.
     std::string ModelOfOthers() const { return m_otherModel.empty() ? GoesOnWith().model : m_otherModel; }
     /// The next answer comes from this one, and the answer of now ends first.
@@ -278,8 +296,8 @@ public:
         Draft draft;
         /// Not in the hands of Claude Code any more, because the account changes or its process was ended.
         bool isHeld = false;
-        /// Project of the window that sent it, empty for the person.
-        std::string from = {};
+        /// What came from other windows and goes in with it: the project and the whole text. The draft is empty when the person wrote nothing.
+        std::vector<std::pair<std::string, std::string>> relayed = {};
     };
     const std::vector<Queued>& Queue() const { return m_queue; }
     /// Removes a queued message from the queue and timeline (cancelling async delivery on Claude when needed).
@@ -289,6 +307,16 @@ public:
     /// Moves a queued message to the front, stops the current turn, and sends it next.
     void SendQueuedNow(App& app, const std::string& id);
     const ContextUse& Context() const { return m_context; }
+    /// Tokens that each step reads, also while it works. 0 is not known yet.
+    int64_t Size() const { return m_timeline.ContextOf(""); }
+    /// It passed `agent.warn-at`, and the person did not let it grow from here.
+    bool IsLong() const;
+    /// Why a new conversation is cheaper now, in whole sentences. Empty when it is not, and while something works here.
+    std::string WhyAfresh() const;
+    /// The person goes on with it. It is offered again when it grew by a third, and after the next long pause.
+    void LetGrow();
+    /// The first message of a new conversation that goes on from this one, for the person to read and send.
+    std::string AfreshText() const;
     const std::string& Suggestion() const { return m_suggestion; }
     /// What it does besides writing, such as "compacting".
     const std::string& Status() const { return m_status; }
@@ -308,7 +336,19 @@ public:
 private:
     /// Starts the process if there is none. Returns if there is one.
     bool Start(App& app);
+    /// The folder with the notes of Claude Code about this project, the same for all accounts of the person. Empty leaves it to Claude Code.
+    std::filesystem::path NotesFor(App& app, const Account& account) const;
+    /// What keeps its process when the editor restarts or falls (`keep.programs`), and nothing when the editor has it itself.
+    std::optional<KeeperPlace> KeeperFor(App& app, const Account& account) const;
     void AskAbilities();
+    /// Takes the process that went on in its keeper without a window. False when there is none any more, and then a new one goes on.
+    bool TakeProcess(const Json& saved);
+    /// Reads what its process said since it was at rest the last time, and shows it when all of it is there.
+    void ComeBack(App& app);
+    /// Nothing works, waits or is asked, so the file of Claude Code has all that was said until now.
+    bool IsAtRest() const;
+    /// Answers what Claude Code asked about this use of a tool.
+    void Answer(const std::string& request, const std::string& tool, const Json& answer);
     /// Agents of other makers tell the mode that they are truly in, and some change it only with a new process.
     void SetModeOfOther(std::string mode);
     /// If an agent of another maker asks nothing in this mode.
@@ -332,7 +372,16 @@ private:
     /// Ends the process, with its file as the conversation of now.
     void CloseProcess();
     /// Shows messages that go out now.
+    bool HasGrown() const;
+    /// Longer than any cache of it, and the person was not asked yet.
+    bool HasRested() const;
+    /// Its names in the files, the last one first.
+    std::vector<std::string> Sessions() const;
+    /// At the end of a turn, because it is a file.
+    void ReadJournal();
     void Show(const Queued& message);
+    /// Sends what came from other windows as one message, when it waited long enough and nothing is in the way. False when it stays.
+    bool SendRelayed(App& app);
     /// Shows a message and sends it, or keeps it for the next account.
     void Deliver(App& app, Queued message);
     /// Continue, with a word about what changed.
@@ -366,6 +415,7 @@ private:
     std::string m_nextSession;
     /// The account of the process of now.
     std::string m_processAccount;
+    std::filesystem::path m_processHome; ///< folder of the account of an agent of another maker, for the process that runs
     /// The model of another company that it was started with, empty for Claude.
     std::string m_modelOfProcess;
     bool m_canBypass = false;
@@ -392,8 +442,13 @@ private:
     /// Claude was told to go on after that and did not take it yet, so the next start of the editor has to say it again.
     bool m_isToldToGoOn = false;
     bool m_wasCutOff = false;
-    /// From other windows, for when the messages of before are read: the project and the whole text.
+    /// Its process was without a window for too long and ended. To go on by itself then would read the whole conversation again, and pay for
+    /// it, with nobody there to read the answer. So it says that and waits for the next message.
+    bool m_wasAlone = false;
+    /// From other windows and not sent yet: the project and the whole text.
     std::vector<std::pair<std::string, std::string>> m_relayed;
+    /// Until when they wait for more, so that all go in together and the conversation is read once.
+    double m_relayedUntil = 0;
     std::vector<Question> m_questions;
     bool m_isWorking = false;
     bool m_didSomething = false;
@@ -405,6 +460,18 @@ private:
     /// It was told to stop and did not in time, so only the person ends its process.
     bool m_isStuck = false;
     double m_workingSince = 0;
+    /// The number of the last line of its process when it was at rest. A window that comes back reads on from there, and so knows by itself
+    /// what works, what waits and what is asked.
+    uint64_t m_restLine = 0;
+    /// The same, as the file of the editor has it.
+    uint64_t m_savedLine = 0;
+    /// What was answered since then and the lines do not show yet: the request, and the use of the tool that it was about.
+    std::vector<std::pair<std::string, std::string>> m_answered;
+    /// Its process is one of before, and what it said meanwhile is not on the screen yet.
+    bool m_comesBack = false;
+    std::vector<Json> m_back;
+    /// What the file says of its process while another window with the same folder has it.
+    Json m_elsewhere;
     double m_stopBy = 0;
 
     std::string m_mode;
@@ -421,6 +488,12 @@ private:
     std::string m_suggestion;
     ContextUse m_context;
     Thrift m_thrift;
+    /// Its size when the person let it grow, and 0 before.
+    int64_t m_letGrow = 0;
+    /// When the last word was before the pause that the person knows about, and 0 before.
+    int64_t m_letRest = 0;
+    /// Its journal had nothing open when it was read last.
+    bool m_isJournalDone = false;
     std::vector<ServerState> m_servers;
     ChildProcess m_agyServers;
     ChildProcess m_agyServerOp;
@@ -436,7 +509,10 @@ private:
     bool m_isAskingAgyTitle = false;
     /// The title that was asked for is there, and one that the agent tells later does not take its place.
     bool m_hasAskedTitle = false;
-    bool m_needsAgyLoad = false;
+    /// Its agent, which is not Claude Code, has what was said before and tells it when it starts.
+    bool m_needsLoad = false;
+    /// It started for that, and did not say anything yet.
+    bool m_isLoading = false;
 };
 
 /// The way in which the permissions work, for people.

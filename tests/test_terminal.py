@@ -64,7 +64,7 @@ class FindTest(FolderTest):
 
     def keys_of_the_place(self, *before):
         opened, hidden, again = self.play(*before, "scan 29", "wait 5", "state", "scan 29", "wait 5", "state", "key ctrl+j", "wait 5", "state", extra=PLAIN)
-        self.assertEqual((opened["bottom"], hidden["bottom"], again["bottom"]), ("terminal", "none", "terminal"))
+        self.assertEqual((opened["bottom"], hidden["bottom"], again["bottom"]), ("terminal", "none", "terminal"), (again["shells"], again["lines"]))
 
 
 class UseTest(FolderTest):

@@ -48,6 +48,10 @@ public:
     void SendLine(const std::string& text);
     /// Sends plain text and closes the input, for programs that read all of it first.
     void SendAllAndClose(const std::string& text);
+    /// From now on Send keeps what the program has no room for, and ReadLines sends it later. For a program that may not read.
+    void NeverWait();
+    /// Bytes that are kept here: of a line without an end, and of what the program did not read yet.
+    std::size_t Waiting() const;
     /// Complete lines that arrived since the last call. Never waits.
     std::vector<std::string> ReadLines();
     bool IsRunning() const;

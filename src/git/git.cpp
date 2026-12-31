@@ -23,6 +23,8 @@ constexpr size_t kShortCommit = 7;
 constexpr auto kReadEvery = std::chrono::milliseconds(20);
 /// Of what a pull that failed said, the end.
 constexpr size_t kMostOfFailure = 2000;
+/// Files that a message names. It counts the others.
+constexpr size_t kNamedFiles = 3;
 
 /// The paths of an action come through its input, so that their number and their letters do not matter.
 const std::vector<std::string> kPathsFromInput = {"--pathspec-from-file=-", "--pathspec-file-nul"};
@@ -158,6 +160,33 @@ std::string RunFor(const fs::path& root, const std::vector<std::string>& argumen
     if (!code) return "";
     const std::string_view reason = Trimmed(said);
     return reason.empty() ? "Git ended with code " + std::to_string(code) : std::string(reason);
+}
+
+/// Why a branch that both sides moved on is not joined, empty when only one of them has commits.
+std::string BothMoved(const fs::path& root, const std::string& upstream) {
+    const std::string said = Ask(root, {"rev-list", "--left-right", "--count", "HEAD..." + upstream}).value_or("");
+    std::string_view counts = Trimmed(said);
+    const auto here = static_cast<size_t>(NumberIn(CutTo(counts, '\t'))), there = static_cast<size_t>(NumberIn(counts));
+    if (!here || !there) return "";
+    constexpr std::string_view kRemotes = "refs/remotes/";
+    const std::string_view name = std::string_view(upstream).substr(upstream.starts_with(kRemotes) ? kRemotes.size() : 0);
+    return std::format("Both sides have new commits: {} here and {} on {}. They were not joined and no file was changed. Merge or rebase in the terminal", here, there, name);
+}
+
+/// The changes here that are in no commit and that the new commits would write over, for the person to read. Empty when there are none.
+std::string InTheWay(const fs::path& root, const std::string& upstream) {
+    const std::string coming = Ask(root, {"diff", "--name-only", "--no-renames", "-z", "HEAD", upstream}).value_or("");
+    std::vector<std::string> paths;
+    for (std::string_view text = coming; !text.empty();) paths.emplace_back(CutTo(text, '\0'));
+    std::vector<std::string> files;
+    for (const GitChange& change : Look(root).changes)
+        for (const std::string& path : {change.path, change.from})
+            if (!path.empty() && std::ranges::contains(paths, path) && !std::ranges::contains(files, path)) files.push_back(path);
+    if (files.empty()) return "";
+    std::string names;
+    for (size_t i = 0; i < std::min(files.size(), kNamedFiles); ++i) names += (i ? ", " : "") + files[i];
+    if (files.size() > kNamedFiles) names += std::format(" and {} more", files.size() - kNamedFiles);
+    return std::format("The new commits change files that have changes here which are in no commit: {}. No file was changed. Commit or discard them, and pull again", names);
 }
 
 /// A path inside of the repository, from its root. Not one that only begins with two dots.
@@ -307,10 +336,15 @@ Git::Fetched Git::Fetch(const fs::path& root, std::chrono::duration<double> most
     return fetched;
 }
 
-/// A pull from the repository itself, which needs no network and joins them as the person told git to: a merge or a rebase.
+/// A pull from the repository itself, which needs no network. It only moves the branch forward: the installer of Git for Windows
+/// writes in the settings that a pull merges, so what they say is not what the person asked for.
 std::string Git::Join(const fs::path& root, const Fetched& fetched, std::chrono::duration<double> most) {
     if (Trimmed(Ask(root, {"rev-parse", "--symbolic-full-name", "HEAD"}).value_or("")) != fetched.branch) return "Another branch was opened while the commits came, so they were not joined to it";
-    return RunFor(root, {"-c", "gc.auto=0", "-c", "maintenance.auto=false", "pull", "--quiet", ".", fetched.upstream}, most, nullptr, "It was joining the commits: look at the files before you go on");
+    if (std::string problem = BothMoved(root, fetched.upstream); !problem.empty()) return problem;
+    std::string problem = RunFor(root, {"-c", "gc.auto=0", "-c", "maintenance.auto=false", "pull", "--quiet", "--no-rebase", "--ff-only", ".", fetched.upstream}, most, nullptr, "It was joining the commits: look at the files before you go on");
+    if (problem.empty()) return "";
+    std::string files = InTheWay(root, fetched.upstream);
+    return files.empty() ? problem : files;
 }
 
 std::vector<std::string> Git::Branches(const fs::path& root) {
@@ -325,7 +359,7 @@ std::vector<GitCommit> Git::History(const fs::path& root, const std::string& pat
     // Each field ends with a zero, as each commit does, so that no name and no subject can break it.
     std::vector<std::string> arguments = {"--literal-pathspecs", "-c", "i18n.logOutputEncoding=UTF-8", "log", "-z", "--no-show-signature", "-n", std::to_string(limit), "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cr"};
     if (path.empty()) arguments.insert(arguments.end(), {"--all", "--topo-order"});
-    else arguments.insert(arguments.end(), {"--", path});
+    else arguments.insert(arguments.end(), {"--follow", "--", path}); // also under the names that it had before
     std::vector<GitCommit> commits;
     const std::string said = Ask(root, std::move(arguments)).value_or("");
     for (std::string_view text = said; !text.empty();) {

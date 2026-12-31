@@ -22,7 +22,39 @@ The editor must work with the best AIs, with several accounts of each, and chang
 
 ## Checked
 
-The options above appear in the help of the versions installed on 2026-12-27: Gemini CLI 0.38.1 (`--acp`), Codex CLI 0.180.0 (`app-server`, marked experimental), Kimi Code (`acp`) and opencode (`acp`). No conversation has been run through them yet.
+The options above appear in the help of the versions installed on 2026-12-27: Gemini CLI 0.38.1 (`--acp`), Codex CLI 0.180.0 (`app-server`, marked experimental), Kimi Code (`acp`) and opencode (`acp`). Of these only Codex has had conversations through its link (below).
+
+Seen on 2026-12-29 with the true programs, only by the start of their protocol, with no message to a model:
+
+- **A mode that never asks is known by its words**, also those of its description: `auto` of Kimi 0.29.2 "decides everything without asking". A mode that only changes files without a question is allowed.
+- **Kimi** keeps its account in the folder of `KIMI_CODE_HOME`.
+- **OpenCode 1.15.5 asks nothing by itself** in its mode `build`, and `plan` runs commands. So the editor starts it with settings of its own (`OPENCODE_CONFIG_CONTENT`): it asks before it changes a file and before commands, in `build` and in its helpers, and `plan` and `explore` change no file. They go away only when the person starts it in the mode that never asks.
+  - `opencode agent list` shows that these win over the settings of a project, also over `"*": "allow"`.
+  - What the person forbade for `edit` or `bash` becomes a question too, and a value of that variable from the person does not count.
+  - Not covered: an agent that the project or the person defined, with rules of its own. As a mode it does what those rules say. As a helper it starts only after a question. MCP tools and web pages are not asked about.
+  - Not proven, because it needs a message: that the question comes at the moment of the edit. Only the rules were seen.
+- **Codex 0.180.0** leaves out the field `jsonrpc`. It tells the tokens in `thread/tokenUsage/updated`, where `last` is what the context holds now. A question that was closed elsewhere (`serverRequest/resolved`) goes away, and its `error` is told, also when it tries again.
+
+Seen on 2026-12-29 with conversations through the link: Codex CLI 0.180.0, a ChatGPT plan, the model gpt-5.6-luna and `windows.sandbox="unelevated"` (11 short prompts):
+
+- **Ask before edits**: the question comes with the change in it, and before a command that does more than read. A yes writes the file. After a no Codex goes on without it, also for a command, where its list of answers does not name "decline". A no with stop ends the turn.
+- **What was refused** ends with the status `declined`, which the editor shows as not done.
+- **Read only: a yes lifts the sandbox of Codex**, and it wrote the file. So in this mode the link says no by itself to every such question, and the person gets none. After that neither a patch nor a command could write. The price is one more request to the model for each no.
+- **Auto**: a command and a change in the folder came without a question.
+- **Esc with a question open**: the turn ends first and `serverRequest/resolved` comes after it. The item gets no end of its own, so the end of the turn closes it in the editor.
+- **A session goes on** after a new start, also in another mode, and Codex knows what was said.
+- **A helper of Codex** has a thread of its own, and its messages come on the same line. Its words and its end are not ours: before, its end ended the turn of the person. Its commands and changes are shown. That it works is not shown yet (`collabAgentToolCall`).
+- **A request that the editor does not know** (`item/permissions/requestApproval`, seen with an option of Codex that is off by default) gets the error -32601, which Codex takes as a no.
+- **The yes to a folder goes on the command line** (`-c projects=...`), also through the batch file of npm. Else Codex writes `trust_level = "trusted"` for the project into the settings of the person. The mode of the editor also counts more than an "untrusted" in those settings: the yes of the card is what the person said last.
+- **Esc while a helper works** stops the threads of the helpers too; each one ends as "interrupted" within a tenth of a second.
+
+Seen on 2026-12-29 in a hidden window of the editor, with the same Codex and model:
+
+- The question about a folder, a command with yes and no, read only, Esc in an answer, a handoff from another agent and an account without a login work as with Claude Code.
+- **The card of a file edit shows the file and what changes.** Codex sends a patch, a new file or a deleted one, which the link turns into the terms of the tools of Claude Code. Before, the card had neither, and a yes was a yes to anything. Several files, or one that is deleted or moved, are named above their lines.
+- **A command stands without the PowerShell that Codex puts around it**, and the card says PowerShell and not bash.
+- **After a restart** the editor asks Codex for the turns of before (`thread/turns/list`, the 100 newest), because it keeps no text of its own. That starts Codex for each such tab and uses no tokens. Half an answer that was stopped, and an edit that got a no, are not in that record, so they are gone. A session that Codex cannot open again is replaced by a new one, with a notice.
+- Not proven: the sandbox `elevated`, a second account that is logged in, pictures, MCP servers of the person, a true edit of several files, and a limit that is reached.
 
 ## Cost
 

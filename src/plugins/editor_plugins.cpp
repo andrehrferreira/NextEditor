@@ -7,6 +7,7 @@
 #include "ui/widgets.h"
 #include <algorithm>
 #include <format>
+#include <utility>
 
 namespace next {
 namespace {
@@ -43,6 +44,7 @@ bool DrawActions(App& app, Plugin& plugin) {
         ImGui::PushStyleColor(ImGuiCol_Text, color::kGold);
         ImGui::TextWrapped("It would run on this computer with the same access as you, so look at its code first.");
         ImGui::PopStyleColor();
+        DrawPermissions(plugin.permissions, plugin.given);
         if (TextButton(icon::kShieldCheck, "Allow and start", true)) app.plugins.SetEnabled(app, plugin, true);
         ImGui::SameLine();
     }
@@ -95,10 +97,12 @@ void DrawAdditions(App& app, Plugin& plugin) {
 
 } // namespace
 
-std::string PluginsEditor::State() const { return std::format("\"add\":\"{}\",\"addProblem\":{},\"new\":{}", m_add.Step(), Quoted(m_add.Problem()), m_new.IsOpen()); }
+std::string PluginsEditor::State() const { return std::format("\"add\":\"{}\",\"addProblem\":{},\"new\":{},\"updateProblem\":{}", m_add.Step(), Quoted(m_add.Problem()), m_new.IsOpen(), Quoted(m_updateProblem)); }
 
 void PluginsEditor::Draw(App& app) {
     if (!app.plugins.Find(m_selected) && !app.mods.Find(m_selected)) m_selected = !app.plugins.all.empty() ? app.plugins.all.front().id : !app.mods.all.empty() ? app.mods.all.front().path : "";
+    if (!std::exchange(m_hasLooked, true)) app.plugins.LookForVersions();
+    ReceiveUpdate(app);
     BeginPart("Plugins", Px(kListWidth));
     DrawList(app);
     ImGui::EndChild();
@@ -119,6 +123,12 @@ void PluginsEditor::DrawList(App& app) {
     Tooltip("From GitHub, a folder or a .zip");
     ImGui::SameLine();
     if (TextButton(icon::kFilePlus, "New plugin")) m_new.Open();
+    if (std::ranges::any_of(app.plugins.all, [](const Plugin& plugin) { return plugin.isAllowed && IsRepository(plugin.source); })) {
+        ImGui::SameLine();
+        if (IconButton("versions", icon::kRefreshCw, "Look for new versions on GitHub", false, !app.plugins.IsLookingForVersions())) app.plugins.LookForVersions();
+        if (app.plugins.IsLookingForVersions()) Muted("Looking for new versions");
+        else if (!app.plugins.VersionProblem().empty()) SectionNote(("New versions: " + app.plugins.VersionProblem()).c_str());
+    }
     ImGui::Spacing();
     if (app.HasFolder() && Section("In this folder")) DrawGroup(app, PluginPlace::Folder);
     if (Section("Yours")) DrawGroup(app, PluginPlace::User);
@@ -151,7 +161,8 @@ void PluginsEditor::DrawRow(App& app, Plugin& plugin) {
     ImGui::SetCursorPos({from.x + inner, from.y + inner + line});
     ClippedText(plugin.description.c_str(), width - 2 * inner, color::kMuted);
     ImGui::SetCursorPos({from.x + inner, from.y + inner + 2 * line});
-    ClippedText(Labeled(look.icon, look.text).c_str(), width - 2 * inner, look.tint);
+    const std::string newer = app.plugins.NewerOf(plugin);
+    ClippedText(Labeled(look.icon, newer.empty() ? look.text : std::format("{}, version {} is there", look.text, newer)).c_str(), width - 2 * inner, look.tint);
     ImGui::SetCursorPos({from.x + width - Px(metric::kCheckbox) - inner, from.y + inner - Px(2)});
     bool isOn = plugin.enabled;
     // Whoever has not allowed it yet reads first what that means, in the details.
@@ -171,11 +182,47 @@ void PluginsEditor::DrawDetails(App& app) {
     ImGui::PopFont();
     ImGui::TextWrapped("%s", plugin->description.c_str());
     ImGui::Spacing();
+    DrawUpdate(app, *plugin);
     if (DrawActions(app, *plugin)) m_removing = plugin->id;
     ImGui::Spacing();
     if (Section("State")) DrawState(*plugin);
     if (Section("What it adds")) DrawAdditions(app, *plugin);
+    if (plugin->isAllowed && !plugin->permissions.empty() && Section("What you gave it")) DrawPermissions(plugin->permissions, plugin->given);
     if (Section("Origin")) DrawOrigin(app, *plugin);
+}
+
+void PluginsEditor::BeginUpdate(const App& app, const Plugin& plugin) {
+    m_updating = plugin.id;
+    m_updateProblem.clear();
+    m_download.Start([github = app.plugins.github, repository = plugin.source] { return github.Download(repository); });
+}
+
+void PluginsEditor::ReceiveUpdate(App& app) {
+    std::optional<PluginDownload> download = m_download.Take();
+    const Plugin* plugin = download ? app.plugins.Find(m_updating) : nullptr;
+    if (!plugin) return;
+    m_updateProblem = std::move(download->problem);
+    if (!download->package) return;
+    if (download->package->id != plugin->id) return void(m_updateProblem = std::format("github.com/{} has another plugin now, {}", plugin->source, download->package->id));
+    if (AsksForMore(download->package->permissions, plugin->given)) return m_add.Review(std::move(*download->package));
+    if (!app.plugins.Add(app, *download->package, plugin->place, true)) m_updateProblem = "It could not be written. The log says why";
+}
+
+void PluginsEditor::DrawUpdate(App& app, const Plugin& plugin) {
+    constexpr size_t kLongestVersion = 24; // a stranger wrote it
+    const std::string newer = app.plugins.NewerOf(plugin);
+    const bool isOurs = m_updating == plugin.id;
+    if (isOurs && m_download.IsWorking()) return Tinted(Labeled(icon::kLoaderCircle, "Getting the new version").c_str(), color::kBlue);
+    if (isOurs && !m_updateProblem.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, color::kRed);
+        ImGui::TextWrapped("The update did not come: %s", m_updateProblem.c_str());
+        ImGui::PopStyleColor();
+    }
+    if (newer.empty() || !plugin.isAllowed) return;
+    ImGui::BeginDisabled(m_download.IsWorking());
+    if (TextButton(icon::kDownload, newer.size() > kLongestVersion ? "Update" : ("Update to " + newer).c_str(), true)) BeginUpdate(app, plugin);
+    ImGui::EndDisabled();
+    Tooltip(std::format("From github.com/{}. The folder of now, with what it keeps there, goes to the Recycle Bin", plugin.source).c_str());
 }
 
 void PluginsEditor::DrawRemoval(App& app) {

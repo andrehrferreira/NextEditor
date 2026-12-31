@@ -10,5 +10,8 @@ Service OpenAi();
 Service ElevenLabs();
 Service Meshy();
 Service Tripo();
+Service OpenRouter();
+Service Kimi();
+Service Jev();
 
 } // namespace next::services

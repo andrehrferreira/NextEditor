@@ -22,6 +22,8 @@ namespace {
 /// Frames between two steps, enough for a popup to open or a panel to settle.
 constexpr int kSettleFrames = 4;
 constexpr double kLongestWait = 60;
+constexpr double kLively = 0.05; // seconds after a change in which the frames hurry on, because some of them bring more, as those that read a terminal
+constexpr int kMostFrames = 5000; // a longer wait keeps the window open for somebody else, and nobody counts its frames
 constexpr size_t kLinesOfLog = 12;
 
 /// `wanted` is a text of the state, or "name">=5 for a number that counts fast and may jump over the 5.
@@ -138,9 +140,9 @@ void Driver::Start(App& app, const std::string& step) {
     else if (verb == "hold-clipboard") HoldClipboard(std::atoi(rest.c_str())); // as another program does
     else if (verb == "wait") m_wait = std::atoi(rest.c_str());
     else if (verb == "later") ImGui::GetCurrentContext()->Time += std::atof(rest.c_str());
-    else if (verb == "until") m_until = rest, m_giveUp = ImGui::GetTime() + kLongestWait;
+    else if (verb == "until") m_until = rest, m_changed = ImGui::GetTime(), m_giveUp = m_changed + kLongestWait;
     else if (verb == "watch") m_watched = rest, m_hasSeenIt = false;
-    else if (verb == "see") m_see = rest, m_giveUp = ImGui::GetTime() + kLongestWait;
+    else if (verb == "see") m_see = rest, m_changed = ImGui::GetTime(), m_giveUp = m_changed + kLongestWait;
     else if (verb == "state") std::printf("%s\n", StateOf(app).c_str());
     else if (verb == "names") std::printf("{\"names\":%s}\n", ItemNames().c_str());
     else problem = "unknown step: " + step;
@@ -149,13 +151,17 @@ void Driver::Start(App& app, const std::string& step) {
 }
 
 void Driver::Advance(App& app) {
+    m_rests = false;
     if (!m_watched.empty() && !m_hasSeenIt) m_hasSeenIt = HasReached(StateOf(app), m_watched);
     if (m_hands.Advance()) return void(m_wait = kSettleFrames);
     if (const std::string problem = m_hands.TakeProblem(); !problem.empty()) PrintError(problem);
-    if (m_wait-- > 0) return;
+    if (m_wait-- > 0) return void(m_rests = m_wait > kMostFrames);
     if (!m_until.empty() || !m_see.empty()) {
-        if ((!m_until.empty() && !(m_hasSeenIt && m_until == m_watched) && !HasReached(StateOf(app), m_until)) || (!m_see.empty() && !FindItem(m_see))) {
-            if (ImGui::GetTime() < m_giveUp) return;
+        std::string state = m_until.empty() ? "" : StateOf(app);
+        if ((!m_until.empty() && !(m_hasSeenIt && m_until == m_watched) && !HasReached(state, m_until)) || (!m_see.empty() && !FindItem(m_see))) {
+            const double now = ImGui::GetTime();
+            if (state != m_state) m_state = std::move(state), m_changed = now;
+            if (now < m_giveUp) return void(m_rests = now - m_changed > kLively);
             PrintError("never saw " + m_until + m_see);
         }
         m_until.clear(), m_see.clear();

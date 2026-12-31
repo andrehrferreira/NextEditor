@@ -6,6 +6,9 @@
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/json_text.h"
+#include "remote/keepers.h"
+#include "remote/kept_pipe.h"
+#include "settings/settings.h"
 #include "terminal/terminal.h"
 #include <algorithm>
 #include <cctype>
@@ -18,6 +21,8 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr double kLookEvery = 1;
+/// Milliseconds that a window which closes waits for its turn to write.
+constexpr unsigned long kLastTurn = 2000;
 constexpr size_t kMostRecent = 12;
 constexpr const char* kRecentFile = "recent.json";
 
@@ -72,6 +77,36 @@ PanelPlace PanelPlaceFrom(const Json& json) {
     place.group = json.at("group").get<int>(), place.wasFront = json.value("front", false);
     place.tabs = json.value("tabs", std::vector<std::string>());
     return place;
+}
+
+/// A keeper still has a program of these terminals, and it is none of `taken`.
+bool HasProgram(const Json& terminals, const Json& taken = Json::array()) {
+    return std::ranges::any_of(terminals.at("list"), [&](const Json& each) {
+        const std::string keeper = each.value("keeper", "");
+        return !keeper.empty() && !std::ranges::any_of(taken, [&](const Json& own) { return own.value("keeper", "") == keeper; }) && KeptPipe::IsThere(keeper);
+    });
+}
+
+/// The terminals of each window that has this folder, first those of the one that wrote last.
+std::vector<Json> TerminalsByWindow(Json terminals) {
+    std::vector<Json> all;
+    const Json others = terminals.value("others", Json::array());
+    terminals.erase("others");
+    all.push_back(std::move(terminals));
+    all.insert(all.end(), others.begin(), others.end());
+    return all;
+}
+
+/// The terminals that other windows wrote to this file and whose programs go on: without their names nobody would find them again.
+Json TerminalsOfOthers(const std::string& text, const Json& own) {
+    Json others = Json::array();
+    try {
+        for (Json& each : TerminalsByWindow(Json::parse(text).at("terminals")))
+            if (each.value("born", "") != OwnBirth() && HasProgram(each, own.at("list"))) others.push_back(std::move(each));
+    } catch (const Json::exception&) {
+        // A file from before the terminals, or none, has nothing of others.
+    }
+    return others;
 }
 
 Json Describe(App& app, const std::optional<WindowPlace>& window) {
@@ -190,7 +225,12 @@ void SessionStore::Restore(App& app) const {
         }
         app.activeGroup = session.value("activeGroup", app.activeGroup);
         app.SettleGroups();
-        if (session.contains("terminals")) RestoreTerminals(app, session["terminals"]);
+        if (session.contains("terminals")) {
+            // The programs of a window that is gone wait for the next one. Those of a window that is still there are its own.
+            const std::vector<Json> windows = TerminalsByWindow(session["terminals"]);
+            const auto left = std::ranges::find_if(windows, [](const Json& each) { return HasProgram(each) && !IsAnotherWindow(each.value("window", 0UL), each.value("born", "")); });
+            RestoreTerminals(app, left != windows.end() ? *left : windows.front());
+        }
     } catch (const Json::exception& problem) {
         app.Log(LogLevel::Warning, "Session", std::string("The session of before could not be read whole: ") + problem.what());
     }
@@ -202,9 +242,17 @@ bool SessionStore::Follow(App& app, double time, bool now) {
     if (const std::optional<WindowPlace> place = app.host.Place()) m_window = place;
     // Where the window is when the editor closes or restarts, so that the log tells if the next start put it in the same place.
     if (now && m_window && m_window != m_logged) WriteLog("info", "Session", "Window kept at " + PlaceText(*m_window)), m_logged = m_window;
-    std::string text = JsonText(Describe(app, m_window));
+    Json session = Describe(app, m_window);
+    std::string text = JsonText(session);
     if (text == m_text) return true;
-    if (const std::string problem = WriteWhole(m_file, text); !problem.empty()) {
+    std::optional<FileTurn> turn;
+    if (Json& own = session["terminals"]; GetSettings().On("keep.programs") || own.contains("born")) {
+        // Another window with this folder writes the same file. When it is not the turn of this one, it tries again in a second.
+        turn.emplace(m_file, now ? kLastTurn : 0);
+        if (!turn->IsMine() && !now) return false;
+        if (Json others = TerminalsOfOthers(ReadFile(m_file), own); !others.empty()) own["others"] = std::move(others);
+    }
+    if (const std::string problem = WriteWhole(m_file, turn ? JsonText(session) : text); !problem.empty()) {
         if (problem != m_problem) app.Log(LogLevel::Warning, "Session", "The session was not written: " + problem);
         m_problem = problem;
         return false;

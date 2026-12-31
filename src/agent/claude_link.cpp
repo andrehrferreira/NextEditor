@@ -4,14 +4,21 @@
 #include "platform/places.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <format>
 #include <random>
+#include <thread>
 
 namespace next {
 namespace {
 
 namespace fs = std::filesystem;
+
+/// The conversation of a program in a keeper. What it starts finds its window by this, because the number of the window changes with a restart.
+constexpr const char* kSession = "NEXTEDITOR_SESSION";
+/// What a window which comes back waits for the keeper to say that it has the process.
+constexpr auto kAttachesIn = std::chrono::seconds(3);
 
 constexpr const char* kRole =
     "You run inside NextEditor, a code editor, and the person reads you in a panel beside the code. Read and change files with your own tools. "
@@ -98,6 +105,24 @@ std::vector<std::string> ArgumentsOfReview(const ClaudeStart& start) {
     return arguments;
 }
 
+/// What the editor sets for this one process. It wins over the settings files of the person, and the hooks of both run.
+Json SettingsOf(const ClaudeStart& start, const fs::path& python) {
+    Json settings = Json::object();
+    if (start.compactAt > 0) settings["autoCompactWindow"] = start.compactAt;
+    if (start.longestOutput > 0) settings["bashOutputMaxChars"] = start.longestOutput;
+    if (!start.notes.empty()) settings["autoMemoryDirectory"] = PlainPath(start.notes);
+    const auto runs = [&](const char* script, const std::vector<std::string>& more, int timeout) {
+        Json arguments = Json::array({"-B", "-X", "utf8", PathText(start.server.parent_path() / script)});
+        for (const std::string& each : more) arguments.push_back(each);
+        return Json::array({{{"type", "command"}, {"command", PathText(python)}, {"args", arguments}, {"timeout", timeout}}});
+    };
+    // What it prints goes into the order for the summary. An answer to a hook of the protocol does not.
+    settings["hooks"]["PreCompact"] = Json::array({{{"hooks", runs("nexteditor_keep.py", {}, 10)}}});
+    // When it is too slow or fails, the agent starts as it was asked.
+    if (!start.modelTable.empty()) settings["hooks"]["PreToolUse"] = Json::array({{{"matcher", "Agent"}, {"hooks", runs("nexteditor_model.py", start.modelTable, 3)}}});
+    return settings;
+}
+
 std::vector<std::string> ArgumentsOf(const ClaudeStart& start, const fs::path& python) {
     if (!start.schema.empty()) return ArgumentsOfReview(start);
     std::vector<std::string> arguments = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--forward-subagent-text",
@@ -106,8 +131,10 @@ std::vector<std::string> ArgumentsOf(const ClaudeStart& start, const fs::path& p
         arguments.insert(arguments.end(), {"--no-session-persistence", "--strict-mcp-config", "--setting-sources", "project"});
         return arguments;
     }
-    const Json servers = {{"mcpServers", {{"nexteditor", {{"command", PathText(python)}, {"args", Json::array({PathText(start.server), "--inside"})}, {"env", {{"NEXTEDITOR", std::to_string(OwnId())}}}}}}}};
-    arguments.insert(arguments.end(), {"--mcp-config", servers.dump(), "--append-system-prompt", std::string(kRole) + (start.savesTokens ? kThrift : "")});
+    Json variables = {{"NEXTEDITOR", std::to_string(OwnId())}};
+    if (start.keeper) variables[kSession] = start.session;
+    const Json servers = {{"mcpServers", {{"nexteditor", {{"command", PathText(python)}, {"args", Json::array({PathText(start.server), "--inside"})}, {"env", std::move(variables)}}}}}};
+    arguments.insert(arguments.end(), {"--mcp-config", servers.dump(), "--append-system-prompt", std::string(kRole) + (start.savesTokens ? kThrift : ""), "--settings", OneLine(SettingsOf(start, python))});
     Add(arguments, "--model", start.model);
     Add(arguments, "--effort", start.effort);
     Add(arguments, "--permission-mode", start.mode);
@@ -177,27 +204,46 @@ std::string ClaudeLink::Start(const ClaudeStart& start) {
     m_isReady = false;
     fs::path program = start.program;
     std::vector<std::string> arguments = ArgumentsOf(start, python);
-    if (!PrepareScript(program, arguments) || !StartHeld(m_process, program, arguments, start.folder, start.account, start.hasHourCache, start.variables)) return "Claude Code could not be started";
-    return "";
+    m_asker = "editor";
+    if (!PrepareScript(program, arguments)) return "Claude Code could not be started";
+    std::vector<std::wstring> variables = start.variables;
+    if (start.keeper) variables.push_back(fs::path(std::string(kSession) + "=" + start.session).wstring());
+    const bool isStarted = start.keeper ? m_process.emplace<KeptProcess>().Start(*start.keeper, program, arguments, start.folder, VariablesOf(start.account, start.hasHourCache, variables))
+                                        : StartHeld(m_process.emplace<ChildProcess>(), program, arguments, start.folder, start.account, start.hasHourCache, variables);
+    return isStarted ? "" : "Claude Code could not be started";
+}
+
+bool ClaudeLink::Attach(const std::string& keeper, uint64_t after) {
+    m_replies.clear(), m_waiting.clear(), m_lastWords.clear();
+    KeptProcess& process = m_process.emplace<KeptProcess>();
+    if (!process.Attach(keeper, after)) return false;
+    for (const auto giveUp = std::chrono::steady_clock::now() + kAttachesIn; !process.Id() && process.IsRunning() && std::chrono::steady_clock::now() < giveUp;) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!process.Id()) return false;
+    m_asker = "editor-" + NewUuid();
+    return m_isReady = true;
 }
 
 void ClaudeLink::End() {
-    m_process.Kill();
+    std::visit([](auto& process) { process.Kill(); }, m_process);
     m_replies.clear(), m_waiting.clear();
     m_isReady = false;
 }
 
+void ClaudeLink::SendLine(const std::string& line) {
+    std::visit([&](auto& process) { process.SendLine(line); }, m_process);
+}
+
 void ClaudeLink::Send(const Json& message) {
-    if (m_isReady) m_process.SendLine(OneLine(message));
+    if (m_isReady) SendLine(OneLine(message));
     else m_waiting.push_back(OneLine(message));
 }
 
 void ClaudeLink::Ask(Json request, Reply reply) {
-    const std::string id = std::format("editor-{}", ++m_requests);
+    const std::string id = std::format("{}-{}", m_asker, ++m_requests);
     const bool isFirst = TextOf(request, "subtype") == "initialize";
     const std::string line = OneLine({{"type", "control_request"}, {"request_id", id}, {"request", std::move(request)}});
     m_replies[id] = std::move(reply);
-    if (m_isReady || isFirst) m_process.SendLine(line);
+    if (m_isReady || isFirst) SendLine(line);
     else m_waiting.push_back(line);
 }
 
@@ -212,14 +258,14 @@ void ClaudeLink::TakeAnswer(const Json& response) {
     m_replies.erase(found);
     if (!m_isReady) {
         m_isReady = true;
-        for (const std::string& line : std::exchange(m_waiting, {})) m_process.SendLine(line);
+        for (const std::string& line : std::exchange(m_waiting, {})) SendLine(line);
     }
     if (reply) reply(PartOf(response, "response"), TextOf(response, "subtype") == "success" ? "" : TextOf(response, "error"));
 }
 
 std::vector<Json> ClaudeLink::Read() {
     std::vector<Json> messages;
-    for (const std::string& line : m_process.ReadLines()) {
+    for (const std::string& line : std::visit([](auto& process) { return process.ReadLines(); }, m_process)) {
         Json message = Json::parse(line, nullptr, false);
         if (!message.is_object()) {
             if (!line.empty()) m_lastWords = line;
@@ -229,6 +275,7 @@ std::vector<Json> ClaudeLink::Read() {
             messages.push_back(std::move(message));
         }
     }
+    if (const KeptProcess* kept = Kept(); kept && m_lastWords.empty()) m_lastWords = kept->Problem();
     return messages;
 }
 
@@ -244,6 +291,12 @@ bool AskStatus(ChildProcess& process, const fs::path& program, const fs::path& a
     fs::path file = program;
     std::vector<std::string> arguments = {"auth", "status"};
     return PrepareScript(file, arguments) && StartHeld(process, file, arguments, {}, account, false);
+}
+
+bool StartServerChange(ChildProcess& process, const fs::path& program, const fs::path& account, const fs::path& folder, std::vector<std::string> arguments) {
+    fs::path file = program;
+    arguments.insert(arguments.begin(), "mcp");
+    return PrepareScript(file, arguments) && StartHeld(process, file, arguments, folder, account, false);
 }
 
 const char* EditorAgentRole() { return kRole; }

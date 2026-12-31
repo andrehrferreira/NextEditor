@@ -46,7 +46,7 @@ public:
         bool hidden = false;
         /// 0 follows the scale of the monitor.
         float scale = 0;
-        /// A hidden window that nobody hurries draws at the pace of a monitor.
+        /// As SetPaced.
         bool isPaced = false;
     };
 
@@ -66,6 +66,8 @@ public:
     std::function<bool()> asksFirst;
     /// Asked before the window closes, by whatever way. Empty when it always may.
     std::function<bool()> mayClose;
+    /// It closes to open again, for a restart or a new build, so what can go on without a window does.
+    bool reopens = false;
     /// Called when Windows shuts down, restarts or logs off. It has to write everything before it returns, because Windows may end
     /// the process right after that. The window closes then, without a question.
     std::function<void()> sessionEnds;
@@ -131,6 +133,8 @@ public:
     bool IsHidden() const;
     /// Goes on drawing for a moment also when the window is minimized. Any thread can call it.
     void Wake() const;
+    /// A hidden window that nobody hurries draws at the pace of a monitor, and what another thread brings wakes it before that.
+    void SetPaced(bool on);
     /// Puts the window on the screen or takes it away, before the next frame. It goes on drawing while nobody sees it.
     void Show(bool on);
     /// Puts a window that is not on the screen yet where it was another time. When that screen is gone, it takes only the size.

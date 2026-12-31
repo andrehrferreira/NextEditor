@@ -68,7 +68,7 @@ void GuardRules::Trouble::Take(double now, bool isBad, double forgetsAfter) {
 bool GuardRules::NeedsPrograms() const { return m_now.Any() || m_before.at < 0 || m_at - m_before.at >= kProgramsEvery; }
 
 void GuardRules::Refuse(const GuardProgram& program) {
-    m_refused.insert(program.id);
+    m_refused.insert(program.id), m_ended.erase({program.id, program.born});
     m_now = m_ofLast, m_starter = m_starterBefore;
 }
 
@@ -89,7 +89,7 @@ GuardStep GuardRules::Look(const GuardLook& look, const GuardLimits& limits) {
         if (m_isSlow && m_troubledAt < 0) m_troubledAt = look.now; // of the window before this one
         if (!m_isSlow || look.now - m_troubledAt < kWellBefore) return {};
         m_isSlow = false, m_troubledAt = -1, m_starter = {};
-        m_refused.clear(), m_told.clear();
+        m_refused.clear(), m_ended.clear(), m_told.clear();
         return {GuardStep::Kind::GiveBack, {}, {}, {}};
     }
     m_troubledAt = look.now;
@@ -117,10 +117,13 @@ GuardStep GuardRules::Choose(const GuardLook& look, bool isMemory, std::string r
     std::map<unsigned long, double> families;         // with what a program started itself
     std::map<std::string, double> outsideByName;      // a browser is many processes and one program
     std::map<std::string, const GuardProgram*> known; // the process of that program that grew most
+    const auto isLeaving = [&](const GuardProgram& each) { return m_ended.contains({each.id, each.born}); };
     for (const GuardProgram& each : look.programs) {
         const double more = grew(each);
         if (each.isOfAgents) {
-            ofAgents += more, families[each.id] += more;
+            ofAgents += more;
+            if (isLeaving(each)) continue; // it gives that back, so nobody else ends for it
+            families[each.id] += more;
             if (const GuardProgram* parent = ParentIn(look.programs, each)) families[parent->id] += more;
         } else if (!WorksForOthers(each.name)) {
             outsideByName[each.name] += more;
@@ -133,7 +136,7 @@ GuardStep GuardRules::Choose(const GuardLook& look, bool isMemory, std::string r
             if (const GuardProgram* now = Find(look.programs, each.id); each.isOfAgents && (!now || now->born != each.born)) ofAgents -= each.memory;
     const auto deedOf = [&](double more) { return isMemory ? std::format("it took {:.1f} GB", more / kGigabyte) : std::format("it worked for {:.0f} s", more); };
 
-    const auto mayEnd = [&](const GuardProgram& each) { return each.isOfAgents && !IsNeverEnded(each.name) && !IsAgent(look.programs, each) && !m_refused.contains(each.id); };
+    const auto mayEnd = [&](const GuardProgram& each) { return each.isOfAgents && !IsNeverEnded(each.name) && !IsAgent(look.programs, each) && !m_refused.contains(each.id) && !isLeaving(each); };
     const double worth = isMemory ? kWorthMemory : kWorthWork * (m_before.at < 0 ? kUnknown : look.now - m_before.at);
     const GuardProgram *most = nullptr, *starter = nullptr;
     for (const GuardProgram& each : look.programs) {
@@ -145,6 +148,7 @@ GuardStep GuardRules::Choose(const GuardLook& look, bool isMemory, std::string r
     const bool isOutside = outside != outsideByName.end() && outside->second > std::max(0.0, ofAgents);
     const bool isFamily = most && grew(*most) < worth; // many small ones: who starts them is the one
     if (isFamily) most = families[starter->id] >= worth ? starter : nullptr;
+    if (!isOutside && !most && std::ranges::any_of(look.programs, isLeaving)) return {};
     if (isOutside || !most) {
         if (!m_told.insert(isOutside ? outside->first : "").second) return {};
         return {GuardStep::Kind::Leave, isOutside ? *known[outside->first] : GuardProgram{}, std::move(reason), isOutside ? deedOf(outside->second) : ""};
@@ -153,9 +157,10 @@ GuardStep GuardRules::Choose(const GuardLook& look, bool isMemory, std::string r
     // The same program started another one like the last: without it no more of them come.
     const GuardProgram* parent = ParentIn(look.programs, *most);
     const bool isAgain = parent && parent->id == m_starter.id && parent->born == m_starter.born && mayEnd(*parent);
-    if (isAgain) more = families[parent->id], most = parent, parent = ParentIn(look.programs, *most);
+    if (isAgain) more += families[parent->id] - grew(*most), most = parent, parent = ParentIn(look.programs, *most); // its family has only `most` itself
     m_starterBefore = std::exchange(m_starter, parent ? *parent : GuardProgram{});
     m_ofLast = std::exchange(m_now, {});
+    m_ended.insert({most->id, most->born});
     const std::string deed = deedOf(more) + (isFamily || isAgain ? " with the programs that it started" : "");
     return {GuardStep::Kind::End, *most, std::move(reason), deed};
 }

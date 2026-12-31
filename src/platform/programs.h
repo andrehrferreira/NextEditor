@@ -33,6 +33,22 @@ unsigned long ParentOf(void* process);
 /// The programs that are in a job, and how many, which costs less.
 std::set<unsigned long> ProgramsIn(void* job);
 int ProgramCountIn(void* job);
+/// The folder where a shell is now, which it can have left since it started.
+class FolderOfShell {
+public:
+    FolderOfShell() = default;
+    ~FolderOfShell();
+    FolderOfShell(const FolderOfShell&) = delete;
+    FolderOfShell& operator=(const FolderOfShell&) = delete;
+
+    /// With `ofChild` the one of the program of the same name that it started, as the bash of Git does. Empty when Windows does not
+    /// say it.
+    std::filesystem::path Read(unsigned long shell, bool ofChild);
+
+private:
+    /// The program of the same name, once somebody asked for it.
+    void* m_child = nullptr;
+};
 /// Runs a small program and gives the seconds until it ended. It is ended after `longest`, which is the answer then. Below 0 when it
 /// did not start.
 double SecondsToRun(const std::filesystem::path& program, const std::vector<std::string>& arguments, double longest);

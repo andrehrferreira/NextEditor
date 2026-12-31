@@ -115,7 +115,19 @@ Claude Code reads `CLAUDE.md` and runs the hooks by itself. For the others, `Age
 
 It runs the hook of the rulebook (`hook-main.js session`) with the events `SessionStart` and `UserPromptSubmit`, as Claude Code does. So the choice of lessons and the journal are the same for every AI, and a conversation that moves from one provider to another keeps its name there. The directives are read from the files, because the program has no command that prints them.
 
+## The notes of Claude Code
+
+Claude Code writes notes about a project by itself (auto memory) into the folder of the account, so another account knew nothing of them. The editor gives all accounts of Claude the same folder, `claude-memory/<project>/notes` in its own store, through the setting `autoMemoryDirectory` of the process that it starts (`src/agent/shared_memory.*`, setting `agent.share-memory`).
+
+- **First start:** the notes of each account are copied there. Two different notes with one name both stay, the second as `name.Account.md`, and its line in the index says so. Nothing in the folders of the accounts is changed.
+- **Later:** a new note that a terminal wrote into the folder of an account comes along at the next start. A later change of a note that came already does not. A note that Claude took away does not come back: `taken.json` says what each account gave.
+- **The same project** is what Claude Code takes for one: the repository, with its subfolders and worktrees.
+- **Left as it is:** when the person or the project chose a folder in the settings of Claude Code, for a review of a pull request, and for an account of another service such as OpenRouter. That one has its own notes, because these would go to another company.
+- **Cost:** no request of its own. The index was in each conversation before too, and now it has the lines of all accounts. Claude Code loads 200 lines or 25 KB of it; the copy fills at most 180 lines and 22,000 bytes, about 6 thousand tokens by 3.5 letters for each, and the rest goes to `more-of-the-index.md`, which is read only when Claude opens it. An open conversation writes its cache once more at the first start after the change.
+
 ## Checked
+
+`python -m unittest test_shared_memory.py`, with accounts of the test: the same folder for two accounts, both of two different notes, a note taken away, two windows at once, a full index, a worktree, accents, and who keeps their own.
 
 `python -m unittest test_rulebook.py` in `tests/`, with the real program: the places that are refused, the text of the person in every file that exists already, the list of files, the MCP server, the permissions and the agent teams that are not given, the files that would be lost, the order of the lessons, and the brief of an AI without hooks.
 

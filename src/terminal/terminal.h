@@ -34,8 +34,10 @@ void FindInTerminal(App& app);
 void ShowScriptOutput();
 /// The shells that are open, with the last lines and the folder of each one, for the session.
 Json KeepTerminals();
-/// Opens the shells of a session again, each one in its folder. The lines of before are above the first prompt; the programs that
-/// ran are gone.
+/// Lets go of the programs that a keeper has (`keep.programs`): they go on for the next window, or they end. The others end with this one.
+void EndTerminals(bool goOn);
+/// Opens the shells of a session again. One whose program went on in a keeper has it again. Each of the others is a new one in its folder,
+/// with the lines of before above the first prompt.
 void RestoreTerminals(App& app, const Json& kept);
 /// For the checks: how many shells there are, and the text of the one on the screen.
 std::string ShellState();
