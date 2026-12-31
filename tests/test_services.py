@@ -35,7 +35,7 @@ from test_ssh import by_windows
 
 PLACES = ROOT / "zig-out/tests/services-probe"
 SOURCES = ["tests/services_probe.cpp", *(f"src/nexthost/services/{name}.cpp" for name in ("jobs", "choices", "catalogue", "router", "openai", "elevenlabs", "meshy", "tripo", "questions", "openrouter", "kimi", "jev", "replies", "file_kinds", "project_files", "env_files")), "src/nexthost/models/router_list.cpp",
-           *(f"src/platform/{name}.cpp" for name in ("web_send", "web_keys", "secret_text", "secrets", "files", "json_text"))]
+           *(f"src/platform/{name}.cpp" for name in ("web_send", "web_keys", "secret_text", "secrets", "files", "json_text", "key_files"))]
 DONE = {"answer": "done"}
 
 

@@ -32,6 +32,8 @@ public:
     /// Ends in one event of the mode that the agent is truly in, also when it does not take the wanted one.
     void SetMode(const std::string& mode) override;
     std::string Mode() const override { return m_isReady ? TrueMode() : ""; }
+    bool EditorFills() const override;
+    bool StillAsks(const std::string& requestId) const override { return m_permissions.contains(requestId); }
     /// Antigravity and OpenCode take the mode that never asks only when they start.
     bool NeedsNewStart(const std::string& mode) const override { return (m_isAntigravity || m_isOpenCode) && m_startedFree != (mode == "bypassPermissions"); }
     void SetEffort(const std::string& effort) override;
@@ -150,6 +152,7 @@ private:
     std::string m_effortConfigId; ///< empty when the agent, or its model, has no effort to choose
     std::string m_currentMode; ///< the true one
     std::string m_firstMode;   ///< the one that the session opened with
+    std::string m_editorMode;  ///< the wish for a mode that the agent does not have, which the editor answers for in its usual one
     std::string m_refusal;     ///< why the prompts that wait do not go
     std::string m_liveKind;    // "", "text", "thinking"
     int m_changes = 0;         ///< that the agent did not answer yet

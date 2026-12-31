@@ -229,6 +229,11 @@ void BoardPage::DrawAnswers(App& app, BoardItem& item) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (TextButton(icon::kX, "Close")) m_open.clear();
+    if (!item.isOfEditor) {
+        ImGui::SameLine();
+        if (TextButton(icon::kTrash2, "Remove") && isSettled) return void(m_removed = std::make_shared<BoardItem>(item));
+        Tooltip("Take it off the board. The conversation gets no answer, and cannot bring the same question back");
+    }
     if (!sends || !hasText || !isSettled) return;
     // Only a click opens a step.
     if (item.isOfEditor && std::ranges::contains(item.options, item.draft)) return app.Notify(LogLevel::Warning, "Board", "Use the button for this answer");
@@ -290,6 +295,7 @@ void BoardPage::Draw(App& app) {
     ImGui::BeginChild("##column", {std::min(ImGui::GetContentRegionAvail().x, Px(kMostWide)), 0}, ImGuiChildFlags_AutoResizeY);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(metric::kMargin), Px(6)));
 
+    if (const auto removed = std::exchange(m_removed, nullptr)) app.board.Remove(*removed), m_open.clear();
     const std::vector<BoardPart*> parts = app.board.Parts(app);
     size_t queued = 0, items = 0;
     std::vector<WorkPart> work;

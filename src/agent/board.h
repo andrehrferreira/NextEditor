@@ -70,6 +70,8 @@ struct BoardPart {
     std::vector<BoardLine> lines;
     /// Lines of the editor about the steps. Not kept.
     std::vector<BoardLine> steps;
+    /// What the person took away, by id and text. The conversation gives its whole list each time, and it would come back.
+    std::vector<std::string> removed = {};
 };
 
 /// What goes on, what waits for the person, and what comes next, for the conversations of this window. Which agents work is
@@ -88,6 +90,9 @@ public:
     /// What the tool of the agents changes: only the lists that are `given`. Throws std::runtime_error with what is wrong.
     /// Returns what the conversation has to know about it, empty for nothing.
     std::string Change(const App& app, const Conversation& chat, const Json& given);
+
+    /// The person needs this no more. Its conversation gets no message, which would cost a turn.
+    void Remove(const BoardItem& item);
 
     /// What this conversation put here. Null for nothing.
     BoardPart* PartOf(const App& app, const Conversation& chat);

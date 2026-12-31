@@ -28,6 +28,14 @@ ed.send_message(folder="G:/Projects/Other", text="Continue from where you left o
 | `waits for the person` | A question or a permission is open. No message goes in |
 | `stopped at the limit of the account` | The person chooses how it goes on. No message goes in |
 
+### Another conversation of the same window
+
+`send_message` with the folder of the window itself and the `session` of another tab gives the message to that tab. `windows` lists those tabs in `this`. The rules are the same: the person's switch, the trust in the folder, no message while a question is open or the account is at its limit, and 6 in a row, counted for the whole window.
+
+- The editor finds the conversation that uses the tool at that moment, and writes its title beside the project: `Other, conversation Fix the build`. A script has no such conversation, so it cannot send inside of a window.
+- Without a session it says so and sends nothing. A conversation does not send to itself, and an agent of the editor hears only the one that started it.
+- **Tokens:** each message makes the other conversation read all of itself again. So it waits for others as one from another window does (`agent.join-messages`), and the tool tells the agent to say all in one message.
+
 ## What the other side sees
 
 - Claude gets a text that begins with "Another Claude session sent this, from the window of the project ...". It says that the person did not write it and that it is no approval.
@@ -106,7 +114,7 @@ What is not an editor is not in `windows` either, so it gets no message. This st
 |-------|-----|
 | Both folders are in the list of folders that the person trusts. Each editor has its own list: between NextEditor and UzEditor, each one looks for its own folder, when it sends and when it gets | A project from elsewhere does not give orders to another one. A folder gets there when the person answers the question about its settings of Claude Code, or the one under "Folders without trust" |
 | The setting `agent.messages`, on by default, in both windows | Only the person changes the settings of the agent |
-| 6 messages between two windows until the person writes in one of them | Two agents do not answer each other forever. A restart of both begins the count again. Two editors with the same folder are two windows |
+| 6 messages between two windows, or between the conversations of one, until the person writes in one of them | Two agents do not answer each other forever. A restart of both begins the count again. Two editors with the same folder are two windows |
 | 20000 bytes, in both windows | The rest goes in a file |
 | `window_input` still refuses the panel of the agent | A message always says where it is from |
 

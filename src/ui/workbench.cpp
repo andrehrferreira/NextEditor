@@ -1,3 +1,5 @@
+#include "agent/logo.h"
+#include "agent/own_agents.h"
 #include "app/app.h"
 #include "app/commands.h"
 #include "app/entry.h"
@@ -163,8 +165,10 @@ void DrawTabMenu(App& app, size_t index, const std::vector<size_t>& tabs, TabReq
     const Document& document = app.documents[index];
     if (MenuEntry("Close")) request.close = index;
     if (MenuEntry("Close Others", nullptr, nullptr, false, tabs.size() > 1)) request.close = index, request.closesOthers = true;
-    if (Conversation* chat = document.IsChat() ? app.chat.Find(document.Name()) : nullptr)
+    if (Conversation* chat = document.IsChat() ? app.chat.Find(document.Name()) : nullptr) {
+        if (MenuEntry("Rename...", icon::kPencil, nullptr, false, !chat->IsNew())) app.Activate(index), app.chat.AskName(document.Name());
         if (MenuEntry("Mark as unread", icon::kCircleDot, nullptr, false, !app.chat.IsSeen(*chat) && !chat->hasNews)) chat->hasNews = true;
+    }
     ImGui::Separator();
     if (MenuEntry("Split Right", icon::kPanelRight)) request.split = {index, Side::Right};
     if (MenuEntry("Split Down", icon::kPanelBottom)) request.split = {index, Side::Down};
@@ -226,9 +230,10 @@ void DrawTab(App& app, const std::vector<size_t>& tabs, size_t place, bool isFro
     const float y = from.y + (height - text.y) * 0.5f;
     const char status = document.path.empty() ? 0 : app.git.StatusOf(app.Resolve(document.path));
     // A conversation tells by its colour that it works, or a command of it in the background, asks, has news that the person did not see, or stands still with work left.
-    const bool isAsking = chat && (!chat->Questions().empty() || chat->IsBlocked() || chat->WaitsForPerson()), hasNews = chat && chat->hasNews && !isFront;
+    const bool isAsking = chat && (!chat->Questions().empty() || chat->IsBlocked() || chat->WaitsForPerson() || !OwnAgents::AskingOf(app, *chat).empty()), hasNews = chat && chat->hasNews && !isFront;
     const ImU32 tint = chat && chat->StandsStill() ? color::kRed : isAsking ? color::kGold : chat && (chat->IsWorking() || (!behind.empty() && !hasNews)) ? color::kBlue : hasNews || status == '?' || status == 'A' ? color::kGreen : status ? color::kGold : isFocused ? color::kText : color::kMuted;
-    draw->AddText({from.x + padding, y}, document.path.empty() ? color::kMuted : IconOf(document.path).tint, document.icon);
+    const Logo sign = chat ? LogoOf(*chat) : Logo{document.icon, document.path.empty() ? color::kMuted : IconOf(document.path).tint};
+    draw->AddText({from.x + padding, y}, sign.tint, sign.sign);
     ImGui::PushStyleColor(ImGuiCol_Text, tint);
     ImGui::RenderTextEllipsis(draw, {from.x + padding + image, y}, {from.x + padding + image + shown, y + text.y}, from.x + padding + image + shown, label.c_str(), nullptr, &text);
     ImGui::PopStyleColor();

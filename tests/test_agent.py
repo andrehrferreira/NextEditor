@@ -942,6 +942,11 @@ class HistoryTest(AgentTest):
         self.assertNotEqual(done["agentSession"], first["agentSession"])
         self.assertTrue(before.items() <= self.transcripts().items())
 
+    def test_menu_of_a_tab_gives_a_name(self):
+        rename = 'right "About do t"', "wait 5", 'click "Rename..."', "wait 5", "type Paint", "key enter", "wait 5"
+        named = self.talk("say Marks.", ENDS, NEW, "wait 5", *rename, "names", "state")[-1]
+        self.assertEqual((named["agentTitle"], named["agentActive"]), ("Paint", 0))
+
     def test_name_and_archive_change_only_the_list(self):
         self.talk("say Marks.", ENDS, *say("/rename Paint"), "wait 200")
         before = self.transcripts()

@@ -423,6 +423,8 @@ private:
     void SetTaken();
     void TakeLimit(const Json& info);
     void TakeRequest(App& app, const Json& message);
+    /// If the editor says yes to this question of an agent that has no such mode of its own. Before the question changes what stands in the timeline.
+    bool IsSafeToAllow(const Json& asked) const;
     /// Why the lock of the steps refuses what an agent of another maker asks about, empty when it does not.
     std::string WhatShutsOther(App& app, const Json& asked) const;
     /// What to tell this agent about its long context. Usually empty.
@@ -633,6 +635,9 @@ private:
 struct AgentMode {
     /// Name of Claude Code.
     const char* id;
+    /// Short, and the same for every maker.
+    const char* name;
+    /// The value of the setting `agent.permission`.
     const char* title;
     const char* detail;
 };

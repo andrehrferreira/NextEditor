@@ -298,7 +298,7 @@ bool HostServer::Run() {
     Read();
     Log(LogLevel::Info, "Host", std::format("Started, build {}, process {}", m_build, OwnId()));
     OpenParts();
-    const auto isOver = [&] { return m_owner && WaitForSingleObject(m_owner, 0) != WAIT_TIMEOUT; };
+    const auto isOver = [&] { return m_options.owner && (!m_owner || WaitForSingleObject(m_owner, 0) != WAIT_TIMEOUT); }; // without a handle it ended before this began
     for (m_neededAt = SteadySeconds();; Rest()) {
         Turn();
         if (IsNeeded()) m_neededAt = SteadySeconds(); // before the look at the time, which goes on while the computer sleeps

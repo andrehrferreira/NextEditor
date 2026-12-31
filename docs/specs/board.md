@@ -32,7 +32,7 @@ The board opens by itself once in each folder, the first time that something wai
 
 ## The tool
 
-`board(work, waiting, queue, lines)`. A list that is given takes the place of the one before of the same conversation, and the others stay. The same question again keeps its answer. Another text, detail or option with the same `id` asks afresh. When nothing that works has the name in `agent`, the tool says after `ok` that the row is hidden until then.
+`board(work, waiting, queue, lines)`. A list that is given takes the place of the one before of the same conversation, and the others stay. The same question again keeps its answer. Another text, detail or option with the same `id` asks afresh. When nothing that works has the name in `agent`, the tool says after `ok` that the row is hidden until then. **Remove** on an item takes it away for good: the conversation gets no message (no tokens), and the same id and text in a later list is left out.
 
 It runs without a question to the person, because it changes only what the board shows. Only a conversation of the window can use it, so that the answer finds its way back.
 

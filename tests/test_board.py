@@ -103,6 +103,14 @@ class BoardTest(BoardBase):
         self.assertEqual((same["boardWaiting"], other["boardWaiting"]), (1, 2))
         self.assertEqual(len(self.said()), 1)
 
+    def test_removed_one_stays_away_and_costs_no_message(self):
+        self.scripts(again=own("board", waiting=[COLOUR, NAME]) + "|say same", other=own("board", waiting=[{**COLOUR, "text": "Which colour for the sail?"}, NAME]) + "|say other")
+        gone, same, other = self.board(*opens(COLOUR), "later 1", "wait 5", 'click "Remove"', "wait 5", "state", "run agent.focus", "wait 5", *say("do again"), 'until "agentLast":"same"', *BOARD, "state",
+                                       "run agent.focus", "wait 5", *say("do other"), 'until "agentLast":"other"', *BOARD, waiting=[COLOUR, NAME])
+        self.assertEqual([state["boardItems"] for state in (gone, same, other)], [1, 1, 2])
+        self.assertEqual(self.said(), [])
+        self.assertEqual(self.kept()["parts"][0]["removed"], [f"{COLOUR['id']}\n{COLOUR['text']}"])
+
     def test_it_comes_back_after_a_restart(self):
         self.board(*opens(COLOUR), 'click "Blue"', *sent(COLOUR, "Blue"), *opens(NAME), 'click "Answer"', "type Cape", "wait 1", waiting=[COLOUR, NAME], queue=["One"])
         self.assertEqual([(item["draft"], item["answer"], item["sent"]) for item in self.kept()["parts"][0]["waiting"]], [("", "Blue", True), ("Cape", "", False)])

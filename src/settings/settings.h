@@ -70,6 +70,8 @@ public:
 
     /// Call once per frame. Writes only while `isIdle`, so that a drag does not write a file for each step.
     void Update(double now, bool isIdle);
+    /// The next Update looks at the files, however short the last look was ago.
+    void LookNow() { m_nextLook = 0; }
 
     const std::vector<SettingSection>& Sections() const { return m_sections; }
     const Setting* Find(std::string_view id) const;

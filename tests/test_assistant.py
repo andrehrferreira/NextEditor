@@ -3,6 +3,7 @@
 Every bar here is hidden and gets its presses as messages of Windows to its own window, so the keyboard and the mouse of the person
 stay where they are. The pictures are in zig-out/assistant/.
 """
+from contextlib import suppress
 import ctypes
 from ctypes import wintypes
 import json
@@ -21,7 +22,7 @@ if os.name == "nt":
     import winreg
 
 PICTURES = PROGRAM.parents[2] / "assistant" if PROGRAM.parents[1].name == "gate" else PROGRAM.parents[1] / "assistant"
-WM_CLOSE, WM_KEYDOWN, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, VK_ESCAPE = 0x10, 0x100, 0x200, 0x201, 0x202, 0x1B
+WM_NULL, WM_CLOSE, WM_KEYDOWN, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, VK_ESCAPE = 0, 0x10, 0x100, 0x200, 0x201, 0x202, 0x1B
 CLOSES_TO_REOPEN = 1
 BAR = ("--set", "assistant.enabled=true")
 PROJECTS = [
@@ -33,6 +34,7 @@ if os.name == "nt":
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     user.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    user.SendMessageTimeoutW.argtypes = (*user.PostMessageW.argtypes, wintypes.UINT, wintypes.UINT, ctypes.c_void_p)
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
 
@@ -169,6 +171,8 @@ class BarLifeTest(HostTest):
         bar = 0
         for _ in range(3):
             bar = self.bar_process(but=bar)
+            # It answers when it is open. One that is killed while the driver of the graphics card opens can stay in Windows for hours.
+            wait_until(lambda bar=bar: user.SendMessageTimeoutW(window_of(bar), WM_NULL, 0, 0, 0, 1000, None), 20, "the bar does not answer")
             os.kill(bar, signal.SIGTERM)
         wait_until(lambda: host.call("status")["bar"]["isStopped"], 10, "it is opened again and again")
         host.playing("window").call("show_bar")
@@ -197,6 +201,29 @@ class BarLifeTest(HostTest):
         host = self.started()
         user.PostMessageW(window_of(self.bar_process()), WM_CLOSE, 0, 0)
         wait_until(lambda: not host.call("status")["bar"]["isShown"], 10, "the host does not know that it is hidden")
+
+    def test_at_rest_it_tells_that_the_person_hid_it(self):
+        host = self.started()
+        bar = self.bar_process()
+        time.sleep(3)  # it has asked the host and waits for an answer
+        user.PostMessageW(window_of(bar), WM_CLOSE, 0, 0)
+        wait_until(lambda: not host.call("status")["bar"]["isShown"], 10, "the host does not know that it is hidden")
+
+    def test_the_setting_ends_a_bar_that_looked_at_it_just_now(self):
+        host = self.started()
+        self.bar_process()
+        time.sleep(3)
+        host.playing("window").call("show_bar")  # wakes it, and it looks at its settings
+        time.sleep(0.1)
+        self.assertTrue(host.call("status")["bar"]["isShown"])
+        self.want(False)
+        wait_until(lambda: not host.call("status")["bar"]["process"], 10, "the bar goes on without the setting")
+
+    def test_a_bar_of_a_check_that_is_over_ends_at_once(self):
+        self.want(True)
+        ended = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True, check=True).stdout.strip()
+        line = [str(PROGRAM), "--bar", "--hidden", "--settings", str(self.store), "--set", "host.enabled=true", *BAR, "--host", f"--owner {ended}"]
+        self.assertEqual(subprocess.run(line, timeout=30).returncode, 0)
 
     def test_the_bar_brings_the_host_back(self):
         self.addCleanup(self.end_host)  # after the bar, which would start it again
@@ -231,20 +258,23 @@ class SignInTest(HostTest):
 
     def setUp(self):
         super().setUp()
-        winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.KEY)
-        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, self.KEY)
+        self.addCleanup(self.remove_key)  # it is not there at first, as the one of the person on a new account of Windows
         self.addCleanup(self.want, **{"assistant.enabled": False})  # the host takes its line back before the key goes
 
     def want(self, **settings):
         self.store.mkdir(exist_ok=True)
         (self.store / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
 
+    def remove_key(self):
+        with suppress(FileNotFoundError):
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, self.KEY)
+
     def line_in(self, key):
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as opened:
-            try:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as opened:
                 return winreg.QueryValueEx(opened, "NextEditor")[0]
-            except FileNotFoundError:
-                return None
+        except FileNotFoundError:  # a new account of Windows has not even the key
+            return None
 
     def test_only_with_the_assistant_and_its_setting(self):
         run = r"Software\Microsoft\Windows\CurrentVersion\Run"

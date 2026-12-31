@@ -186,13 +186,13 @@ class CodexTest(unittest.TestCase):
 
     def test_each_mode_asks_for_its_rights(self):
         asks = "untrusted workspaceWrite user"
-        for mode, free, rights, true_mode in (("default", False, asks, "default"), ("", False, asks, "default"), ("acceptEdits", False, asks, "default"), ("auto", False, "on-request workspaceWrite user", "auto"),
+        for mode, free, rights, true_mode in (("default", False, asks, "default"), ("", False, asks, "default"), ("acceptEdits", False, asks, "acceptEdits"), ("auto", False, "on-request workspaceWrite user", "auto"),
                                               ("plan", False, "untrusted readOnly user", "plan"), ("bypassPermissions", False, asks, "default"), ("bypassPermissions", True, "never dangerFullAccess user", "bypassPermissions")):
             with self.subTest(mode=mode, free=free):
                 seen = self.run_codex("show_rights", mode=mode, canBypass=free)
                 self.assertEqual(text_of(seen), "RIGHTS " + rights)
                 self.assertEqual([seen["mode"], seen["told"], *told_modes(seen)], [true_mode] * 3)
-                self.assertEqual(seen["modes"], ["default", "auto", "plan"])
+                self.assertEqual(seen["modes"], ["default", "acceptEdits", "auto", "plan"])
 
     def test_more_rights_than_asked_stop_it(self):
         for mode, gives in (("default", {"approvalPolicy": "on-request"}), ("auto", {"approvalPolicy": "never"}), ("auto", {"approvalPolicy": {"granular": {}}}), ("plan", {"sandbox": {"type": "workspaceWrite"}}),
@@ -379,12 +379,13 @@ class AcpTest(unittest.TestCase):
 
     def test_the_mode_on_the_screen_is_the_one_of_the_agent(self):
         asks = {"now": "ask", "all": ["code", "ask", "plan"]}
-        for mode, modes, true_mode in (("default", {}, "build"), ("", {}, "build"), ("acceptEdits", {}, "build"), ("auto", {}, "build"), ("bypassPermissions", {}, "build"), ("plan", {}, "plan"),
+        for mode, modes, true_mode in (("default", {}, "build"), ("", {}, "build"), ("acceptEdits", {}, "build"), ("auto", {}, "build"), ("auto", asks, "ask"), ("bypassPermissions", {}, "build"), ("plan", {}, "plan"),
                                        ("default", asks, "ask"), ("acceptEdits", asks, "ask"), ("plan", asks, "plan"), ("plan", {**asks, "old": True}, "plan"), ("code", asks, "code")):
             with self.subTest(mode=mode, modes=modes):
                 seen = self.run_acp("show_mode", mode=mode, modes=modes)
                 self.assertEqual(text_of(seen), "MODE " + true_mode)
-                self.assertEqual([seen["mode"], *told_modes(seen)], [true_mode] * 2)
+                told = mode if mode in ("acceptEdits", "auto") else true_mode # it has none of these, so the editor answers for it in the usual one
+                self.assertEqual([seen["mode"], *told_modes(seen)], [told] * 2)
                 self.assertEqual([name for name, needs in seen["needs"].items() if needs], ["bypassPermissions"])
         none = self.run_acp("show_mode", mode="default", modes={"now": "", "all": []})
         self.assertEqual([none["mode"], *told_modes(none), len(results(none))], ["default", "default", 1])
@@ -486,10 +487,10 @@ class AcpTest(unittest.TestCase):
 
     def test_grok_has_two_modes_that_it_does_not_list(self):
         modes = {"now": "default", "all": ["default", "plan"], "unlisted": True}
-        for mode, true_mode in (("plan", "plan"), ("default", "default"), ("acceptEdits", "default"), ("bypassPermissions", "default")):
+        for mode, true_mode in (("plan", "plan"), ("default", "default"), ("acceptEdits", "default"), ("auto", "default"), ("bypassPermissions", "default")):
             with self.subTest(mode=mode):
                 seen = self.run_acp("show_mode", mode=mode, modes=modes, provider="grok", canBypass=True)
-                self.assertEqual([text_of(seen), seen["mode"], seen["modes"]], [f"MODE {true_mode}", true_mode, ["default", "plan"]])
+                self.assertEqual([text_of(seen), seen["mode"], seen["modes"]], [f"MODE {true_mode}", mode if mode in ("acceptEdits", "auto") else true_mode, ["default", "plan"]])
 
     def test_grok_asks_also_when_its_own_settings_say_that_it_never_does(self):
         for session in ("", "old-7"):

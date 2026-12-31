@@ -1,5 +1,6 @@
 #include "agent/assistant_view.h"
 #include "agent/assistant.h"
+#include "agent/own_agents.h"
 #include "agent/relay.h"
 #include "agent/tool_look.h"
 #include "agent/view_parts.h"
@@ -291,6 +292,7 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
     }
     if (!m_hasColumn) DrawTodos(tab, place, width), DrawAgents(app, tab, width);
     const bool isAsked = !tab.Questions().empty();
+    const std::vector<Conversation*> asking = isAsked ? std::vector<Conversation*>() : OwnAgents::AskingOf(app, tab);
     const bool isClaude = tab.Provider() == AgentProvider::Claude;
     if (!isAsked) {
         if (!tab.Queue().empty()) {
@@ -334,9 +336,17 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
         else if (isClaude && !assistant.shared.program.empty() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
         else if (tab.ProviderId() == "antigravity" && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
         else if (tab.CanContinue()) DrawAgainCard(app, tab);
+        if (!asking.empty()) {
+            Conversation& agent = *asking.front();
+            size_t all = 0;
+            for (const Conversation* each : asking) all += each->Questions().size();
+            const size_t before = agent.Questions().size();
+            m_question.Draw(app, agent, width, false, all - 1);
+            if (agent.Questions().size() < before) assistant.wantsFocus = true; // the press took the keyboard from the message
+        }
         Do(app, assistant, m_composer.Draw(app, assistant, m_pictures, width));
     }
-    m_question.Draw(app, tab, width, m_hasKeys);
+    if (asking.empty()) m_question.Draw(app, tab, width, m_hasKeys);
     if (isAsked && tab.Questions().empty() && m_hasKeys) assistant.wantsFocus = true; // the box of the message comes back, for the next one
     ImGui::Dummy({0, Px(6)});
     ImGui::EndChild();

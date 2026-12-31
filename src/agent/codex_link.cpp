@@ -28,7 +28,7 @@ std::string RpcIdKey(const Json& id) {
 
 /// The mode of Codex for one of the editor. What it does not have is the one that asks.
 std::string KnownMode(const std::string& mode, bool canBypass) {
-    if (mode == "plan" || mode == "auto" || (mode == "bypassPermissions" && canBypass)) return mode;
+    if (mode == "plan" || mode == "acceptEdits" || mode == "auto" || (mode == "bypassPermissions" && canBypass)) return mode;
     return "default";
 }
 
@@ -239,9 +239,10 @@ Json PastOf(const Json& turns) {
 
 const std::vector<ProviderModeInfo>& CodexLink::Modes() {
     static const std::vector<ProviderModeInfo> modes = {
-        {"default", "Ask before edits", "Asks before it changes a file or runs a command that does more than read."},
+        {"default", "Default", "Asks before it changes a file or runs a command that does more than read."},
+        {"acceptEdits", "Accept edits", "Changes the files of the folder by itself. Asks before a command that does more than read."},
         {"auto", "Auto", "Changes the files of the folder and runs commands in its sandbox by itself. Asks for the internet and for other files."},
-        {"plan", "Read only", "Looks at the files and changes nothing."},
+        {"plan", "Plan", "Looks at the files and changes nothing."},
     };
     return modes;
 }
@@ -583,6 +584,7 @@ void CodexLink::HandleApprovalRequest(const std::string& method, const Json& mes
              {"subtype", "can_use_tool"},
              {"tool_use_id", TextOf(params, "itemId")},
              {"tool_name", toolName},
+             {"kind", isCommand ? "execute" : "edit"},
              {"input", std::move(input)},
              {"permission_suggestions", Json::array()},
              {"decision_reason", TextOf(params, "reason")},

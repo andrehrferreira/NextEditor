@@ -7,10 +7,10 @@ import unittest
 from unittest import mock
 
 from editor import connect, on_windows, wait_until
-from test_agent import ACCOUNT_ROW, ENDS, MARK, OPEN, PLAN, AgentTest, say
+from test_agent import ACCOUNT_ROW, ASKS, ENDS, MARK, OPEN, PLAN, AgentTest, say
 from test_other_models import FakeOpenRouter, write_key
 from test_plan_login import use_plans
-from test_providers import GO_ON, READY
+from test_providers import GO_ON, MODES, READY
 from test_services import new_key
 from test_steps_lock import STEPS
 from test_workbench import pixels, place
@@ -41,6 +41,7 @@ def relayed(state):
 
 class OwnAgentsTest(AgentTest):
     MAKER = "Kimi"
+    OF_GROK = {"now": "default", "all": ["default", "plan"], "unlisted": True}
 
     def setUp(self):
         super().setUp()
@@ -128,6 +129,58 @@ class OwnAgentsTest(AgentTest):
     def test_it_follows_the_one_that_started_it_to_a_plan_and_not_back(self):
         planned, back = self.slow_agent(*say("go_plan now"), 'until "Count the boats: works plan', "state", *say("go_build now"), 'until "agentMode":"build"', "wait 20", "state")
         self.assertEqual((planned["agentMode"], back["agentOwn"]), ("plan", ["Count the boats: works plan asks 0"]))
+
+    def test_its_question_is_a_box_in_the_one_that_started_it(self):
+        begun = [step for name in ("First", "Second") for step in (*say(tool("agent_start", name=name, task="ask_command")), f'until "{name}: works build asks 1"', ENDS)]
+        first, second, done = self.talk(*begun, 'until "agentAsker":"First"', ASKS, "type 1 and 2", "wait 5", "state", 'click "Yes"', 'until "agentAsker":"Second"', ASKS, "state", 'click "Yes"', REPORTED, ENDS, "state")
+        self.assertEqual((first["agentMore"], first["agentWaiting"], first["agentDraft"]), (1, 0, "1 and 2"), "the keys write the message and answer nothing")
+        self.assertEqual((second["agentMore"], second["agentDraft"], second["agentTitle"]), (0, "1 and 2", first["agentTitle"]))
+        self.assertEqual((relayed(done).count("CHOICE approve_once"), done["agentAsker"], done["agentHears"]), (2, "", False))
+
+    def test_a_no_refuses_one_tool_and_the_agent_goes_on(self):
+        done = self.talk(*say(tool("agent_start", name="Count", task="ask_command")), 'until "agentAsker":"Count"', ASKS, 'click "No"', REPORTED, ENDS, "state")[-1]
+        self.assertEqual(done["agentOwn"], ["Count: done build asks 0"])
+        self.assertIn("CHOICE reject. \n\nACP Done.", relayed(done), "it is not cancelled")
+
+    def test_grok_has_the_menu_of_all_and_its_auto_asks_only_about_what_is_not_safe(self):
+        self.MAKER = "Grok"
+        safe = [{"title": "run_terminal_command", "kind": "execute", "rawInput": {"command": "git status"}}, {"title": "search_replace", "kind": "edit", "rawInput": {"file_path": "notes.txt", "old_string": "one", "new_string": "two"}}]
+        push = [{"title": "run_terminal_command", "kind": "execute", "rawInput": {"command": "git push"}}]
+        with mock.patch.dict(os.environ, FAKE_ACP_MODES=json.dumps(self.OF_GROK)):
+            names, usual, free, asked, edits = self.talk(*say("hello"), ENDS, *MODES, "names", "key escape", "wait 5", "run agent.focus", "wait 3", *say("run_tools " + json.dumps(safe[:1])), ASKS, "state", 'click "Yes"', ENDS,
+                                                         *MODES, 'click "Auto"', "wait 5", *say("run_tools " + json.dumps(safe)), ENDS, "state", *say("run_tools " + json.dumps(push)), ASKS, "state", 'click "No"', ENDS,
+                                                         *MODES, 'click "Accept edits"', "wait 5", *say("run_tools " + json.dumps(safe)), ASKS, "state")
+        shown = [each[1] for each in names["names"]]
+        self.assertEqual([name for name in shown if name in ("Default", "Accept edits", "Auto", "Plan")][-4:], ["Default", "Accept edits", "Auto", "Plan"], shown)
+        self.assertEqual((usual["agentMode"], usual["agentWaiting"]), ("default", 1))
+        self.assertEqual((free["agentMode"], free["agentQuestion"], "\n".join(free["agentLines"]).count("CHOICE allow_once-0")), ("auto", "", 3))
+        self.assertEqual((asked["agentMode"], asked["agentWaiting"]), ("auto", 1), "a push is for the person")
+        self.assertEqual((edits["agentMode"], edits["agentWaiting"]), ("acceptEdits", 1), "the edit went, and the command asks")
+
+    def test_an_agent_of_grok_has_the_auto_of_a_parent_of_another_maker(self):
+        self.settle({"trusted": [self.folder.as_posix()]})
+        order = tool("agent_start", name="Count", task='run_tools [{"title": "run_terminal_command", "kind": "execute", "rawInput": {"command": "git status"}}]', model="grok/large")
+        with mock.patch.dict(os.environ, FAKE_ACP_MODES=json.dumps(self.OF_GROK)):
+            done = self.play(*OPEN, *say("hello"), ENDS, *MODES, 'click "Auto"', "wait 5", *say(order), REPORTED, ENDS, "state", extra=self.options("--set", "agent.other-models=grok"))[-1]
+        self.assertEqual((done["agentMode"], done["agentOwn"]), ("auto", ["Count: done auto asks 0"]))
+
+    def test_a_question_that_outlives_the_turn_is_answered(self):
+        self.MAKER = "Grok"
+        with mock.patch.dict(os.environ, FAKE_ACP_MODES=json.dumps(self.OF_GROK)):
+            asked, done = self.talk(*say("ask_after"), ENDS, "wait 20", ASKS, "state", 'click "Yes"', "until AFTER allow_once", "state")
+        self.assertEqual((asked["agentAnswering"], asked["agentWaiting"]), (False, 1))
+        self.assertEqual(done["agentWaiting"], 0)
+
+    def test_the_one_that_started_it_waits_for_the_person_too(self):
+        def use(editor, state):
+            editor.agent_start(name="Count", task="ask_command")
+            wait_until(lambda: [each["state"] for each in editor.windows()["this"]["conversations"]] == ["waits for the person"], 30, "nobody told that it waits")
+            with self.assertRaisesRegex(Exception, "a question of the agent to answer first"):
+                editor.window_input(steps=['click "Yes"'])
+            editor.agent_start(name="Go", task="Say how many boats")  # from here on the person may answer
+
+        state = self.beside(use, 'until "Go: done', ASKS, 'click "Yes"', 'until "Count: done', REPORTED, ENDS)
+        self.assertIn("CHOICE approve_once", relayed(state))
 
     def test_those_above_the_most_wait_for_their_turn(self):
         for most in (1, 4):
@@ -317,6 +370,11 @@ class SmallModelTest(AgentTest):
                 self.assertEqual(asked["agentWaiting"], 1)
                 self.assertEqual([each[1] for each in names["names"] if each[1].startswith("Yes, ")], [])
                 self.assertEqual(done["agentOwn"], ["Count: done default asks 0"])
+
+    def test_a_no_without_words_tells_it_to_go_on_in_another_way(self):
+        done = self.run_agent(f"{MARK}|say end", 'until "Count: works default asks 1"', 'until "agentAsker":"Count"', ASKS, 'click "No"', 'until "Count: done', "open agent:2", "wait 20")[-1]
+        self.assertEqual(done["agentOwn"], ["Count: done default asks 0"])
+        self.assertIn("The person refused this. Go on in another way", "\n".join(done["agentLines"]))
 
     def test_it_has_no_agents_of_its_own_and_claude_keeps_them(self):
         state = self.run_agent("denied", "until relayed: without", ENDS, "wait 5", *say("denied"), ENDS)[-1]

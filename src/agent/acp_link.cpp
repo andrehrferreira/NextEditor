@@ -263,8 +263,15 @@ std::optional<TaskList> TasksIn(const std::string& text) {
 
 } // namespace
 
+bool AcpLink::EditorFills() const {
+    if (m_editorMode.empty() || m_startedFree || !m_isReady) return false;
+    const std::optional<std::string> usual = ModeFor("default"); // the agent can go into another one by itself, such as its plan
+    return usual && *usual == m_currentMode;
+}
+
 std::string AcpLink::TrueMode() const {
     if (m_startedFree) return "bypassPermissions";
+    if (EditorFills()) return m_editorMode;
     return m_currentMode.empty() ? "default" : m_currentMode;
 }
 
@@ -423,7 +430,7 @@ std::string AcpLink::Start(const LinkStart& start, SessionCallback onSession, Mo
     m_activePromptId = -1;
     m_wasCancelled = false;
     m_pendingModel = start.model;
-    m_pendingMode = start.mode;
+    m_pendingMode = start.mode, m_editorMode.clear();
     m_pendingEffort = start.effort;
 
     std::vector<std::string> arguments = start.args;
@@ -651,7 +658,9 @@ void AcpLink::SetMode(const std::string& mode) {
         return;
     }
     if (m_startedFree) return CheckMode();
-    const std::optional<std::string> known = ModeFor(asked);
+    const bool isOfEditor = (asked == "acceptEdits" || asked == "auto") && !std::ranges::contains(m_availableModes, asked, &ProviderModeInfo::id);
+    m_editorMode = isOfEditor ? asked : "";
+    const std::optional<std::string> known = ModeFor(isOfEditor ? "default" : asked);
     if (!known) return MissMode(asked, "");
     const std::string& wanted = *known;
     if (wanted.empty() || (m_changes == 0 && wanted == m_currentMode)) return CheckMode();
@@ -984,7 +993,7 @@ void AcpLink::HandlePermissionRequest(const Json& message, std::vector<Json>& ou
 
     PendingPermission pending;
     pending.rpcId = id;
-    if (m_wasCancelled) return AnswerOutcome(pending, {{"outcome", "cancelled"}}); // it asked before it heard of the end
+    if (m_wasCancelled && m_turnActive) return AnswerOutcome(pending, {{"outcome", "cancelled"}}); // it asked before it heard of the end
     const Json& options = PartOf(params, "options");
     for (const Json& option : options) {
         const std::string optId = TextOf(option, "optionId");
@@ -1020,6 +1029,10 @@ void AcpLink::HandlePermissionRequest(const Json& message, std::vector<Json>& ou
         input.erase("answers");
         toolName = "AskUserQuestion";
     }
+    Json paths = Json::array();
+    for (const char* list : {"locations", "content"})
+        for (const Json& each : PartOf(toolCall, list))
+            if (const std::string path = TextOf(each, "path"); !path.empty()) paths.push_back(path);
     m_permissions[requestId] = std::move(pending);
 
     out.push_back({
@@ -1030,6 +1043,8 @@ void AcpLink::HandlePermissionRequest(const Json& message, std::vector<Json>& ou
              {"subtype", "can_use_tool"},
              {"tool_use_id", toolUseId},
              {"tool_name", toolName},
+             {"kind", TextOf(toolCall, "kind")},
+             {"paths", std::move(paths)},
              {"called", called}, // for the lock of the steps, whatever box the question gets
              {"input", input},
              {"permission_suggestions", Json::array()},

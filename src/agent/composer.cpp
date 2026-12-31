@@ -110,13 +110,21 @@ const AgentMode& ModeOf(const std::string& id) {
     return found == AgentModes().end() ? AgentModes().front() : *found;
 }
 
+/// If Claude Code has this mode here: its Auto is only for some models.
+bool HasMode(const Assistant& assistant, const Conversation& tab, std::string_view id) {
+    if (id == "bypassPermissions") return GetSettings().On("agent.bypass");
+    if (id != "auto" || tab.Mode() == "auto") return true;
+    const auto model = std::ranges::find(assistant.shared.models, tab.Model().empty() ? "default" : tab.Model(), &ModelChoice::value);
+    return model != assistant.shared.models.end() && model->hasAuto;
+}
+
 std::string TitleOfMode(const Assistant& assistant, const std::string& id) {
     const std::string& provider = assistant.Active().ProviderId();
-    if (provider == "claude") return ModeOf(id).title;
+    if (provider == "claude") return ModeOf(id).name;
     const std::vector<ProviderModeInfo> modes = assistant.shared.ModesOf(provider);
     if (const auto found = std::ranges::find(modes, id, &ProviderModeInfo::id); found != modes.end()) return found->name;
     if (id.empty() || id == "default") return "Default";
-    return ModeOf(id).id == id ? ModeOf(id).title : id; // never the name of another one
+    return ModeOf(id).id == id ? ModeOf(id).name : id; // never the name of another one
 }
 
 /// A button of the footer: no plate until the mouse is over it, and 26 high.
@@ -417,8 +425,10 @@ Composer::Asked Composer::DrawField(App& app, Assistant& assistant, float width)
                 tab.SetMode(modes.empty() ? "default" : modes[next % modes.size()].id);
             } else {
                 const auto& modes = AgentModes();
-                const size_t now = static_cast<size_t>(&ModeOf(tab.Mode()) - modes.data()), count = 3; // the ones that are always there
-                tab.SetMode(modes[(now + 1) % count].id);
+                size_t next = static_cast<size_t>(&ModeOf(tab.Mode()) - modes.data());
+                do next = (next + 1) % modes.size();
+                while (NeverAsks(modes[next].id) || !HasMode(assistant, tab, modes[next].id)); // only the menu chooses the one that never asks
+                tab.SetMode(modes[next].id);
             }
         } else if (text.empty() && !tab.Suggestion().empty()) {
             Change(text, {0, 0, tab.Suggestion()});
@@ -514,13 +524,10 @@ void Composer::DrawModeMenu(Assistant& assistant) {
         ImGui::EndPopup();
         return;
     }
-    const auto model = std::ranges::find(assistant.shared.models, tab.Model().empty() ? "default" : tab.Model(), &ModelChoice::value);
     for (const AgentMode& mode : AgentModes()) {
-        const std::string_view id = mode.id;
-        if (id == "bypassPermissions" && !GetSettings().On("agent.bypass")) continue;
-        if (id == "auto" && tab.Mode() != "auto" && (model == assistant.shared.models.end() || !model->hasAuto)) continue;
+        if (!HasMode(assistant, tab, mode.id)) continue;
         const bool isChosen = &mode == &ModeOf(tab.Mode());
-        if (MenuEntryWithDetail(mode.title, mode.detail, isChosen ? icon::kCheck : "", id == "default" ? "Shift+Tab" : "")) tab.SetMode(mode.id), m_wantsFocus = true;
+        if (MenuEntryWithDetail(mode.name, mode.detail, isChosen ? icon::kCheck : "", std::string_view(mode.id) == "default" ? "Shift+Tab" : "")) tab.SetMode(mode.id), m_wantsFocus = true;
     }
     ImGui::EndPopup();
 }

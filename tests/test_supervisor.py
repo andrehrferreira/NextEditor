@@ -561,7 +561,7 @@ class LargerTest(SupervisorBase):
         self.assertIn("mode default, account .claude", "\n".join(self.said(".claude")))
 
     def test_it_gets_the_mode_that_was_set_for_claude(self):
-        mode = 'click "What it can do by itself"', "wait 5", 'click "Plan mode"', "wait 5"
+        mode = 'click "What it can do by itself"', "wait 5", 'click "Plan"', "wait 5"
         self.supervisor(AGAIN, AGAIN, GO)
         self.twice('until "boardSteps":["Views, Creatures/Llama: accepted', first=mode, extra=("--set", "agent.permission=Edit automatically"))
         self.assertIn("mode acceptEdits, account .claude", "\n".join(self.said(".claude")))

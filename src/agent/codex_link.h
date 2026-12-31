@@ -33,6 +33,9 @@ public:
     /// Codex takes its rights when the thread opens, so another mode waits for a new start and this only tells the one that counts.
     void SetMode(const std::string& mode) override;
     std::string Mode() const override { return m_isReady ? m_mode : ""; }
+    /// Its own Auto works in a sandbox, and what it asks there is for the person.
+    bool EditorFills() const override { return m_isReady && m_mode == "acceptEdits"; }
+    bool StillAsks(const std::string& requestId) const override { return m_permissions.contains(requestId); }
     bool NeedsNewStart(const std::string& mode) const override;
     /// What the person can choose, without the mode that never asks.
     static const std::vector<ProviderModeInfo>& Modes();

@@ -1,5 +1,6 @@
 #pragma once
 #include "nexthost/services/service.h"
+#include "platform/key_files.h"
 #include <filesystem>
 #include <string>
 
@@ -18,8 +19,6 @@ Work::Picture ReadPicture(const std::filesystem::path& project, const std::strin
 inline constexpr size_t kMostText = 96 << 10;
 /// The texts that go with a question, of at most `most` bytes together. One that may hold a key is never read for that.
 std::vector<Work::File> ReadTexts(const std::filesystem::path& project, const std::vector<std::string>& names, size_t most);
-/// If this is the name of a file that holds keys or passwords: the same rule as KEY_FILES of python/nextbrowser.py.
-bool IsKeyFile(const std::string& path);
 /// Writes the next file of a job and returns its name from the project. The end of the name follows what it is, and a file
 /// that came in the meantime is not written over.
 std::string SaveMade(const std::filesystem::path& project, Kind kind, const std::string& to, int number, const std::string& bytes);

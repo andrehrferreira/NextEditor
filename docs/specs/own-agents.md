@@ -40,9 +40,17 @@ An agent is a normal `Conversation` in `m_tabs`, with a parent (`m_parent`) and 
 
 ## Rights
 
-- The mode is that of the parent and follows it when it becomes stricter. `read_only` is `plan`. A mode that another maker does not know becomes `default`.
+- The mode is that of the parent and follows it when it becomes stricter. `read_only` is `plan`. Every maker has the same menu: Default, Accept edits, Auto, Plan. A mode of its own that another maker does not know becomes `default`; Auto becomes `acceptEdits` for a model of another company in Claude Code, which has no Auto there.
+- What a maker does not have, the editor answers for (`EditorFills`, and `IsSafeUse` in `src/agent/safe_yes`): the agent stays in its usual mode, asks about everything, and the editor says yes to what is safe. That is so for Grok, Kimi and OpenCode where they lack the mode, and for Accept edits of Codex. The rules are code and no model is asked, so it costs no tokens.
+  - It has to understand the whole question. A program, an option or a tool that it does not know asks the person.
+  - Before the yes come the lock of the supervisor, the trust of the folder and the mode of the parent at this moment.
+  - Accept edits: files in the folder, without key files, `.git` and the settings of agents. No commands.
+  - Auto: these edits, looking at files, and the commands of a list. `rg` without `--hidden`, `-u`, `--no-ignore` or a glob that finds key files; `grep -r` only in a named folder that holds none. Pushes, installs, downloads into a file and deleting folders ask.
+  - The known limit: a build, a test or a script of the project may run in Auto, and what is in it is not read.
+- A no without words refuses this one tool of an agent, and the agent goes on in another way. In a conversation of the person it stops the turn. The makers over ACP and Codex hear the no without its words.
+- A question of an agent that the maker itself runs stays after the end of the turn, until it is answered.
 - A yes never changes the mode of an agent: `setMode` is taken out of its rules, for the buttons and in `Allow`. One that only plans gets a no when it wants to leave its plan, and one with `read_only` whose maker does not take `plan` is ended as failed.
-- A question shows as a gold row in the parent. Same folder as the parent; the folder has to be trusted, whatever maker.
+- A question shows as a box over the field of the parent, with the name of the agent and how many more wait; the one that asked first comes first, and a question of the parent goes before all. Only the mouse answers there, and the keys go on writing the message. The tab of the parent is gold, `windows` says that it waits for the person, and no tool and no `window_input` answers. It costs no tokens. Same folder as the parent; the folder has to be trusted, whatever maker.
 - An agent starts no agents: the editor refuses and does not list the tools. Only the parent hands in a step.
 - `agent.most-agents` counts per window; the rest waits in a queue.
 
@@ -81,7 +89,7 @@ Tests with `fake_acp.py` and `fake_claude.py`: start, end the turn, the report w
 
 ## Still open
 
-- Steps 2 to 5. Of step 2 the queue is in sight and there is a button that stops all. The question of an agent is a row of its agent, and is answered in the agent.
+- Steps 2 to 5. Of step 2 the queue is in sight and there is a button that stops all. The question of an agent is a box in its parent.
 - The report in the row: a click opens the agent, where it is the last text.
 - `Workflow` of Claude Code starts agents from a script and is still offered to a model of another company. Whether it can start them without `Agent` was not tried (?).
 - A conversation of Kimi or Grok that was told of its own agents before keeps that text.

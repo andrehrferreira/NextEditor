@@ -21,7 +21,7 @@ constexpr std::string_view kOfEditor = "step:";
 /// The same for a question with which a conversation rests.
 constexpr std::string_view kOfWork = "work:";
 constexpr double kSavesAfter = 0.5;
-constexpr size_t kMostParts = 20, kMostRows = 50, kMostOptions = 8;
+constexpr size_t kMostParts = 20, kMostRows = 50, kMostOptions = 8, kMostRemoved = 50;
 constexpr size_t kLongestText = 300, kLongestDetail = 2000, kLongestOption = 120;
 
 std::string TextIn(const Json& from, const char* name) { return from.contains(name) && from[name].is_string() ? from[name].get<std::string>() : ""; }
@@ -79,7 +79,7 @@ Json Saved(const BoardPart& part) {
     for (const BoardItem& item : part.waiting)
         waiting.push_back({{"id", item.id}, {"text", item.text}, {"detail", item.detail}, {"options", item.options}, {"look", item.look}, {"draft", item.draft}, {"answer", item.answer}, {"sent", item.isSent}, {"ofEditor", item.isOfEditor}});
     for (const BoardLine& line : part.lines) lines.push_back({{"text", line.text}, {"look", line.look}});
-    return {{"chat", part.chat}, {"session", part.session}, {"work", work}, {"waiting", waiting}, {"queue", part.queue}, {"lines", lines}};
+    return {{"chat", part.chat}, {"session", part.session}, {"work", work}, {"waiting", waiting}, {"queue", part.queue}, {"lines", lines}, {"removed", part.removed}};
 }
 
 /// Throws Json::exception for a file that is not one of the board.
@@ -90,6 +90,7 @@ BoardPart Restored(const Json& saved) {
     for (const Json& item : saved.at("waiting"))
         part.waiting.push_back({item.at("id").get<std::string>(), item.at("text").get<std::string>(), TextIn(item, "detail"), item.at("options").get<std::vector<std::string>>(), TextIn(item, "look"), TextIn(item, "draft"), TextIn(item, "answer"), item.value("sent", false), 0, item.value("ofEditor", false)});
     for (const Json& line : saved.at("lines")) part.lines.push_back({line.at("text").get<std::string>(), TextIn(line, "look")});
+    part.removed = saved.value("removed", part.removed);
     return part;
 }
 
@@ -97,6 +98,8 @@ bool IsOf(const BoardPart& part, const App& app, const Conversation& chat) {
     if (!part.session.empty() && !chat.Session().empty()) return part.session == chat.Session() || std::ranges::contains(chat.Earlier(), part.session);
     return part.chat == app.chat.TabName(chat);
 }
+
+std::string KeyOf(const BoardItem& item) { return item.id + "\n" + item.text; }
 
 bool IsAtWork(const Conversation& chat, const BoardWork& work) {
     return std::ranges::any_of(chat.Lines().Agents(), [&](const RunningAgent& agent) { return work.IsOf(agent); }) ||
@@ -243,6 +246,7 @@ std::string Board::Change(const App& app, const Conversation& chat, const Json& 
 
     BoardPart* part = &PartFor(app, chat);
     if (given.contains("waiting")) {
+        std::erase_if(waiting, [&](const BoardItem& item) { return std::ranges::contains(part->removed, KeyOf(item)); });
         for (BoardItem& item : waiting) {
             item.since = ImGui::GetTime();
             // The same question again keeps what the person did with it. Another one with its id asks afresh, and what was typed stays.
@@ -264,6 +268,17 @@ std::string Board::Change(const App& app, const Conversation& chat, const Json& 
     for (const BoardWork& each : part->work)
         if (!each.agent.empty() && !IsAtWork(chat, each)) unknown += (unknown.empty() ? "" : ", ") + each.agent;
     return unknown.empty() ? "" : "Hidden until an agent or a background command with this name works: " + unknown;
+}
+
+void Board::Remove(const BoardItem& item) {
+    if (IsAgentInput() || m_isDriven || item.isOfEditor) return;
+    const std::string key = KeyOf(item); // the item goes away here
+    for (BoardPart& part : m_parts) {
+        if (!std::erase_if(part.waiting, [&](const BoardItem& each) { return !each.isOfEditor && KeyOf(each) == key; })) continue;
+        if (part.removed.size() >= kMostRemoved) part.removed.erase(part.removed.begin());
+        part.removed.push_back(key);
+        m_hasChanged = true;
+    }
 }
 
 std::string Board::Answer(BoardItem& item, const std::string& answer) {

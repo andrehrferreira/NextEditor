@@ -12,7 +12,7 @@ FAKE_ACP_FAILS names a method that answers with an error, whose code is FAKE_ACP
 session/load says again, after the seconds of FAKE_ACP_READS, with FAKE_ACP_ASKED as another message before it. The prompt work_slow ends only when it is cancelled. The prompts show_prompt, show_variables, show_mode, show_session, show_servers, go_<mode>, ask_perm, ask_ways, ask_always, ask_box, ask_two (two questions
 at once), ask_late (a question after session/cancel) and ask_unknown (a request that no client knows) have answers of their own.
 editor_tool uses a tool of the editor for real, through the server of the session.
-run_tools and a list asks about each {"title", "rawInput"} at once; with "ways" as ask_ways, and with "told" the question has only the id of the tool. In a mode
+ask_after asks as an agent of its own that outlives the turn, and says AFTER and the answer. run_tools and a list asks about each {"title", "rawInput"} at once, with a "kind" when it is there; with "ways" as ask_ways, and with "told" the question has only the id of the tool. In a mode
 of Kimi that does not ask about usual commands (yolo, auto) it says RAN and the title. show_tools says the names of the tools of the editor.
 So have ask_command, ask_change and ask_changes, questions with no rawInput as those of Kimi, and show_usage, which tells the tokens as Grok.
 FAKE_ACP_TASKS makes it know the command /tasks, as Kimi: a list of its answers, one for each question, and the last one stays. Each is {"text"}, with "before" and "after",
@@ -181,6 +181,12 @@ def main():
             pending_prompt_id = None
             continue
 
+        # Of ask_after, whose turn is over
+        if not method and msg_id == 9200:
+            answer = (msg.get("result") or {}).get("outcome") or {}
+            notify_update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"AFTER {answer.get('optionId', 'cancelled')}. "}})
+            continue
+
         # Response to our session/request_permission
         if not method and msg_id is not None and pending_prompt_id is not None:
             open_questions -= 1
@@ -344,10 +350,16 @@ def main():
                 pending_prompt_id = msg_id
                 open_questions = len(wanted)
                 for at, each in enumerate(wanted):
-                    call = {"toolCallId": f"run-{at}", "title": each["title"], "rawInput": each["rawInput"]}
+                    call = {"toolCallId": f"run-{at}", **{name: each[name] for name in ("title", "kind", "rawInput") if name in each}}
                     notify_update(session_id, {"sessionUpdate": "tool_call", **call})
                     kinds = ["allow_once", "allow_once", "reject_once"] if each.get("ways") else ["allow_once", "allow_always", "reject_once"]
                     ask_way(9100 + at, {"toolCallId": call["toolCallId"]} if each.get("told") else call, [{"optionId": f"{kind}-{way}", "kind": kind, "name": f"{kind} {way}"} for way, kind in enumerate(kinds)])
+                continue
+            if "ask_after" in pending_text:
+                call = {"toolCallId": "after-1", "title": "Bash", "kind": "execute", "rawInput": {"command": "rm notes.txt"}}
+                notify_update(session_id, {"sessionUpdate": "tool_call", **call})
+                ask_way(9200, call, [{"optionId": kind, "kind": kind, "name": kind} for kind in ("allow_once", "reject_once")])
+                send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
                 continue
             if "ask_unknown" in pending_text:
                 pending_prompt_id = msg_id

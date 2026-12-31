@@ -246,7 +246,13 @@ void Jarvis::Describe(Json& status) const {
 std::optional<Json> Jarvis::GiveState(HostBase& host, HostCall& call) {
     if (call.process != m_process) { // the one of the host of before
         Forget();
-        if ((m_bar = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, call.process))) m_process = call.process;
+        const HANDLE bar = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, call.process);
+        // The last question of a bar that ended still waits here, and would make it the bar again in every turn.
+        if (bar && WaitForSingleObject(bar, 0) != WAIT_TIMEOUT) {
+            CloseHandle(bar);
+            throw std::runtime_error("This bar ended");
+        }
+        if (bar) m_bar = bar, m_process = call.process;
     }
     Renew(host);
     if (call.Get<long long>("after", 0) == m_version && call.seconds < kLongestWait) return std::nullopt;

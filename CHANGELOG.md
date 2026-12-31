@@ -120,6 +120,11 @@ What is under Unreleased is in the source on `main`.
 - **References, rename and format of language servers:** Shift+F12 lists where a name is used, F2 renames it and Shift+Alt+F formats the file. A rename first shows the files that it changes, never leaves the folder, and opens them in tabs with undo, not saved. In the settings, the word `off` in the place of the program of a language turns off only its server. It costs no tokens.
 - New File (Ctrl+N) opens a text without a file, which comes back with the window until it is saved. Save As (Ctrl+Shift+S) writes any file of text to another place. Without a folder, source control and Go to File say that none is open.
 - The bar of the assistant has a field to write in. It answers about the open windows with a small model on an account that you choose, and what you say for a project goes there word for word, only after you press Send. It is off until you turn the assistant on, and uses tokens only when you write to it.
+- Auto and Accept edits work with agents that have no such mode: the editor says yes to what is safe in a trusted folder and asks about the rest, such as a push. It costs no tokens.
+- **Messages between conversations of the same window**: an agent sends a message to another tab of its own window, with the same limits as to another window.
+- Default, Accept edits, Auto and Plan are in the menu of every agent, in the same order and with the same names, also for Grok, Kimi, Codex and OpenCode.
+- **Remove on the Board** takes away what waits for you and makes no sense any more. The conversation gets no message, and cannot bring the same question back.
+- **The tab of a conversation shows which AI answers in it**, with the sign of Claude, Grok, Kimi, OpenAI or Gemini in place of the robot, and its menu has "Rename...".
 
 ### Changed
 
@@ -207,6 +212,7 @@ What is under Unreleased is in the source on `main`.
 - **Crash on the way back to a conversation:** the editor no longer ends when the work beside the chat is shown again after more than a minute out of sight.
 - **A login that was not finished:** "Open again" opens its page once more, and "Cancel" ends it. A new account that never logged in leaves the list, and its folder stays.
 - **Nothing is forgotten when the editor ends twice**: after a restart NextEditor tells Claude to go on and which agents were lost. When the editor ended again before Claude took that message, the names of the agents were gone. Now they stay until Claude took it. A message that never arrived is said again at the next start, and Claude is told about lost agents only once. Your own message that Claude had not taken yet is in the box again, ready to send.
+- Agents of Kimi and Grok do not end at a question any more: it is a box in the conversation that started them, it stays after the end of the turn, and a No refuses only that one step.
 
 ### Security
 

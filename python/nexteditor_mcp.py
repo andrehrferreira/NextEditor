@@ -58,7 +58,7 @@ OTHER_AGENT = "Agent of another maker"
 
 INSTRUCTIONS_TO_LOOK = """Shows NextEditor, the code editor that you run in: status, documents (what is open and not saved), files, code (the text as it is on the
 screen) and screenshot. It changes no file: use your own tools for that. board shows the person what you do and what waits for them. windows lists the other
-windows and their conversations, and send_message writes to one of them: leave no messages in files of theirs.
+windows and all conversations, and send_message writes to one of them, also in this window: leave no messages in files of theirs.
 Before you end a turn of work call work: a text alone does not end it.
 Name a file as a Markdown link and a click opens it. A picture that your answer names so is shown in the chat: do not call open for it."""
 
@@ -69,7 +69,7 @@ calculations use python, where the module nexteditor does the same. To change th
 as python/mods/example_mod.py beside the editor shows, and ask for mods to see if it works. What has no tool of its own is done as a person does, with window and
 window_input, and screenshot shows the result. When the person asks for a push, push_all sends the project and all its submodules in the right order,
 which git push alone does not. windows lists the other windows of the editor, and of UzEditor, the editor of a game engine, with their conversations,
-and send_message says something to one of them.""" + nextbrowser.INSTRUCTIONS
+and send_message says something to one of them, or to another conversation of this window.""" + nextbrowser.INSTRUCTIONS
 
 OWN_TOOLS = [
     {"name": "editor_open",

@@ -1,4 +1,5 @@
 #include "agent/conversation.h"
+#include "agent/own_agents.h"
 #include "agent/relay.h"
 #include "app/app.h"
 #include "platform/files.h"
@@ -96,6 +97,9 @@ Json DescribeOwn(const App& app) {
     Json window = {{"project", app.ProjectName()}, {"folder", PathText(app.folder)}, {"process", OwnId()}, {"hidden", app.host.IsHidden()}};
     if (const std::string problem = app.chat.WhyNoMessages(); !problem.empty()) window["takesNoMessages"] = problem;
     else window["conversations"] = app.chat.Describe();
+    if (window.contains("conversations"))
+        for (size_t i = 0; i < app.chat.Tabs().size(); ++i)
+            if (!OwnAgents::AskingOf(app, *app.chat.Tabs()[i]).empty()) window["conversations"][i]["state"] = "waits for the person"; // its agent is not in the list
     if (window.contains("conversations")) std::erase_if(window["conversations"].get_ref<Json::array_t&>(), [](const Json& each) { return each.contains("isAgent"); }); // only the one that started it talks to it
     return window;
 }
@@ -123,14 +127,16 @@ void CheckSize(const std::string& text) {
     if (text.size() > kLongestMessage) throw std::runtime_error(std::format("text has {} bytes, and a message has at most {}. Put the rest in a file and name it", text.size(), kLongestMessage));
 }
 
+/// A folder as two that are the same are written the same.
+std::string FolderOf(const std::string& text) {
+    std::string folder = PathText(PathFrom(text).lexically_normal());
+    while (folder.size() > 3 && folder.ends_with('/')) folder.pop_back();
+    std::ranges::transform(folder, folder.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    return folder;
+}
+
 /// The window that has this folder, or this name of a project when no folder is as this. `editor` is empty for any of the two.
 const Json& WindowOf(const Json& windows, const std::string& asked, const std::string& editor) {
-    const auto folderOf = [](const std::string& text) {
-        std::string folder = PathText(PathFrom(text).lexically_normal());
-        while (folder.size() > 3 && folder.ends_with('/')) folder.pop_back();
-        std::ranges::transform(folder, folder.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
-        return folder;
-    };
     const auto find = [&](auto isIt) -> const Json* {
         const Json* found = nullptr;
         for (const Json& window : windows) {
@@ -140,7 +146,7 @@ const Json& WindowOf(const Json& windows, const std::string& asked, const std::s
         }
         return found;
     };
-    if (const Json* found = find([&](const Json& window) { return folderOf(window["folder"].get<std::string>()) == folderOf(asked); })) return *found;
+    if (const Json* found = find([&](const Json& window) { return FolderOf(window["folder"].get<std::string>()) == FolderOf(asked); })) return *found;
     if (const Json* found = find([&](const Json& window) { return window["project"] == asked; })) return *found;
     std::vector<std::string> open;
     for (const Json& window : windows) open.push_back(window["folder"].get<std::string>());
@@ -158,12 +164,36 @@ std::optional<std::string> AgentThatAsks(App& app, const RemoteCall& call) {
     throw std::runtime_error("Not sent. No conversation of this window is using send_message with this text, so the editor cannot say who the message is from");
 }
 
+/// If the message is for this window itself, and not for one of the other editor that has the same folder.
+bool IsForThisWindow(const App& app, const RemoteCall& call) {
+    const std::string folder = call.Get<std::string>("folder", ""), editor = call.Get<std::string>("editor", "");
+    return (editor.empty() || editor == kOwnEditor) && (folder == app.ProjectName() || FolderOf(folder) == FolderOf(PathText(app.folder)));
+}
+
+/// Gives a message to another conversation of this window. Nothing while the use of the tool, which says who sends, is not here yet.
+std::optional<Json> SendInside(App& app, const RemoteCall& call, const Conversation& to) {
+    const Conversation* from = AskerOf(app, "mcp__nexteditor__send_message", call.parameters);
+    if (!from && call.seconds < kLongestUse) return std::nullopt;
+    if (!from) throw std::runtime_error("Not sent. No conversation of this window is using send_message with this text, so the editor cannot say who the message is from");
+    if (from == &to) throw std::runtime_error("Not sent. That is the session of the conversation that sends");
+    const OtherWindow own{app.folder, std::string(kOwnEditor)};
+    const std::string name = app.ProjectName() + ", conversation " + (from->Title().empty() ? "without a title" : from->Title());
+    Json taken = app.chat.TakeMessage(app, own, name, call.Get<std::string>("text", ""), to.Session(), app.chat.InARow(own) + 1, from->ProviderId() == "claude" ? "" : from->ProviderName());
+    taken.erase("inARow");
+    taken["project"] = app.ProjectName(), taken["folder"] = PathText(app.folder), taken["editor"] = kOwnEditor;
+    app.Log(LogLevel::Info, "Agent", "A message went from one conversation of this window to another");
+    return taken;
+}
+
 std::optional<Json> SendMessage(App& app, RemoteCall& call) {
     const std::string text = call.Get<std::string>("text", "");
     if (!call.take) {
         if (text.find_first_not_of(" \t\r\n") == std::string::npos) throw std::runtime_error("text is empty");
         CheckSize(text);
         if (const std::string problem = app.chat.WhyNoMessages(); !problem.empty() && !GetSettings().On("agent.messages")) throw std::runtime_error(problem);
+        if (const std::string session = call.Get<std::string>("session", ""); !session.empty() && IsForThisWindow(app, call))
+            for (const auto& tab : app.chat.Tabs())
+                if (tab->Session() == session && !tab->own) return SendInside(app, call, *tab); // only the one that started an agent talks to it
         const std::optional<std::string> agent = AgentThatAsks(app, call);
         if (!agent) return std::nullopt;
         call.notes["agent"] = *agent;
@@ -177,6 +207,8 @@ std::optional<Json> SendMessage(App& app, RemoteCall& call) {
         return std::nullopt;
     }
     if (!isSent) {
+        if (IsForThisWindow(app, call) && std::ranges::none_of(answer, [&](const Json& each) { return FolderOf(each["folder"].get<std::string>()) == FolderOf(PathText(app.folder)); }))
+            throw std::runtime_error("That is this window, and session names no open conversation of it. The sessions are in 'this' of the operation windows");
         const Json& window = WindowOf(answer, call.Get<std::string>("folder", ""), call.Get<std::string>("editor", ""));
         const std::string folder = window["folder"].get<std::string>();
         const ListeningEditor to{window["process"].get<unsigned long>(), window["editor"].get<std::string>()};
@@ -231,13 +263,13 @@ std::vector<RemoteOperation> MessageOperations() {
                     "account and state (idle, working, interrupted in the middle of its work, waits for the person, stopped at the limit of the account). 'active' is the one that the person has in front. "
                     "Ask for it before send_message.",
          "{}", {}, RemoteEffect::Reads, ListWindows},
-        {"send_message", "Sends a message to a conversation in another window, with Claude or another agent, of this editor or of UzEditor, such as 'continue from where you left off'. When its agent is off, it starts and goes on with the same "
+        {"send_message", "Sends a message to another conversation, with Claude or another agent, in this window or in another one of this editor or of UzEditor, such as 'continue from where you left off'. When its agent is off, it starts and goes on with the same "
                          "session. When it is working, it reads the message as soon as it can. The other side is told which project the message is from, and that the person did not write it, so it is no approval "
-                         "for anything. Nothing comes back by itself: ask in the text for an answer with send_message to your folder. Only between folders that the person trusts, not to a conversation that waits "
+                         "for anything. Nothing comes back by itself: ask in the text for an answer with send_message to your folder. The other one reads all of its conversation again for it, so say all in one message. Only between folders that the person trusts, not to a conversation that waits "
                          "for the person, and only a few in a row until the person writes. Returns to whom it was delivered.",
          R"({"folder": {"type": "string", "description": "Whole path of the folder of that window, or the name of its project"},
              "text": {"type": "string", "description": "What to say. The other conversation knows nothing about this one"},
-             "session": {"type": "string", "description": "Of the conversation, from the operation windows. Without it, the one that is active there"},
+             "session": {"type": "string", "description": "Of the conversation, from the operation windows. Without it, the one that is active there. Needed for a conversation of this window"},
              "editor": {"type": "string", "enum": ["NextEditor", "UzEditor"], "description": "Only when both have that folder open"}})",
          {"folder", "text"}, RemoteEffect::Changes, SendMessage},
         {"conversations", "What this window tells the others about itself.", "{}", {}, RemoteEffect::Reads, [](App& app, RemoteCall&) -> std::optional<Json> {

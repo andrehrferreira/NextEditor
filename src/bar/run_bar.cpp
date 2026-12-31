@@ -53,15 +53,19 @@ public:
             m_link.Open({}, "", {.store = m_options.store, .forced = m_options.forced, .isHidden = m_options.isHidden, .options = m_options.host, .wakes = [wake = m_wake] { SetEvent(wake); }});
         }
         const size_t owner = handles.size();
-        if (const HANDLE process = Owner()) handles.push_back(process);
+        if (const unsigned long process = Owner()) {
+            handles.push_back(OpenProcess(SYNCHRONIZE, FALSE, process));
+            if (!handles.back()) return Leave(bar_end::kNotWanted); // the check was over before the bar began
+        }
         for (ULONGLONG awakeUntil = 0;;) {
-            GetSettings().Update(Now(), true);
-            if (std::exchange(m_settings, GetSettings().Version()) != GetSettings().Version()) m_window.Restyle(), m_frames = kFramesOfChange;
-            if (m_options.stateFile.empty()) {
-                if (!GetSettings().On("host.enabled") || !GetSettings().On("assistant.enabled")) return Leave(bar_end::kNotWanted);
-                FollowHost();
-            }
+            // Before the host and the settings: after this the bar can rest until the host says something, also with what was not told yet.
             for (const Json& act : m_window.TakeActs()) Do(act);
+            GetSettings().Update(Now(), true);
+            if (IsUnwanted()) return Leave(bar_end::kNotWanted); // before the link, which would start a host
+            if (m_options.stateFile.empty()) FollowHost();
+            GetSettings().Update(Now(), true);
+            if (IsUnwanted()) return Leave(bar_end::kNotWanted);
+            if (std::exchange(m_settings, GetSettings().Version()) != GetSettings().Version()) m_window.Restyle(), m_frames = kFramesOfChange;
             if (m_window.ClosesToReopen()) return Leave(bar_end::kUpdate);
             FollowShow();
             const bool isAwake = m_window.IsShown() && (m_frames > 0 || GetTickCount64() < awakeUntil);
@@ -86,16 +90,19 @@ public:
     }
 
 private:
+    bool IsUnwanted() const { return m_options.stateFile.empty() && (!GetSettings().On("host.enabled") || !GetSettings().On("assistant.enabled")); }
+
     int Leave(int code) {
+        m_window.Hide(); // the goodbye can take a moment
         m_link.Close();
         return code;
     }
 
-    /// The process that a check ends with.
-    HANDLE Owner() const {
+    /// The process that a check ends with, 0 for a bar of the person.
+    unsigned long Owner() const {
         const auto name = std::ranges::find(m_options.host, "--owner");
-        if (!m_options.isHidden || name == m_options.host.end() || name + 1 == m_options.host.end()) return nullptr;
-        return OpenProcess(SYNCHRONIZE, FALSE, std::strtoul((name + 1)->c_str(), nullptr, 10));
+        if (!m_options.isHidden || name == m_options.host.end() || name + 1 == m_options.host.end()) return 0;
+        return std::strtoul((name + 1)->c_str(), nullptr, 10);
     }
 
     void Take(const Json& json) {
@@ -126,7 +133,10 @@ private:
         m_isAsking = true;
         m_link.Ask("bar_state", {{"after", m_version}}, [this](const Json& answer, const std::string& problem) {
             m_isAsking = false;
-            if (!problem.empty() || !answer.is_object()) return void(m_asksAgain = GetTickCount64() + kLooksForHost);
+            const bool isAnswered = problem.empty() && answer.is_object();
+            // The host saw a change of the settings, or ended because of one. Nothing else wakes the bar for it.
+            if (!isAnswered || std::exchange(m_settingsOfHost, answer.value("settings", 0)) != answer.value("settings", 0)) GetSettings().LookNow();
+            if (!isAnswered) return void(m_asksAgain = GetTickCount64() + kLooksForHost);
             m_version = answer.value("version", 0LL);
             Take(answer);
         });
@@ -187,7 +197,7 @@ private:
     bool m_hasState = false, m_wantsShow = false, m_isAsking = false;
     /// The person hid the bar and the host does not know it yet, because it was not there.
     bool m_isHideDue = false;
-    int m_frames = 0, m_settings = -1;
+    int m_frames = 0, m_settings = -1, m_settingsOfHost = -1;
     long long m_version = 0;
     ULONGLONG m_asksAgain = 0;
     std::string m_text, m_picture;

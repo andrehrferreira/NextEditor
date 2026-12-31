@@ -3,6 +3,7 @@
 #include "agent/codex_link.h"
 #include "agent/mentions.h"
 #include "agent/relay.h"
+#include "agent/safe_yes.h"
 #include "agent/shared_memory.h"
 #include "app/app.h"
 #include "code/editor_code.h"
@@ -50,6 +51,7 @@ constexpr const char* kBeforeCommand = "before-command";
 constexpr const char* kLostLogin = "authentication_failed";
 /// In the question of Claude Code whether a conversation may go on with another login.
 constexpr const char* kAsksForOtherLogin = "belongs to another sign-in";
+constexpr const char* kNotThis = "The person refused this. Go on in another way, or report what is missing.";
 constexpr const char* kStop = "The user doesn't want to proceed with this tool use. The tool use was rejected. Stop what you are doing and wait for the user to tell you how to proceed.";
 
 /// The window that saved this of a kept process is another one, and it is still there.
@@ -229,11 +231,11 @@ std::string BuildHandoff(const Timeline& timeline, std::string_view fromName, si
 } // namespace
 
 const std::vector<AgentMode>& AgentModes() {
-    static const std::vector<AgentMode> modes = {{"default", "Ask before edits", "Claude asks before it changes a file or runs a command"},
-                                                 {"acceptEdits", "Edit automatically", "Claude changes files without asking. Commands are still asked"},
-                                                 {"plan", "Plan mode", "Claude looks at the project and shows a plan before it changes anything"},
-                                                 {"auto", "Auto mode", "Claude decides by itself what is safe, and asks about the rest"},
-                                                 {"bypassPermissions", "Bypass permissions", "Nothing is asked, not even a command that can delete work"}};
+    static const std::vector<AgentMode> modes = {{"default", "Default", "Ask before edits", "Claude asks before it changes a file or runs a command"},
+                                                 {"acceptEdits", "Accept edits", "Edit automatically", "Claude changes files without asking. Commands are still asked"},
+                                                 {"auto", "Auto", "Auto mode", "Claude decides by itself what is safe, and asks about the rest"},
+                                                 {"plan", "Plan", "Plan mode", "Claude looks at the project and shows a plan before it changes anything"},
+                                                 {"bypassPermissions", "Bypass permissions", "Bypass permissions", "Nothing is asked, not even a command that can delete work"}};
     return modes;
 }
 
@@ -1237,7 +1239,7 @@ void Conversation::Interrupt() {
         for (const RunningAgent& agent : m_timeline.Agents())
             if (!agent.isBackground && agent.owner.empty()) m_link->AskControl({{"subtype", "background_tasks"}, {"tool_use_id", agent.tool}});
     for (size_t i = m_questions.size(); i-- > 0;)
-        if (m_questions[i].agent.empty()) Refuse(i, "");
+        if (m_questions[i].agent.empty()) Refuse(i, own ? kStop : "");
     m_isInterrupted = true;
     m_stopBy = ImGui::GetTime() + kStopsWithin;
     if (m_link) m_link->Interrupt();
@@ -1265,7 +1267,8 @@ void Conversation::EndTurn() {
     m_timeline.EndTurn();
     // The agents that go on in the background keep their questions: their tools still wait for the person.
     std::erase_if(m_questions, [&](const Question& question) {
-        const ChatEntry* entry = m_timeline.FindTool(question.id);
+        ChatEntry* entry = m_timeline.FindTool(question.id);
+        if (entry && m_link && m_link->StillAsks(question.request)) return entry->tool.state = ToolUse::State::Asking, ++entry->revision, false; // of an agent of its own, which would wait for ever
         return !entry || entry->tool.state != ToolUse::State::Asking;
     });
     m_status.clear();
@@ -1672,6 +1675,28 @@ std::string Conversation::WhatShutsOther(App& app, const Json& asked) const {
     return told ? shuts(told->tool.name, told->tool.input) : "";
 }
 
+bool Conversation::IsSafeToAllow(const Json& asked) const {
+    const std::string tool = TextOf(asked, "tool_name"), mode = m_link->Mode();
+    if (!m_link->EditorFills() || tool == "AskUserQuestion" || tool == "ExitPlanMode" || !m_shared.isTrusted(m_folder)) return false;
+    // Only these two tell the server of a tool in its name, Grok inside of the one that calls them. A command can have any title.
+    const bool isGrokCall = m_providerId == "grok" && tool == "use_tool" && TextOf(PartOf(asked, "input"), "tool_name").starts_with("nexteditor__");
+    const std::string own = m_providerId == "kimi" ? tool : isGrokCall ? TextOf(asked, "called") : "";
+    if (IsOwnTool(own) && TextOf(asked, "kind") != "execute" && !PartOf(asked, "input").contains("command")) {
+        const Json& given = PartOf(asked, "input");
+        const Json& input = m_providerId == "grok" ? PartOf(given, "tool_input") : given;
+        const AgentEffect effect = EffectOf(own, input);
+        return effect == AgentEffect::Looks || (effect == AgentEffect::Changes && IsSafeUse(m_folder, mode, {"edit", "edit", {{"path", TextOf(input, "path")}}, {}}));
+    }
+    AskedUse use{tool, TextOf(asked, "kind"), PartOf(asked, "input"), {}};
+    for (const Json& path : PartOf(asked, "paths"))
+        if (path.is_string()) use.paths.push_back(path.get<std::string>());
+    if (!IsSafeUse(m_folder, mode, use)) return false;
+    const ChatEntry* told = m_timeline.FindTool(TextOf(asked, "tool_use_id")); // a question can say less than the use before it
+    if (!told || !told->tool.input.is_object() || told->tool.input.empty()) return true;
+    use.tool = told->tool.name, use.input = told->tool.input;
+    return IsSafeUse(m_folder, mode, use);
+}
+
 void Conversation::TakeRequest(App& app, const Json& message) {
     if (!m_link) return;
     const std::string request = TextOf(message, "request_id");
@@ -1711,6 +1736,8 @@ void Conversation::TakeRequest(App& app, const Json& message) {
     question.input = PartOf(asked, "input"), question.rules = PartOf(asked, "permission_suggestions"), question.reason = TextOf(asked, "decision_reason");
     if (own) question.rules = OwnAgents::RulesFor(question.rules);
     const std::string shut = m_providerId != "claude" ? WhatShutsOther(app, asked) : "";
+    if (own && m_providerId != "claude") OwnAgents::Follow(app, *this); // the parent can be stricter since the last frame
+    const bool isSafe = m_providerId != "claude" && shut.empty() && IsSafeToAllow(asked);
     if (m_providerId != "claude" && shut.empty()) SaveForTool(app, question.input);
     m_timeline.ToolOf(question.id, question.tool, question.input).tool.state = ToolUse::State::Asking;
     m_questions.push_back(question);
@@ -1722,6 +1749,7 @@ void Conversation::TakeRequest(App& app, const Json& message) {
     }
     if (m_providerId != "claude") { // Claude Code allows by itself in this mode, and what it asks all the same is for the person
         if (m_mode == "bypassPermissions" && m_canBypass && GetSettings().On("agent.bypass") && question.tool != "AskUserQuestion") Allow(m_questions.size() - 1, nullptr, nullptr);
+        else if (isSafe) Allow(m_questions.size() - 1, nullptr, nullptr);
         return; // the name of a tool comes from the agent, so it proves nothing about whose tool it is
     }
     if (!IsOwnTool(question.tool)) return;
@@ -1753,8 +1781,9 @@ void Conversation::Refuse(size_t index, const std::string& message) {
     if (index >= m_questions.size()) return;
     const Question question = std::move(m_questions[index]);
     m_questions.erase(m_questions.begin() + static_cast<std::ptrdiff_t>(index));
-    if (m_link) Answer(question.request, question.id, {{"behavior", "deny"}, {"message", message.empty() ? kStop : message}, {"interrupt", message.empty()}});
-    m_isInterrupted |= message.empty();
+    const bool stops = message.empty() && !own; // an agent of the editor has nobody who tells it how to go on
+    if (m_link) Answer(question.request, question.id, {{"behavior", "deny"}, {"message", !message.empty() ? message : own ? kNotThis : kStop}, {"interrupt", stops}});
+    m_isInterrupted |= stops;
     if (ChatEntry* entry = m_timeline.FindTool(question.id)) entry->tool.state = ToolUse::State::Refused, ++entry->revision;
 }
 
@@ -1872,7 +1901,24 @@ std::vector<ProviderModeInfo> AgentShared::ModesOf(const std::string& providerId
                  {"auto", "Auto", "Approve edits and safe commands; ask before irreversible actions."},
                  {"plan", "Plan", "Plan carefully before executing a task."}};
     if (!GetSettings().On("agent.bypass")) std::erase_if(modes, [](const ProviderModeInfo& mode) { return NeverAsks(mode.id, mode.name, mode.description); });
+    // One menu for every maker. What an agent does not have, the editor answers for (IsSafeUse).
+    const std::vector<ProviderModeInfo> shared = {{"default", "Default", "Asks before it changes a file or runs a command."},
+                                                  {"acceptEdits", "Accept edits", "Changes the files of the folder without asking. Commands are still asked."},
+                                                  {"auto", "Auto", "Does by itself what is safe, and asks about the rest."},
+                                                  {"plan", "Plan", "Looks at the project and shows a plan before it changes anything."}};
+    const auto known = providerModes.find(providerId);
+    const auto has = [&](const char* id) { return std::ranges::contains(modes, id, &ProviderModeInfo::id) || (known != providerModes.end() && std::ranges::contains(known->second, id, &ProviderModeInfo::id)); };
+    const bool hasPlan = providerId == "kimi" || providerId == "grok";
     if (modes.empty()) modes.push_back(first);
+    for (const ProviderModeInfo& mode : shared)
+        if (mode.id != "default" && (mode.id != "plan" || hasPlan) && !has(mode.id.c_str())) modes.push_back(mode);
+    for (ProviderModeInfo& mode : modes)
+        if (const auto same = std::ranges::find(shared, mode.id, &ProviderModeInfo::id); same != shared.end()) {
+            mode.name = same->name;
+            if (mode.description.empty()) mode.description = same->description;
+        }
+    const auto place = [](const ProviderModeInfo& mode) { return mode.id == "acceptEdits" ? 1 : mode.id == "auto" ? 2 : mode.id == "plan" ? 4 : NeverAsks(mode.id, mode.name, mode.description) ? 5 : 3; };
+    if (modes.size() > 1) std::ranges::stable_sort(modes.begin() + 1, modes.end(), {}, place); // the first one is the usual one of the agent
     if (GetSettings().On("agent.bypass") && !std::ranges::contains(modes, "bypassPermissions", &ProviderModeInfo::id)) modes.push_back({"bypassPermissions", "Bypass permissions", "Auto-approve all tool permission requests without prompting"});
     return modes;
 }

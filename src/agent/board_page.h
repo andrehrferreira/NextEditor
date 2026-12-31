@@ -1,5 +1,6 @@
 #pragma once
 #include "app/editor.h"
+#include <memory>
 #include <string>
 
 namespace next {
@@ -25,6 +26,8 @@ private:
 
     /// The item whose box is open.
     std::string m_open;
+    /// Taken away at the next frame, because this one still draws it.
+    std::shared_ptr<const BoardItem> m_removed;
     /// For the checks of the editor.
     std::string m_state;
 };

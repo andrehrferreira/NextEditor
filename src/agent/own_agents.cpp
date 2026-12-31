@@ -75,7 +75,8 @@ int RankOf(const std::string& mode) {
 std::string CeilingOf(const Conversation& agent, const Conversation& parent) {
     if (agent.own->readsOnly) return kPlan;
     const std::string& mode = parent.Mode();
-    const bool isKnown = agent.ProviderId() == parent.ProviderId() || mode == kPlan || mode == "acceptEdits" || mode == "bypassPermissions";
+    if (mode == "auto" && agent.HasOtherModel() && !parent.HasOtherModel()) return "acceptEdits"; // Claude Code has its Auto only for some models
+    const bool isKnown = agent.ProviderId() == parent.ProviderId() || mode == kPlan || mode == "acceptEdits" || mode == "auto" || mode == "bypassPermissions";
     return isKnown && !mode.empty() ? mode : "default";
 }
 
@@ -394,6 +395,13 @@ std::vector<OwnRow> OwnAgents::RowsOf(const App& app, const Conversation& parent
     return rows;
 }
 
+std::vector<Conversation*> OwnAgents::AskingOf(const App& app, const Conversation& parent) {
+    std::vector<Conversation*> asking = AgentsOf(app, parent);
+    std::erase_if(asking, [](const Conversation* agent) { return agent->Questions().empty(); });
+    std::ranges::stable_sort(asking, {}, [](const Conversation* agent) { return agent->own->asksSince > 0 ? agent->own->asksSince : FLT_MAX; }); // one of this frame has no time yet
+    return asking;
+}
+
 void OwnAgents::Update(App& app) {
     const auto& tabs = app.chat.Tabs();
     const auto most = static_cast<std::ptrdiff_t>(std::clamp(GetSettings().Number("agent.most-agents"), 1.0f, 8.0f));
@@ -406,6 +414,8 @@ void OwnAgents::Update(App& app) {
         OwnAgent& own = *agent.own;
         if (own.state == State::Works && !agent.Session().empty()) own.next.clear(); // from here on the session has it
         FollowMode(agent, *parent);
+        if (agent.Questions().empty()) own.asksSince = 0;
+        else if (own.asksSince == 0) own.asksSince = ImGui::GetTime();
         if (own.state == State::Works && own.readsOnly && agent.Mode() != kPlan) // its maker did not take the mode, and nothing else would hold it back
             End(agent, State::Failed, std::format("Its model did not go to the mode that only reads, but to \"{}\", so it was ended before it could change something. Start it without read_only, or do it yourself.", agent.Mode()));
         if (own.IsOver() && agent.IsWorking() && !agent.IsEnding()) own.state = State::Works, own.isDelivered = false, own.tries = 0, ++working; // the person wrote to it
@@ -420,6 +430,10 @@ Json OwnAgents::RulesFor(const Json& rules) {
     for (const Json& rule : rules)
         if (TextOf(rule, "type") != "setMode") kept.push_back(rule);
     return kept;
+}
+
+void OwnAgents::Follow(App& app, Conversation& agent) {
+    if (const Conversation* parent = FindById(app, agent.own->parent)) FollowMode(agent, *parent);
 }
 
 bool OwnAgents::OnlyPlans(App& app, const Conversation& agent) {

@@ -110,10 +110,14 @@ bool Row(int number, const std::string& text, const std::string& detail, bool is
 
 // ─── What it is about ───────────────────────────────────────────────────────
 
+std::string QuestionBox::KeyOf(const Conversation& tab) { return tab.Id() + "/" + tab.Questions().front().request; }
+
+bool QuestionBox::IsTooSoon() const { return !m_asker.empty() && ImGui::GetTime() - m_since <= kDeafFor; }
+
 void QuestionBox::Prepare(const App& app, const Conversation& tab) {
     const Question& question = tab.Questions().front();
-    if (m_shown == question.request) return;
-    m_shown = question.request, m_since = ImGui::GetTime(), m_isOnField = false, m_detailHeight = 0;
+    if (m_shown == KeyOf(tab)) return;
+    m_shown = KeyOf(tab), m_since = ImGui::GetTime(), m_isOnField = false, m_detailHeight = 0;
     m_previewShown = m_restsOn = -1, m_previewWidth = 0, m_hasMoved = m_isReading = false;
     m_title = m_link = m_folder = m_detail = m_warning = "";
     std::string language;
@@ -133,6 +137,7 @@ void QuestionBox::Prepare(const App& app, const Conversation& tab) {
         m_detail = TextOf(question.input, "description"), m_lines = LinesOf(TextOf(question.input, "command")), language = question.tool == "Bash" ? "bash" : "powershell";
     } else if (question.tool == "ExitPlanMode") {
         m_title = "Accept this plan?";
+        if (!m_asker.empty()) m_lines = LinesOf(TextOf(question.input, "plan")); // it is in the conversation of the agent, which is not here
     } else if (question.tool == "Read") {
         m_title = "Allow reading from ", m_link = FileOf(question.input), m_folder = look.note;
     } else if (IsOwnTool(question.tool)) {
@@ -166,8 +171,23 @@ void QuestionBox::Prepare(const App& app, const Conversation& tab) {
     m_choices.push_back({Choice::Kind::Tell, "", {}});
 }
 
+void QuestionBox::DrawAsker(const std::string& name, size_t more, float width) {
+    const std::string behind = more == 0 ? "" : std::format("{} more wait{}", more, more == 1 ? "s" : "");
+    PushText(nullptr, metric::kTinyText);
+    const float room = behind.empty() ? 0 : ImGui::CalcTextSize(behind.c_str()).x + Px(metric::kGap);
+    ImGui::PopFont();
+    const float left = ImGui::GetCursorPosX(), face = Px(14), line = ReadingLine();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    DrawFace(ImGui::GetWindowDrawList(), {at.x + face / 2, at.y + line / 2}, face, FaceOf(name));
+    ImGui::SetCursorPosX(left + face + Px(metric::kGap));
+    m_page.Draw({{.text = name, .tint = FaceOf(name).tint, .face = GetFonts().bold}, {.text = " asks", .tint = color::kMuted}}, width - room - face - Px(metric::kGap));
+    NameItem(name + " asks");
+    if (room > 0) ImGui::GetWindowDrawList()->AddText(GetFonts().body, TextPx(metric::kTinyText), {at.x + width - room + Px(metric::kGap), at.y + Px(2)}, color::kMuted, behind.c_str());
+    ImGui::SetCursorPosX(left);
+}
+
 void QuestionBox::DrawTitle(App& app, const Conversation& tab, float width) {
-    const float left = ImGui::GetCursorPosX(), counter = tab.Questions().size() > 1 ? Px(48) : 0;
+    const float left = ImGui::GetCursorPosX(), counter = m_asker.empty() && tab.Questions().size() > 1 ? Px(48) : 0;
     const std::string file = m_link.empty() ? "" : m_link.substr(m_link.find_last_of("/\\") == std::string::npos ? 0 : m_link.find_last_of("/\\") + 1);
     const std::string added = std::format("  +{}", CountOf(m_diff, DiffLine::Kind::Added)), removed = std::format("  -{}", CountOf(m_diff, DiffLine::Kind::Removed));
     std::vector<TextPiece> pieces = {{.text = m_title, .face = GetFonts().bold}};
@@ -175,16 +195,7 @@ void QuestionBox::DrawTitle(App& app, const Conversation& tab, float width) {
     if (!m_folder.empty()) pieces.push_back({.text = "  "}), pieces.push_back({.text = m_folder, .tint = color::kFaint, .size = metric::kSmallText});
     if (CountOf(m_diff, DiffLine::Kind::Added)) pieces.push_back({.text = added, .tint = color::kGreen, .size = metric::kSmallText});
     if (CountOf(m_diff, DiffLine::Kind::Removed)) pieces.push_back({.text = removed, .tint = color::kRed, .size = metric::kSmallText});
-    if (const ChatEntry* agent = tab.Lines().AgentOf(tab.Questions().front().id)) { // with many at work, the command alone does not say whose it is
-        const std::string name = AgentNameOf(agent->tool);
-        const float face = Px(14), line = ReadingLine();
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        DrawFace(ImGui::GetWindowDrawList(), {at.x + face / 2, at.y + line / 2}, face, FaceOf(name));
-        ImGui::SetCursorPosX(left + face + Px(metric::kGap));
-        m_page.Draw({{.text = name, .tint = FaceOf(name).tint, .face = GetFonts().bold}, {.text = " asks", .tint = color::kMuted}}, width - counter - face - Px(metric::kGap));
-        NameItem(name + " asks");
-        ImGui::SetCursorPosX(left);
-    }
+    if (const ChatEntry* agent = tab.Lines().AgentOf(tab.Questions().front().id)) DrawAsker(AgentNameOf(agent->tool), 0, width - counter); // with many at work, the command alone does not say whose it is
     const ImVec2 from = ImGui::GetCursorScreenPos();
     OpenLink(app, m_page.Draw(pieces, width - counter));
     if (counter > 0) {
@@ -230,7 +241,7 @@ bool QuestionBox::DrawTell(Question& question, int number, float width) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS); // the row shows that it has the keyboard
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, ImFloor((row - ImGui::GetFontSize()) / 2)));
-    if (isMarked && !m_isOnField && !m_isReading) ImGui::SetKeyboardFocusHere();
+    if (isMarked && !m_isOnField && !m_isReading && m_asker.empty()) ImGui::SetKeyboardFocusHere();
     const bool sends = ImGui::InputTextWithHint("##tell", question.tool == "AskUserQuestion" ? "Other..." : "Tell the agent what to do instead", &question.message, ImGuiInputTextFlags_EnterReturnsTrue);
     if (ImGui::IsItemActivated()) question.marked = number - 1;
     m_isOnField = ImGui::IsItemActive();
@@ -259,7 +270,7 @@ int QuestionBox::DrawChoices(Question& question, float width) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, Px(2)));
     for (int i = 0; i < count; ++i) {
         const Choice& choice = m_choices[static_cast<size_t>(i)];
-        if (choice.kind == Choice::Kind::Tell ? DrawTell(question, i + 1, width) : Row(i + 1, choice.text, "", question.marked == i, "", width)) pressed = i;
+        if (choice.kind == Choice::Kind::Tell ? DrawTell(question, i + 1, width) : Row(i + 1, choice.text, "", question.marked == i && m_asker.empty(), "", width)) pressed = i;
     }
     ImGui::PopStyleVar();
     return pressed;
@@ -272,7 +283,7 @@ void QuestionBox::DrawPermission(App& app, Conversation& tab, float width) {
     DrawDetail(width);
     ImGui::Dummy({0, Px(metric::kGap)});
     const int pressed = DrawChoices(question, width);
-    if (pressed < 0) return;
+    if (pressed < 0 || IsTooSoon()) return;
     const Choice& choice = m_choices[static_cast<size_t>(pressed)];
     if (choice.kind == Choice::Kind::Yes) tab.Allow(0, choice.rules, nullptr);
     else tab.Refuse(0, choice.kind == Choice::Kind::Tell ? question.message : "");
@@ -454,11 +465,12 @@ void QuestionBox::DrawAsked(Conversation& tab, float width) {
         sends |= TextButton(icon::kCheck, isOne ? "Send the answer" : "Send the answers", true);
         ImGui::EndDisabled();
     }
-    if (sends) tab.Allow(0, nullptr, AnswerOf(question, parts));
+    if (sends && !IsTooSoon()) tab.Allow(0, nullptr, AnswerOf(question, parts));
 }
 
-void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys) {
-    m_hasKeys = hasKeys && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys, std::optional<size_t> more) {
+    m_hasKeys = hasKeys && !more && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    m_asker = more && tab.own ? tab.own->name : "", m_more = more.value_or(0);
     m_previewState.clear();
     if (tab.Questions().empty()) return void(m_shown.clear());
     const bool isAsked = tab.Questions().front().tool == "AskUserQuestion";
@@ -471,11 +483,18 @@ void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys) {
     m_page.Begin();
     ImGui::SetCursorPos({left + padding, ImGui::GetCursorPosY() + padding});
     ImGui::BeginGroup();
+    ImGui::PushID(m_shown.c_str()); // what is written for one question does not go into the next
+    if (!m_asker.empty()) DrawAsker(m_asker, m_more, width - 2 * padding);
     if (isAsked) DrawAsked(tab, width - 2 * padding);
     else DrawPermission(app, tab, width - 2 * padding);
-    PushText(nullptr, metric::kTinyText);
-    Tinted("Esc to cancel", color::kFaint);
-    ImGui::PopFont();
+    if (m_asker.empty()) {
+        PushText(nullptr, metric::kTinyText);
+        Tinted("Esc to cancel", color::kFaint);
+        ImGui::PopFont();
+    } else if (TextButton(icon::kMessageSquare, "Open its conversation")) {
+        app.chat.Show(app.chat.IndexOf(tab));
+    }
+    ImGui::PopID();
     ImGui::EndGroup();
     m_page.End();
     const ImVec2 to{from.x + width, ImGui::GetItemRectMax().y + padding};
@@ -485,7 +504,7 @@ void QuestionBox::Draw(App& app, Conversation& tab, float width, bool hasKeys) {
     draw->ChannelsMerge();
     ImGui::SetCursorScreenPos({from.x, to.y});
     ImGui::Dummy({0, 0});
-    if (tab.Questions().empty() || tab.Questions().front().request != m_shown) return;
+    if (tab.Questions().empty() || KeyOf(tab) != m_shown) return;
     if (m_hasKeys && TakeKey(ImGuiKey_Escape)) tab.Refuse(0, "");
 }
 
@@ -496,7 +515,7 @@ std::string QuestionBox::State() const {
             change += (change.empty() ? "" : ",") + Quoted((line.kind == DiffLine::Kind::Added ? "+" : line.kind == DiffLine::Kind::Removed ? "-" : line.kind == DiffLine::Kind::Same ? " " : "") + line.text);
     if (!m_shown.empty())
         for (const Choice& choice : m_choices) text += (text.empty() ? "" : ",") + Quoted(choice.kind == Choice::Kind::Tell ? "..." : choice.text);
-    return "\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title) + ",\"agentFile\":" + Quoted(m_shown.empty() ? "" : m_link) + ",\"agentChange\":[" + change + "],\"agentPreview\":" + (m_previewState.empty() ? "null" : m_previewState);
+    return "\"agentAsker\":" + Quoted(m_shown.empty() ? "" : m_asker) + ",\"agentMore\":" + std::to_string(m_shown.empty() ? 0 : m_more) + ",\"agentHears\":" + std::string(!m_shown.empty() && ImGui::GetTime() - m_since > kDeafFor ? "true" : "false") + ",\"agentChoices\":[" + text + "],\"agentQuestion\":" + Quoted(m_shown.empty() ? "" : m_title) + ",\"agentFile\":" + Quoted(m_shown.empty() ? "" : m_link) + ",\"agentChange\":[" + change + "],\"agentPreview\":" + (m_previewState.empty() ? "null" : m_previewState);
 }
 
 } // namespace next

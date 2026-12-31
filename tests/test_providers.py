@@ -203,7 +203,7 @@ class MultiProviderTest(FolderTest):
 
     def test_another_mode_gives_codex_other_rights(self):
         show = ("run agent.focus", "wait 3", "type show_rights", SEND, ENDS)
-        state = self.codex(*show, *MODES, 'click "Read only"', "wait 5", *show)
+        state = self.codex(*show, *MODES, 'click "Plan"', "wait 5", *show)
         rights = [line for line in state["agentLines"] if "RIGHTS" in line]
         self.assertEqual(state["agentMode"], "plan")
         self.assertEqual(len(rights), 2, state["agentLines"])
@@ -212,14 +212,14 @@ class MultiProviderTest(FolderTest):
 
     def test_codex_leaves_the_mode_that_never_asks(self):
         show = ("run agent.focus", "wait 3", "type show_rights", SEND, ENDS)
-        state = self.codex(*MODES, 'click "Bypass permissions"', "wait 5", *show, *MODES, 'click "Ask before edits"', "wait 5", *show, extra=BYPASS)
+        state = self.codex(*MODES, 'click "Bypass permissions"', "wait 5", *show, *MODES, 'click "Default"', "wait 5", *show, extra=BYPASS)
         rights = [line for line in state["agentLines"] if "RIGHTS" in line]
         self.assertEqual(state["agentMode"], "default")
         self.assertIn("RIGHTS never dangerFullAccess", rights[0])
         self.assertIn("RIGHTS untrusted workspaceWrite", rights[1])
 
     def test_leaving_the_mode_that_never_asks_stops_the_work(self):
-        state = self.codex(*MODES, 'click "Bypass permissions"', "wait 5", "type go_slow", SEND, 'until "Codex works on it"', *MODES, 'click "Read only"', ENDS, extra=BYPASS)
+        state = self.codex(*MODES, 'click "Bypass permissions"', "wait 5", "type go_slow", SEND, 'until "Codex works on it"', *MODES, 'click "Plan"', ENDS, extra=BYPASS)
         self.assertEqual(state["agentMode"], "plan")
         self.assertTrue(any("worked without asking" in line for line in state["agentLines"]), state["agentLines"])
 
@@ -397,7 +397,7 @@ class MultiProviderTest(FolderTest):
         self.assertNotIn(lost, json.dumps(talk(LOOK)[len(other):]), "once is enough")
 
     def test_only_the_mode_that_looks_goes_along_to_another_agent(self):
-        for name, chosen, kept in (("Read only", "plan", "plan"), ("Auto", "auto", "default"), ("Bypass permissions", "bypassPermissions", "default")):
+        for name, chosen, kept in (("Plan", "plan", "plan"), ("Auto", "auto", "default"), ("Bypass permissions", "bypassPermissions", "default")):
             with self.subTest(name):
                 remove(self.store)
                 before, after = self.play(*OPEN, *self.to("Codex"), *MODES, f'click "{name}"', "wait 5", "type hello", SEND, ENDS, "state", *self.to("OpenCode"), "state",

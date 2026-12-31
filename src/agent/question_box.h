@@ -1,6 +1,7 @@
 #pragma once
 #include "agent/conversation.h"
 #include "agent/text_page.h"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,9 @@ class QuestionBox {
 public:
     /// Draws the first question that waits. Nothing is drawn when there is none.
     /// `hasKeys` is if the keyboard is in the panel, so that its keys answer.
-    void Draw(App& app, Conversation& tab, float width, bool hasKeys);
+    /// With `more` it is the one of an agent of the editor, over the field of the conversation that started it: only the mouse
+    /// answers, as the keys write the message. `more` is how many other questions wait behind it.
+    void Draw(App& app, Conversation& tab, float width, bool hasKeys, std::optional<size_t> more = {});
     /// The choices of now, for the checks.
     std::string State() const;
 
@@ -28,6 +31,11 @@ private:
     };
     /// Reads the question again when it is another one.
     void Prepare(const App& app, const Conversation& tab);
+    /// Two agents can number their questions in the same way.
+    static std::string KeyOf(const Conversation& tab);
+    /// A press that was on its way to something else does not answer a question that appeared under the mouse.
+    bool IsTooSoon() const;
+    void DrawAsker(const std::string& name, size_t more, float width);
     void DrawTitle(App& app, const Conversation& tab, float width);
     void DrawDetail(float width);
     /// Rows with a number, chosen by mouse, number or arrows. Returns the one that was pressed, or -1.
@@ -52,6 +60,9 @@ private:
     double m_since = 0;
     bool m_hasKeys = false;
     bool m_isOnField = false;
+    /// The agent of the editor that asks, over the field of another conversation. Empty for a question of the conversation itself.
+    std::string m_asker;
+    size_t m_more = 0;
 
     std::string m_title;
     std::string m_link;

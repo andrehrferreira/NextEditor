@@ -345,7 +345,7 @@ class Agent(threading.Thread):
         order, inner = self.order, f"toolu_{time.time_ns()}"
         first = {"id": f"msg_{self.task}_1", "input_tokens": 2, "cache_creation_input_tokens": 20954, "cache_read_input_tokens": order.get("context", 34956) - 20956, "output_tokens": 1230}  # one message in two parts
         tool, arguments = order.get("tool", "Bash"), order.get("input", {"command": "npm test", "description": "Runs the tests"})
-        self.message("assistant", [{"type": "text", "text": "I look first."}], **first)
+        self.message("assistant", [{"type": "text", "text": "I look first."}], **{**first, "output_tokens": 40})  # who sees all of the output has read both parts
         self.message("assistant", [{"type": "tool_use", "id": inner, "name": tool, "input": arguments}], **first)
         while order.get("asks") == "cut" and not self.claude.was_cut and not self.is_stopped.is_set():
             time.sleep(0.01)

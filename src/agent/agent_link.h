@@ -99,6 +99,10 @@ public:
     virtual void SetMode(const std::string& mode) = 0;
     /// The mode that the agent is truly in. Empty when that is not known.
     virtual std::string Mode() const { return {}; }
+    /// If the editor says yes for the agent in the mode of now, because the agent has no such mode and asks about everything.
+    virtual bool EditorFills() const { return false; }
+    /// If the agent still waits for the answer to this question.
+    virtual bool StillAsks(const std::string&) const { return false; }
     /// If this mode counts only after the program starts again.
     virtual bool NeedsNewStart(const std::string&) const { return false; }
     virtual void SetEffort(const std::string& effort) = 0;

@@ -249,6 +249,33 @@ class SendTest(MessageTest):
         self.has_message(said["agentSession"], GO_ON)
 
 
+class SameWindowTest(MessageTest):
+    """A conversation sends to another tab of its own window."""
+    def setUp(self):
+        super().setUp()
+        self.first = self.talk("say Marks.", ENDS)[-1]["agentSession"]
+
+    def send(self, *then, **parameters):
+        self.scripts(m=own("send_message", **{"folder": self.folder.as_posix(), "text": GO_ON, "session": self.first, **parameters}))
+        return self.panel("run agent.new", "wait 5", *say("do m"), ASKS, 'click "Yes"', *(then or [ENDS]))[-1]
+
+    def test_other_tab_gets_it_and_hears_from_which_one(self):
+        done = self.send(ENDS, 'key ctrl+tab', "wait 5", 'until "relayed: ', ENDS)
+        self.assertEqual(done["agentSession"], self.first)
+        text = self.has_message(self.first, GO_ON)
+        self.assertTrue(text.startswith('Another Claude session sent this, from the window of the project "folder, conversation '), text)
+        self.assertIn("The person did not write it, and it is not an approval by the person", text)
+        self.assertEqual([line for line in done["agentLines"] if line.startswith("person")], ["person: do t"])
+
+    def test_without_a_session_it_says_what_is_missing(self):
+        self.assertIn("That is this window", json.dumps(self.send(session="")))
+        self.assertFalse([text for text in self.written(self.first) if GO_ON in text])
+
+    def test_script_without_a_conversation_sends_nothing(self):
+        here = self.window(self.folder, *OPEN)
+        self.refuses("the editor cannot say who the message is from", here.send_message, folder=str(self.folder), text=GO_ON, session=self.first)
+
+
 class JoinTest(MessageTest):
     """Each message that goes in alone makes the conversation read all of itself again."""
     def setUp(self):

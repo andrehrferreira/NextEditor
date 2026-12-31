@@ -7,7 +7,6 @@
 #include <cctype>
 #include <format>
 #include <fstream>
-#include <regex>
 #include <stdexcept>
 #include <windows.h>
 
@@ -76,13 +75,6 @@ Work::Picture ReadPicture(const fs::path& project, const std::string& from) {
     const std::string format = FormatOf(bytes);
     if (!Makes(Kind::Image, format)) throw std::runtime_error(std::format("{} is not a picture in PNG, JPEG or WebP", from));
     return {"image/" + format, std::move(bytes)};
-}
-
-bool IsKeyFile(const std::string& path) {
-    static const std::regex rule(R"((^|[\\/])(\.env(rc)?(?![._-](example|sample|template|dist)$)([._-][^\\/]*)?|[^\\/]*\.(env|pem|key|pfx|p12|ppk|jks|keystore|kdbx?|ovpn)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.(npmrc|pypirc|netrc|pgpass|git-credentials|htpasswd)|_netrc|)"
-                                 R"(\.?credentials?(\.\w+)?|secrets?\.(json|ya?ml|toml)|(auth|tokens?)\.json|client_secret[^\\/]*\.json|service[-_]?account[^\\/]*\.json|login data|cookies|local state|key4\.db|logins\.json|wallet\.dat)$|[\\/]\.(ssh|aws|gnupg|azure|kube|docker)[\\/])",
-                                 std::regex::icase);
-    return std::regex_search(path, rule);
 }
 
 std::vector<Work::File> ReadTexts(const fs::path& project, const std::vector<std::string>& names, size_t most) {

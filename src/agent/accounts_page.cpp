@@ -1,5 +1,6 @@
 #include "agent/accounts_page.h"
 #include "agent/assistant.h"
+#include "agent/logo.h"
 #include "agent/model_menu.h"
 #include "app/app.h"
 #include "platform/files.h"
@@ -30,7 +31,6 @@ constexpr float kFirstHeight = 160;
 constexpr float kLogoTile = 34, kLogo = 20;
 /// The buttons above have only their icons in a panel that is narrower.
 constexpr float kNarrow = 360;
-constexpr ImU32 kClaudeTint = IM_COL32(217, 119, 87, 255);
 constexpr const char* kTerms = "https://www.anthropic.com/legal/consumer-terms";
 constexpr const char* kLimits = "https://code.claude.com/docs/en/legal-and-compliance";
 constexpr const char* kManyAccounts = "https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts";
@@ -67,12 +67,6 @@ std::string ReadText(int64_t time) {
 
 void AddLine(std::string& text, std::string_view line) {
     if (!line.empty()) text += (text.empty() ? "" : "\n") + std::string(line);
-}
-
-const char* LogoOf(std::string_view provider) {
-    constexpr std::pair<std::string_view, const char*> kLogos[] = {{"claude", icon::kLogoClaude}, {"kimi", icon::kLogoKimi}, {"codex", icon::kLogoOpenAi}, {"grok", icon::kLogoGrok}, {"antigravity", icon::kLogoAntigravity}, {"gemini", icon::kLogoGemini}, {"opencode", icon::kLogoOpenCode}};
-    const auto known = std::ranges::find(kLogos, provider, &std::pair<std::string_view, const char*>::first);
-    return known == std::end(kLogos) ? icon::kBot : known->second;
 }
 
 /// The logo in the middle of a dark tile.
@@ -394,7 +388,7 @@ void AccountsPage::DrawOne(App& app, Assistant& assistant, size_t index) {
     if (index >= assistant.shared.accounts.All().size()) return; // a card before this one took its account out of the list
     Account& account = *assistant.shared.accounts.All()[index];
     const bool isUsed = &account == &assistant.shared.accounts.InUse();
-    Head head{.logo = account.service.empty() ? icon::kLogoClaude : icon::kGlobe, .tint = account.service.empty() ? kClaudeTint : color::kText, .name = account.name, .isUsed = isUsed, .isOut = account.state == State::Out, .below = "", .about = ""};
+    Head head{.logo = account.service.empty() ? LogoOf("claude").sign : icon::kGlobe, .tint = account.service.empty() ? LogoOf("claude").tint : color::kText, .name = account.name, .isUsed = isUsed, .isOut = account.state == State::Out, .below = "", .about = ""};
     head.nameTint = !account.isOn && !isUsed ? color::kFaint : head.isOut ? color::kMuted : color::kText;
     std::string plan = account.plan;
     if (!plan.empty()) plan[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(plan[0])));
@@ -446,7 +440,7 @@ void AccountsPage::DrawNew(Assistant& assistant) {
     if (ImGui::IsWindowAppearing()) m_problem.clear();
     ImGui::PushItemFlag(ImGuiItemFlags_AutoClosePopups, false);
     for (const ProviderSpec& spec : shared.providers)
-        if (canAdd(spec) && MenuEntry(spec.name.c_str(), LogoOf(spec.id), nullptr, m_newOf == spec.id)) m_newOf = spec.id;
+        if (canAdd(spec) && MenuEntry(spec.name.c_str(), LogoOf(spec.id).sign, nullptr, m_newOf == spec.id)) m_newOf = spec.id;
     ImGui::PopItemFlag();
     ImGui::Separator();
     const FieldRow field;
@@ -484,7 +478,7 @@ bool AccountsPage::DrawMissing(App& app, Assistant& assistant, const ProviderSpe
         install.isRunning = false, looksAgain = true;
         install.problem = install.process.ExitCode() ? "npm could not install it. To see why, run this in a terminal: npm install -g " + package : name + " was not found after the installation";
     }
-    DrawHead({.logo = LogoOf(spec.id), .name = spec.name, .nameTint = color::kMuted, .below = name + " is not installed", .about = ""});
+    DrawHead({.logo = LogoOf(spec.id).sign, .name = spec.name, .nameTint = color::kMuted, .below = name + " is not installed", .about = ""});
     if (install.isRunning) app.host.Wake(), Wrapped("The installation works in the window that opened", color::kBlue);
     else if (npm.empty()) Wrapped("To install it, this computer needs Node.js, from nodejs.org", color::kGold);
     else if (!looksAgain && !install.problem.empty()) Wrapped(install.problem, color::kGold);
@@ -538,7 +532,7 @@ void AccountsPage::DrawProvider(App& app, Assistant& assistant, const ProviderSp
         if (usage->IsAsking()) app.host.Wake();
     }
 
-    Head head{.logo = LogoOf(spec.id), .name = account.id.empty() ? spec.name : account.name, .isUsed = isUsed, .isOut = isTold && login.Now() == State::Out, .below = "", .about = ""};
+    Head head{.logo = LogoOf(spec.id).sign, .name = account.id.empty() ? spec.name : account.name, .isUsed = isUsed, .isOut = isTold && login.Now() == State::Out, .below = "", .about = ""};
     if (head.isOut) head.nameTint = color::kMuted;
     head.below = usage && isIn && !usage->Plan().empty() ? usage->Plan() : isIn && IsOfPlan(spec.id) ? "Your plan" : isIn ? login.Text(spec) : account.folder.empty() ? "Default account" : "Account of its own";
     if (!account.id.empty()) head.below = spec.name + " \u00b7 " + head.below;

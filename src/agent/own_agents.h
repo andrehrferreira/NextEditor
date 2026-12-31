@@ -43,6 +43,8 @@ struct OwnAgent {
     std::string seenMode;
     /// Since when nothing goes on in it, by ImGui, 0 while something does.
     double quietSince = 0;
+    /// Since when it has a question for the person, by ImGui, 0 without one.
+    double asksSince = 0;
 };
 
 /// An agent of the editor as the panel shows those of the makers.
@@ -79,9 +81,13 @@ public:
 
     /// Those that work or wait for their turn, and then those that ended in the last `endedFor` seconds, the last one first.
     static std::vector<OwnRow> RowsOf(const App& app, const Conversation& parent, int64_t endedFor);
+    /// Those with a question for the person, the one that asked first in front, so that none takes the place of the one that is read.
+    static std::vector<Conversation*> AskingOf(const App& app, const Conversation& parent);
 
     /// Starts those whose turn it is, sees their end and gives the report to the parent. Once in each frame.
     static void Update(App& app);
+    /// Gives the agent at most what its parent may at this moment.
+    static void Follow(App& app, Conversation& agent);
     /// The rules of an answer without those that change the mode: a yes to an agent never gives it more than its parent has.
     static Json RulesFor(const Json& rules);
     /// If it is held to a plan, by its order or because its parent plans.
