@@ -9,12 +9,12 @@ import subprocess
 import unittest
 
 from editor import remove
-from test_links import FLAGS, LIBS
+from test_links import FLAGS
 from test_rulebook import ROOT, zig
 
 PLACE = ROOT / f"zig-out/tests/safe-{os.getpid()}"
 PROBE, PROJECT, OUTSIDE = PLACE / "probe.exe", PLACE / "project", PLACE / "outside"
-SOURCES = ["tests/safe_probe.cpp", "src/agent/safe_yes.cpp", *(f"src/platform/{name}.cpp" for name in ("files", "json_text", "key_files"))]
+SOURCES = ["tests/safe_probe.cpp", "src/agent/safe_yes.cpp", *(f"src/platform/{name}.cpp" for name in ("files" if os.name == "nt" else "files_linux", "json_text", "key_files"))]
 
 YES = """
 git status
@@ -155,12 +155,15 @@ class TestSafeYes(unittest.TestCase):
         for name in ("src/a.cpp", ".env", "keys/.env", "server.pem", "tools/make.py", "tools/make.js"):
             (PROJECT / name).write_text("KEY=1\n")
         (OUTSIDE / "a.txt").write_text("x")
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(PROJECT / "link"), str(OUTSIDE)], check=True, capture_output=True)
-        subprocess.run([zig(), "c++", *FLAGS, *SOURCES, *LIBS, "-o", PROBE], cwd=ROOT, check=True)
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(PROJECT / "link"), str(OUTSIDE)], check=True, capture_output=True)
+        else:
+            os.symlink(OUTSIDE, PROJECT / "link")
+        subprocess.run([zig(), "c++", *SOURCES, *FLAGS, "-o", PROBE], cwd=ROOT, check=True)
 
     @classmethod
     def tearDownClass(cls):
-        os.rmdir(PROJECT / "link")  # only the link, and not what it leads to
+        (os.rmdir if os.name == "nt" else os.unlink)(PROJECT / "link")  # only the link, and not what it leads to
         remove(PLACE)
 
     def check(self, wanted, uses):

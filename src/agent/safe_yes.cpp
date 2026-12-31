@@ -54,8 +54,9 @@ bool IsProtected(const fs::path& relative) {
 Place PlaceOf(const fs::path& folder, const fs::path& from, std::string text) {
     Place place;
     if (text.starts_with("file:") || text.starts_with('~') || text.find_first_of("\r\n\t*?\"<>|") != std::string::npos) return place;
-    if (text.size() > 2 && text[0] == '/' && std::isalpha(static_cast<unsigned char>(text[1])) && text[2] == '/') text = std::string(1, text[1]) + ":" + text.substr(2); // of Git Bash
-    if (const size_t colon = text.rfind(':'); colon != std::string::npos && (colon != 1 || text.size() < 3 || (text[2] != '/' && text[2] != '\\'))) return place; // a stream of a file, or a drive of PowerShell such as "env:"
+    if (text.size() > 2 && text[0] == '/' && std::isalpha(static_cast<unsigned char>(text[1])) && text[2] == '/')
+        if (const std::string drive = std::string(1, text[1]) + ":" + text.substr(2); PathFrom(drive).is_absolute()) text = drive; // of Git Bash, and a plain folder where there are no drives
+    if (const size_t colon = text.rfind(':'); colon != std::string::npos && (colon != 1 || text.size() < 3 || (text[2] != '/' && text[2] != '\\') || !PathFrom(text).is_absolute())) return place; // a stream of a file, or a drive of PowerShell such as "env:"
     std::error_code problem;
     const fs::path root = fs::weakly_canonical(folder, problem);
     if (problem || root.empty()) return place;
