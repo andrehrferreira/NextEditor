@@ -69,6 +69,7 @@ const Setting& SettingNamed(const std::string& id) {
     if (id.starts_with("agent.") || id.starts_with("remote.") || id.starts_with("assistant.")) throw std::runtime_error("Only the person changes " + id + ", because it says what agents may do");
     if (id.starts_with("storage.")) throw std::runtime_error("Only the person changes " + id + ", because it says where files are moved to");
     if (id.starts_with("team.")) throw std::runtime_error("Only the person changes " + id + ", because it says who reaches this computer");
+    if (id.starts_with("phone.")) throw std::runtime_error("Only the person changes " + id + ", because it says who sees and answers the agents");
     if (id == "terminal.shell") throw std::runtime_error("Only the person chooses the program of the terminal");
     if (id == "code.cpp-server" || id == "code.python-server") throw std::runtime_error("Only the person chooses the program of a language server");
     return *setting;

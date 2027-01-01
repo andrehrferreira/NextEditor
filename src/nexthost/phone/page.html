@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#181818">
+<title>NextEditor</title>
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<p id="offline" role="status" hidden></p>
+
+<main id="pair" hidden>
+    <form id="pair-form">
+        <h1>Connect this phone</h1>
+        <p>In NextEditor on your computer, run the command <b>Phone: Connect</b> and press <b>New code</b>. Write the code here.</p>
+        <label for="code">Code</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000" required>
+        <button class="primary">Connect</button>
+        <p id="pair-wait" role="status"></p>
+        <p id="pair-problem" class="problem" role="alert"></p>
+    </form>
+</main>
+
+<div id="app" hidden>
+    <nav id="list" aria-label="Open editors">
+        <header>
+            <h1 id="computer">NextEditor</h1>
+            <p id="summary"></p>
+        </header>
+        <div id="windows"></div>
+        <button id="leave" class="quiet">Disconnect this phone</button>
+    </nav>
+    <main id="talk" hidden>
+        <header>
+            <button id="back" class="quiet" aria-label="Back to the editors">‹</button>
+            <div>
+                <h2 id="title"></h2>
+                <p id="where"></p>
+            </div>
+        </header>
+        <div id="agents" role="tablist" aria-label="Who to look at"></div>
+        <div id="lines" tabindex="0" aria-label="What was said and done"></div>
+        <section id="question" aria-live="polite" hidden></section>
+        <form id="say">
+            <textarea id="words" rows="1" aria-label="Message" placeholder="Write to Claude"></textarea>
+            <button class="primary" aria-label="Send">Send</button>
+        </form>
+        <p id="problem" class="problem" role="alert" hidden></p>
+    </main>
+    <p id="nothing">Choose a conversation</p>
+</div>
+</body>
+</html>

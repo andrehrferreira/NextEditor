@@ -255,6 +255,7 @@ std::vector<Command> BuildCommands() {
         {"terminal.find", "Terminal: Find", icon::kSearch, 0, FindInTerminal, [](const App&) { return HasTerminal(); }, {}},
         {"terminal.clear", "Terminal: Clear", icon::kEraser, 0, ClearTerminal, [](const App&) { return HasTerminal(); }, {}},
         {"terminal.kill", "Terminal: Kill Terminal", icon::kTrash2, 0, KillTerminal, [](const App&) { return HasTerminal(); }, {}},
+        {"phone.connect", "Phone: Connect...", icon::kPlug, 0, [](App& app) { app.phone.Show(); }, {}, {}},
         {"container.open", "Container: New Terminal in the Container", icon::kBox, 0, [](App& app) { app.containers.Open(app); }, [](const App& app) { return app.containers.HasFile(app); }, {}},
         {"container.ports", "Container: Ports...", icon::kPlug, 0, [](App& app) { app.containers.ShowPorts(app); }, [](const App& app) { return app.containers.HasFile(app); }, {}},
         {"container.rebuild", "Container: Rebuild...", icon::kHammer, 0, [](App& app) { app.containers.Ask(app, ContainerDeed::Rebuild); }, [](const App& app) { return app.containers.HasFile(app); }, {}},

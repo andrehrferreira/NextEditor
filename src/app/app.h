@@ -10,6 +10,7 @@
 #include "git/ssh_vault.h"
 #include "lsp/language_servers.h"
 #include "mods/mods.h"
+#include "phone_page/phone_link.h"
 #include "platform/crash_report.h"
 #include "platform/later.h"
 #include "platform/log_level.h"
@@ -367,6 +368,8 @@ public:
     Supervisor supervisor;
     /// The command "next" and the menu of the Explorer, while Windows has neither.
     RegisterOffer registerOffer;
+    /// Where the person connects a phone, to see and answer the agents there.
+    PhoneLink phone;
     /// Newer builds of the editor, and the restart into them.
     Updates updates;
     /// The folders of caches of a project, in Settings.

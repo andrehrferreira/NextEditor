@@ -41,6 +41,7 @@ Built in part, and off to begin with: the host with the windows, the events and 
 ```
 nexthost.exe, one for the user ◄── every nexteditor.exe
   ├── state of the windows, events, keys, jobs
+  ├── 127.0.0.1, the page for the phone (specs/phone.md) ◄── Tailscale of this computer ◄── the phone
   ├── claude (the assistant)
   ├── nexteditor.exe --bar
   └── nextvoice.exe

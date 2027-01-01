@@ -405,7 +405,7 @@ void Timeline::TakePerson(const Json& message, const Json& whole) {
     }
     const std::string all = AllText(content);
     const auto relay = [&](std::string from) { AddRelayed(all, id, std::move(from)); };
-    if (all.starts_with(kFromBar)) return relay("");
+    if (all.starts_with(kFromBar) || all.starts_with(kFromPhone)) return relay("");
     if (std::string from = SenderOf(message, all); !from.empty()) {
         // "Task" does not say which one, and with many agents each answer would look the same.
         const ChatEntry* agent = from == "Task" ? FindTool(BegunBy(Between(all.substr(0, all.find("<result>")), "tool-use-id"))) : nullptr;

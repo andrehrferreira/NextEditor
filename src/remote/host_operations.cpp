@@ -5,6 +5,7 @@
 #include "platform/files.h"
 #include "platform/host.h"
 #include "platform/process.h"
+#include "remote/host_asks.h"
 #include "remote/host_link.h"
 #include "remote/operations.h"
 #include "update/update.h"
@@ -17,18 +18,14 @@
 namespace next {
 namespace {
 
-constexpr size_t kAnswerInReport = 300, kLongestAnswer = 4000, kLongestDetail = 2000;
+constexpr size_t kAnswerInReport = 300, kLongestAnswer = 4000;
+/// Of what a question is about, in the report.
+constexpr size_t kLongestDetail = 2000;
 constexpr const char *kPermission = "permission", *kPlan = "plan", *kChoice = "choice";
 
 int64_t Seconds() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
 bool IsInsideLetter(char byte) { return (static_cast<unsigned char>(byte) & 0xC0) == 0x80; }
-/// The first bytes of a text, without half of a letter at the end.
-std::string Start(std::string text, size_t most) {
-    if (text.size() <= most) return text;
-    while (most && IsInsideLetter(text[most])) --most;
-    return text.substr(0, most) + "…";
-}
 std::string End(const std::string& text, size_t most) {
     if (text.size() <= most) return text;
     size_t from = text.size() - most;
@@ -83,7 +80,16 @@ std::vector<std::string> ChoicesOf(const Question& question) {
     return choices;
 }
 
-Json Describe(const App& app, const Question& question) {
+} // namespace
+
+std::string Start(std::string text, size_t most) {
+    if (text.size() <= most) return text;
+    while (most && IsInsideLetter(text[most])) --most;
+    return text.substr(0, most) + "…";
+}
+
+Json DescribeQuestion(const App& app, const Conversation& tab, size_t longest) {
+    const Question& question = tab.Questions().front();
     const bool isAsked = question.tool == "AskUserQuestion", isPlan = question.tool == "ExitPlanMode";
     const AgentUse words = DescribeUse(app, question.tool, question.input);
     std::string title = words.title.empty() ? question.tool : words.title, detail;
@@ -96,8 +102,11 @@ Json Describe(const App& app, const Question& question) {
         for (const std::string& line : words.lines) detail += (detail.empty() ? "" : "\n") + line;
     }
     // Nobody says yes by voice to what they do not see whole.
-    const bool isRisky = IsRisky(app, question, words) || (!isPlan && detail.size() > kLongestDetail);
-    return {{"id", question.Handle()}, {"kind", isAsked ? kChoice : isPlan ? kPlan : kPermission}, {"title", title}, {"detail", Start(detail, kLongestDetail)}, {"choices", ChoicesOf(question)}, {"isRisky", isRisky}};
+    const bool isWhole = detail.size() <= longest;
+    const bool isRisky = IsRisky(app, question, words) || (!isPlan && !isWhole);
+    Json json = {{"id", question.Handle()}, {"kind", isAsked ? kChoice : isPlan ? kPlan : kPermission}, {"title", title}, {"detail", Start(detail, longest)}, {"choices", ChoicesOf(question)}, {"isRisky", isRisky}, {"isWhole", isWhole}};
+    if (const ChatEntry* agent = tab.Lines().AgentOf(question.id)) json["agent"] = AgentNameOf(agent->tool), json["agentTool"] = agent->tool.id;
+    return json;
 }
 
 // ─── What the host asks ─────────────────────────────────────────────────────
@@ -106,7 +115,6 @@ void CheckHost(const App& app, const RemoteCall& call) {
     if (!call.process || call.process != app.link.Process()) throw std::runtime_error("Only the host of the editor asks for this");
 }
 
-/// The conversation of a session, or the active one without a name of a session. Throws when it is not open.
 Conversation& Asked(App& app, const RemoteCall& call) {
     CheckHost(app, call);
     const std::string session = call.Get<std::string>("session", "");
@@ -115,6 +123,8 @@ Conversation& Asked(App& app, const RemoteCall& call) {
         if (tab->Session() == session) return *tab;
     throw std::runtime_error("No open conversation here has the session " + session);
 }
+
+namespace {
 
 std::optional<Json> AnswerQuestion(App& app, RemoteCall& call) {
     Conversation& tab = Asked(app, call);
@@ -156,18 +166,18 @@ std::optional<Json> ComeForward(App& app, RemoteCall& call) {
 
 std::optional<Json> TakeOrder(App& app, RemoteCall& call) {
     Conversation& tab = Asked(app, call);
-    CarriedOrder order{.words = "", .note = call.Get<std::string>("note", ""), .isConfirmed = call.Get<bool>("isConfirmed", false)};
+    CarriedOrder order{.words = "", .note = call.Get<std::string>("note", ""), .isConfirmed = call.Get<bool>("isConfirmed", false), .isFromPhone = call.Get<bool>("isFromPhone", false)};
     for (const Json& each : call.Get<Json>("sentences", Json::array())) order.words += (order.words.empty() ? "" : "\n") + TextOf(each, "text");
     if (order.words.find_first_not_of(" \t\r\n") == std::string::npos) throw std::runtime_error("The order has no words of the person");
     Json taken = app.chat.TakeOrder(app, tab, order);
-    app.Log(LogLevel::Info, "Host", "The person sent an order to a conversation from the bar of the assistant");
+    app.Log(LogLevel::Info, "Host", order.isFromPhone ? "The person wrote to a conversation from the phone" : "The person sent an order to a conversation from the bar of the assistant");
     return taken;
 }
 
 std::optional<Json> TakePress(App& app, RemoteCall& call) {
     CheckHost(app, call);
     const std::string press = call.Get<std::string>("press", "");
-    return Json{{"isPressed", app.keyImport.TakePress(press) || app.programAccess.TakePress(press) || app.ownScript.TakePress(press) || app.weekLimit.TakePress(press) || app.team.TakePress(press)}};
+    return Json{{"isPressed", app.keyImport.TakePress(press) || app.programAccess.TakePress(press) || app.ownScript.TakePress(press) || app.weekLimit.TakePress(press) || app.team.TakePress(press) || app.phone.TakePress(press)}};
 }
 
 } // namespace
@@ -192,7 +202,7 @@ Json HostLink::ReportOf(App& app) {
             each["agents"].push_back({{"task", agent.name}, {"model", entry ? TextOf(entry->tool.input, "model") : ""}, {"since", agent.started}});
         }
         if (const ChatEntry* answer = tab.IsWorking() ? nullptr : LastAnswer(tab)) each["answer"] = Start(answer->text, kAnswerInReport);
-        if (!tab.Questions().empty()) each["question"] = next::Describe(app, tab.Questions().front());
+        if (!tab.Questions().empty()) each["question"] = DescribeQuestion(app, tab, kLongestDetail);
         conversations.push_back(std::move(each));
     }
     m_since = std::move(since);
@@ -210,8 +220,8 @@ std::vector<RemoteOperation> HostOperations() {
         {"last_answer", "The end of the last answer of a conversation.", R"({"session": {"type": "string"}, "letters": {"type": "integer"}})", {}, RemoteEffect::Reads, GiveLastAnswer, true},
         {"come_forward", "Brings this window to the front, with the conversation.", R"({"session": {"type": "string"}})", {}, RemoteEffect::Reads, ComeForward, true},
         {"take_order", "What the person said to the assistant for a conversation, word for word.",
-         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
-        {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week or to change the team. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
+         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
+        {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week, to change the team or to connect a phone. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
     };
 }
 

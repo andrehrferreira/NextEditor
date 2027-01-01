@@ -753,6 +753,7 @@ void DrawWorkbench(App& app) {
     DrawCrashNotice(app);
     DrawGuardNotice(app);
     app.registerOffer.DrawQuestion(app);
+    app.phone.Draw(app);
     app.mods.EndFrame(app);
 }
 

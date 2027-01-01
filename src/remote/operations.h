@@ -75,6 +75,7 @@ std::vector<RemoteOperation> SettingOperations();
 std::vector<RemoteOperation> WindowOperations();
 std::vector<RemoteOperation> MessageOperations();
 std::vector<RemoteOperation> HostOperations();
+std::vector<RemoteOperation> PhoneOperations();
 std::vector<RemoteOperation> PushOperations();
 std::vector<RemoteOperation> ReportOperations();
 std::vector<RemoteOperation> BoardOperations();
