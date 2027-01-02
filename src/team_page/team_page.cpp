@@ -222,6 +222,9 @@ void TeamPage::DrawMember(App& app, const Json& board) {
     Title(app.team.projects.Title());
     app.team.projects.Draw(app);
     m_lines.insert(m_lines.end(), app.team.projects.shown.begin(), app.team.projects.shown.end());
+    Title(app.team.lending.services.Title());
+    app.team.lending.DrawServices(app);
+    m_lines.insert(m_lines.end(), app.team.lending.services.shown.begin(), app.team.lending.services.shown.end());
     Title(app.team.lending.Title());
     app.team.lending.Draw(app);
     m_lines.insert(m_lines.end(), app.team.lending.shown.begin(), app.team.lending.shown.end());

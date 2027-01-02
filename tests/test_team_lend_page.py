@@ -206,7 +206,7 @@ class HistoryTest(LendPageTest):
 
     def test_a_long_history(self):
         uses = {"": {"lines": [line(LONG, LONG_PC)] * 25, "sums": [{"person": "bia", "name": LONG, "day": 12, "week": 1234, "month": 12345}]}}
-        few = self.page(*self.OPENED, own=mine(), uses=uses, see="History of this PC", **NARROW)
+        few = self.page('move "Share another folder..."', "wheel -4", "wait 20", *self.OPENED, own=mine(), uses=uses, see="History of this PC", **NARROW)
         self.assertEqual(few.count(f"{LONG}, on {LONG_PC}"), 20)
         many = self.page(*self.OPENED, *END, "wait 5", OPEN, "wait 5", 'click "Show all 25"', "wait 10", own=mine(), uses=uses, see="History of this PC")
         self.assertEqual(many.count(f"{LONG}, on {LONG_PC}"), 25)

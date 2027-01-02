@@ -5,6 +5,7 @@ With NEXTEDITOR_PICTURES=folder each step of the story leaves a picture of both 
 
     NEXTLINK=<nextlink.exe> NEXTDOOR=<nextdoor.exe> IROH_RELAY=<iroh-relay.exe> python scripts/test.py team_mouse
 """
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -18,10 +19,11 @@ import time
 import unittest
 
 from editor import HIDDEN, LOST, PROGRAM, nexteditor, wait_until
-from fake_services import glb
+from fake_services import FakeService, glb, picture, png
 from host import HostLine, HostTest, is_open
 from team import Door, Relay, programs
 from test_own_script import STAND_IN
+from test_services import new_key
 from test_team_assets_view import ANSWERED
 from test_team_lend import HERE, WORDS
 from test_team_net import setUpModule  # noqa: F401 (skips this module too)
@@ -34,6 +36,28 @@ IGNORED = "# NextEditor assets: shared by the network of the team\n*.png\n*.wav\
 SETTLED = ("wait 10", OPEN, "wait 10")
 ASSETS = "click 26 234"  # the button at the left, whose only name is its icon
 FILES = "click 26 66"  # the first one there
+SERVICES = ("run tools.services", "wait 20", *SETTLED)
+LENT = "image GPT of " + RUI
+# The true nextlink, with each word between it and the host kept in two files beside this.
+HEARS = """import os, subprocess, sys, threading
+from pathlib import Path
+
+run = subprocess.Popen([{link!r}, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def passes(source, into, name):
+    with open(Path(__file__).with_name(name), "ab", 0) as kept:
+        while said := os.read(source.fileno(), 65536):
+            kept.write(said)
+            into.write(said)
+            into.flush()
+    into.close()
+
+
+threading.Thread(target=passes, args=(sys.stdin.buffer, run.stdin, "from-host.txt"), daemon=True).start()
+passes(run.stdout, sys.stdout.buffer, "to-host.txt")
+os._exit(run.wait())
+"""
 TEAM = ('click "Tools"', *SETTLED, 'click "Team"')
 
 
@@ -48,6 +72,7 @@ class Person:
         (self.store / "settings.json").write_text(json.dumps({"host.enabled": True, "team.enabled": True}), encoding="utf-8")
         self.window, self.count = None, 0
         self.host_words = ""  # what a story adds to the command of the host
+        self.link = programs()["NEXTLINK"]
         test.addCleanup(self.end_host)
 
     def open(self, folder=None):
@@ -56,7 +81,7 @@ class Person:
         self.count += 1
         self.steps, self.printed = self.room / f"steps-{self.count}.txt", []
         self.steps.write_bytes(b"")
-        host = f"--hidden --owner {os.getpid()} --idle 60 --nextlink {programs()['NEXTLINK']} --team-relay {self.test.relay.url} --team-rest 0.5 --team-bin {self.bin}{self.host_words}"
+        host = f"--hidden --owner {os.getpid()} --idle 60 --nextlink {self.link} --team-relay {self.test.relay.url} --team-rest 0.5 --team-bin {self.bin}{self.host_words}"
         line = [str(PROGRAM), str(folder) if folder else "--empty", *HIDDEN, "--size", "1280x900", "--settings", str(self.store), "--accounts", str(self.room / "person"),
                 "--host", host, "--step", f"follow {self.steps}"]
         self.window = subprocess.Popen(line, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
@@ -243,6 +268,74 @@ class MouseTest(HostTest):
         self.assertEqual((bia.game / "door.glb").read_bytes(), glb())
         self.assertEqual((tools / "words.seen").read_text(encoding="utf-8"), WORDS)
         self.history_has_both(rui, his_pc)
+
+    def test_a_picture_with_the_key_of_a_colleague(self):
+        """Rui types his key and lends its service on the page, her session gets a picture of it, and he takes it away. The key stays on his PC."""
+        rui, bia = Person(self, "rui"), Person(self, "bia")
+        service, key = FakeService(self), new_key()
+        service.answers = [picture(png(33))]
+        for person, fakes in ((rui, {"openai": service.address}), (bia, {})):
+            store = person.store / "host/services"
+            store.mkdir(parents=True)
+            (store / "stand-ins.json").write_text(json.dumps(fakes), encoding="utf-8")
+        bia.link = bia.room / "hears/nextlink.py"
+        bia.link.parent.mkdir()
+        bia.link.write_text(HEARS.format(link=str(programs()["NEXTLINK"])), encoding="utf-8")
+        self.lets_her_in(rui, bia, self.makes_the_network(rui))
+        self.opens_her_project(bia)
+
+        rui.do(*SERVICES, 'click "Type the key"', *SETTLED, f"type {key}", "wait 5", 'click "Keep"', 'until "hasKey":true', *SETTLED)
+        self.picture("key-0-typed", rui)
+        rui.do("run tools.team", *SETTLED, "see Lend...", *SETTLED, 'click "Lend..."', *SETTLED)
+        self.picture("key-1-form", rui)
+        rui.do('click "Lend"', *PAGE_ANSWERED)
+        self.sees(rui, "0 of 20 pictures today, 0 of 60 this week")
+        bia.do(*SERVICES)
+        self.assertEqual(self.lent_to(bia, lambda lent: LENT in lent)[LENT], {"state": "Ready", "left": "0 of 20 today, 0 of 60 this week"})
+        self.picture("key-2-lent", rui, bia)
+
+        session = self.session(bia)
+        made = session.call("generate_image", to="door.png", prompt=WORDS)
+        self.assertEqual((made["state"], made["files"], made["service"]), ("done", ["door.png"], f"GPT of {RUI}"), made)
+        self.assertIn(f"Made by GPT of {RUI}", made["note"])
+        self.assertEqual((bia.game / "door.png").read_bytes(), png(33))
+        self.assertEqual(service.keys(), [f"Bearer {key}"])
+        self.lent_to(bia, lambda lent: lent[LENT]["left"] == "1 of 20 today, 1 of 60 this week")
+        self.sees(rui, "1 of 20 pictures today, 1 of 60 this week")
+        self.picture("key-3-made", rui, bia)
+        bia.do("run tools.team", *SETTLED)
+        for person, title in ((rui, "History of your services"), (bia, "What you used")):
+            person.do("see History...", *SETTLED, 'click "History..."', 'until "past":"known"', *SETTLED)
+            lines = person.do("wait 5")["team"]["lines"]
+            lines = lines[lines.index(title):]
+            self.assertEqual([len([line for line in lines if line.startswith(words)]) for words in (f"{BIA}, on ", "1 picture", "made")], [1, 1, 1], lines)
+            self.assertNotIn(WORDS, json.dumps(lines))
+        self.picture("key-4-history", rui, bia)
+
+        bia.do(*SERVICES)
+        rui.do('click "Back"', *SETTLED, "see Change what they get of GPT, pictures", *SETTLED, 'click "Change what they get of GPT, pictures"', *SETTLED, 'click "Stop lending"', *PAGE_ANSWERED)
+        self.lent_to(bia, lambda lent: LENT not in lent, 5)
+        self.picture("key-5-taken-away", rui, bia)
+        with self.assertRaises(nexteditor.EditorError) as raised:
+            session.call("generate_image", to="other.png", prompt=WORDS)
+        self.assertNotIn("Rui", str(raised.exception))
+        self.assertEqual(len(service.asked), 1)
+        self.never_there(bia, key)
+
+    def lent_to(self, person, done, seconds=40):
+        """What the page AI Services says of the services of others, when it is so."""
+        return person.until("lentServices", done, seconds)
+
+    def never_there(self, person, key):
+        """Neither in a file of that person, nor in a word that their host and the network said."""
+        said = json.dumps(person.printed)
+        person.close()
+        person.end_host()
+        files = {file: file.read_bytes() for file in person.room.rglob("*") if file.is_file()}
+        self.assertTrue(files[person.link.with_name("to-host.txt")] and files[person.link.with_name("from-host.txt")])
+        for form in (key.encode(), key.encode("utf-16-le"), key[3:27].encode(), key.encode().hex().encode(), base64.b64encode(key.encode())):
+            self.assertEqual([file for file, data in files.items() if form in data], [])
+            self.assertNotIn(form, said.encode())
 
     def stop_runs(self, runs):
         """Nothing that a test left goes on after it."""

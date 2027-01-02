@@ -7,7 +7,6 @@
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <format>
 
 namespace next {
@@ -17,21 +16,6 @@ namespace {
 constexpr double kSeen = 1, kPastSeen = 10;
 /// What a person gets when nobody chose yet, in minutes, and the most that the host takes.
 constexpr int kDay = 60, kWeek = 180, kMostDay = 24 * 60, kMostWeek = 7 * kMostDay;
-constexpr size_t kFirstLines = 20;
-/// Less room than this for the texts beside a button, and the button goes under them.
-constexpr float kLeastText = 220;
-/// Narrower than this a line of the history stands in two.
-constexpr float kTable = 640;
-
-/// "18:40", with the day when it is not today.
-std::string WhenText(int64_t time) {
-    const std::time_t seconds = time, now = std::time(nullptr);
-    std::tm then{}, today{};
-    localtime_s(&then, &seconds), localtime_s(&today, &now);
-    char text[32] = {};
-    std::strftime(text, sizeof text, then.tm_yday == today.tm_yday && then.tm_year == today.tm_year ? "%H:%M" : "%Y-%m-%d %H:%M", &then);
-    return text;
-}
 
 std::string MinutesText(double minutes) {
     if (minutes <= 0) return "0 minutes"; // it never began, or ended after some seconds
@@ -42,17 +26,6 @@ std::string MinutesText(double minutes) {
 
 /// Of what was used, so that what is left is never said too large.
 long long Up(double minutes) { return static_cast<long long>(std::ceil(minutes)); }
-
-std::string EndText(const std::string& end, bool isMine) {
-    if (end == "made") return "made";
-    if (end == "failed") return "failed";
-    if (end == "by-time") return "took too long";
-    if (end == "stopped") return isMine ? "stopped on this PC" : "stopped on that PC";
-    if (end == "given-up") return "given up";
-    if (end == "refused") return "refused";
-    if (end == "taken-out") return "left the team";
-    return "cut off";
-}
 
 /// Whole minutes that somebody typed, -1 when it is something else.
 int MinutesIn(const std::string& text) {
@@ -66,40 +39,14 @@ int MinutesIn(const std::string& text) {
     return minutes;
 }
 
-bool IsMe(const App& app, const std::string& id) {
-    return std::ranges::any_of(app.team.Board().value("people", Json::array()), [&](const Json& each) { return each["person"] == id && each.value("isMe", false); });
+/// What `mine` has of services, whole also when the host of an older version says nothing of them.
+Json ServicesOf(const Json& mine) {
+    Json services = {{"all", Json::array()}, {"people", Json::array()}, {"now", Json::array()}};
+    services.update(mine.value("services", Json::object()));
+    return services;
 }
 
 } // namespace
-
-void TeamLending::Line(const std::string& text, ImU32 tint) {
-    shown.push_back(text);
-    ImGui::PushStyleColor(ImGuiCol_Text, tint);
-    ImGui::TextWrapped("%s", text.c_str());
-    ImGui::PopStyleColor();
-}
-
-void TeamLending::Heading(const char* text) {
-    ImGui::Spacing();
-    Line(text, color::kMuted);
-    ImGui::Separator();
-}
-
-bool TeamLending::Row(const std::string& name, const std::string& text, ImU32 tint, const char* image, const char* button, bool isOn) {
-    const float from = ImGui::GetCursorPosX(), width = ImGui::GetContentRegionAvail().x, right = TextButtonWidth(image, button), left = width - right - Px(metric::kMargin);
-    const bool isBeside = left >= Px(kLeastText);
-    ImGui::BeginGroup();
-    ImGui::PushTextWrapPos(from + (isBeside ? left : width));
-    Line(name, color::kText);
-    Line(text, tint);
-    ImGui::PopTextWrapPos();
-    ImGui::EndGroup();
-    if (isBeside) ImGui::SameLine(from + width - right);
-    ImGui::BeginDisabled(!isOn);
-    const bool isPressed = TextButton(image, button);
-    ImGui::EndDisabled();
-    return isPressed;
-}
 
 std::string TeamLending::Sign() const {
     std::string sign = m_past ? "past " + m_past->pc + std::to_string(m_past->lines.size()) + (m_past->showsAll ? "all" : "") : m_form ? "form " + m_form->person + std::to_string(m_form->gets) : "list";
@@ -108,17 +55,17 @@ std::string TeamLending::Sign() const {
     for (const Json& each : m_known->mine.value("now", Json::array())) sign += each["id"].get<std::string>() + each["state"].get<std::string>() + " ";
     for (const Json& other : m_known->others) sign += other["id"].get<std::string>() + (other.value("isOn", false) ? "+ " : "- ");
     for (const Json& each : m_known->asked) sign += each["id"].get<std::string>() + " ";
-    return sign;
+    return sign + services.Sign(ServicesOf(m_known->mine), m_known->services);
 }
 
-Json TeamLending::State() const { return {{"isListed", m_known->isKnown}, {"form", m_form ? Json(m_form->person) : Json()}, {"past", m_past ? Json(m_past->isKnown || !m_past->problem.empty() ? "known" : "asked") : Json()}}; }
+Json TeamLending::State() const { return {{"isListed", m_known->isKnown}, {"form", m_form ? Json(m_form->person) : Json()}, {"past", m_past ? Json(m_past->isKnown || !m_past->problem.empty() ? "known" : "asked") : Json()}, {"services", services.State()}}; }
 
 // ─── What the host says ─────────────────────────────────────────────────────
 
 void TeamLending::Update(App& app) {
     if (app.team.Board().value("state", "") != "member") {
         if (m_known->isKnown) m_known = std::make_shared<Known>();
-        m_form.reset(), m_past.reset();
+        m_form.reset(), m_past.reset(), services.Close();
         return;
     }
     if (m_drawnIn < ImGui::GetFrameCount() - 1) return;
@@ -129,6 +76,7 @@ void TeamLending::Update(App& app) {
     };
     ask(*m_known, kSeen, [&] { Ask(app); });
     if (m_past) ask(*m_past, kPastSeen, [&] { AskPast(app); });
+    services.Update(app);
 }
 
 void TeamLending::Ask(App& app) {
@@ -140,7 +88,7 @@ void TeamLending::Ask(App& app) {
         host.Wake();
         if (!problem.empty() || !answer.is_object()) return;
         now->isKnown = true;
-        now->mine = answer.value("mine", Json::object()), now->others = answer.value("others", Json::array()), now->asked = answer.value("asked", Json::array());
+        now->mine = answer.value("mine", Json::object()), now->others = answer.value("others", Json::array()), now->asked = answer.value("asked", Json::array()), now->services = answer.value("services", Json::array());
     });
 }
 
@@ -330,6 +278,13 @@ void TeamLending::DrawPast() {
     DrawSums(past->sums);
     DrawLines(*past);
     if (!past->showsAll && past->lines.size() > kFirstLines && TextButton(icon::kChevronDown, std::format("Show all {}", past->lines.size()).c_str())) past->showsAll = true;
+}
+
+void TeamLending::DrawServices(App& app) {
+    services.shown.clear();
+    const auto known = m_known; // a press changes it
+    if (!known->isKnown) return known->problem.empty() ? services.Say("Asking the host...") : void();
+    services.Draw(app, ServicesOf(known->mine), known->services, known->mine.value("people", Json::array()), [this] { m_known->at = 0; });
 }
 
 void TeamLending::Draw(App& app) {

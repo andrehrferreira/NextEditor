@@ -21,8 +21,9 @@ inline constexpr size_t kMostText = 96 << 10;
 /// The texts that go with a question, of at most `most` bytes together. One that may hold a key is never read for that.
 std::vector<Work::File> ReadTexts(const std::filesystem::path& project, const std::vector<std::string>& names, size_t most);
 /// Writes the next file of a job and returns its name from the project. The end of the name follows what it is, and a file
-/// that came in the meantime is not written over.
-std::string SaveMade(const std::filesystem::path& project, Kind kind, const std::string& to, int number, const std::string& bytes);
+/// that came in the meantime is not written over. `files` are the ones that the job has by now. With `wasCut` a host that fell may
+/// have written this one without telling the job: a file with the same bytes that is not in `files` is that one.
+std::string SaveMade(const std::filesystem::path& project, Kind kind, const std::string& to, const std::vector<std::string>& files, const std::string& bytes, bool wasCut);
 /// The same for a file of the script of the person, without its bytes in memory: a copy with `mark` in its name, which gets its own
 /// name when it is whole. Throws when it cannot, and when `isStopped`.
 std::string TakeMade(const std::filesystem::path& project, const std::string& to, int number, const std::filesystem::path& made, const std::string& mark, const std::atomic<bool>& isStopped);

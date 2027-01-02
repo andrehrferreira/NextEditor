@@ -74,6 +74,8 @@ struct Job {
     /// What it holds of the limit of the week at its service, and if something may have been made there by now.
     Ceiling::Held held = {};
     bool mayBeMade = false;
+    /// The host of before fell while a service made it, so its next files may be in the project already.
+    bool wasCut = false;
     /// Times that this service was asked again: at the limit of the moment, without an answer, and while it works.
     int slow = 0, broken = 0, silent = 0;
     double waited = 0;

@@ -96,21 +96,23 @@ std::vector<Work::File> ReadTexts(const fs::path& project, const std::vector<std
     return files;
 }
 
-std::string SaveMade(const fs::path& project, Kind kind, const std::string& to, int number, const std::string& bytes) {
+std::string SaveMade(const fs::path& project, Kind kind, const std::string& to, const std::vector<std::string>& files, const std::string& bytes, bool wasCut) {
     const std::string format = FormatOf(bytes);
     if (!Makes(kind, format)) throw std::runtime_error(std::format("what came is not {}", ThingOf(kind)));
     // Another program would not open a JPEG with the name of a PNG.
     const std::string own = format == FormatOfName(to) ? to : to.substr(0, to.rfind('.')) + (format == "jpeg" ? ".jpg" : "." + format);
-    for (; number < kMostNumbers; ++number) {
+    for (int number = static_cast<int>(files.size()) + 1; number < kMostNumbers; ++number) {
         const std::string name = Numbered(own, number);
         const fs::path file = Inside(project, name);
+        const std::string saved = PathText(PathFrom(name).lexically_normal());
         std::error_code problem;
         fs::create_directories(file.parent_path(), problem);
         const HANDLE opened = CreateFileW(file.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (opened == INVALID_HANDLE_VALUE) {
             const DWORD why = GetLastError();
-            if (why == ERROR_FILE_EXISTS || why == ERROR_ALREADY_EXISTS) continue;
-            throw std::runtime_error(std::format("Windows error {}", why));
+            if (why != ERROR_FILE_EXISTS && why != ERROR_ALREADY_EXISTS) throw std::runtime_error(std::format("Windows error {}", why));
+            if (wasCut && !std::ranges::contains(files, saved) && fs::file_size(file, problem) == bytes.size() && ReadFile(file) == bytes) return saved;
+            continue;
         }
         DWORD written = 0;
         const bool isWhole = WriteFile(opened, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
@@ -120,7 +122,7 @@ std::string SaveMade(const fs::path& project, Kind kind, const std::string& to, 
         }
         CloseHandle(opened);
         if (!isWhole) throw std::runtime_error("the disk did not take all of it");
-        return PathText(PathFrom(name).lexically_normal());
+        return saved;
     }
     throw std::runtime_error("there are too many files with this name");
 }

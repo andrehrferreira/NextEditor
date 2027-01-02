@@ -53,7 +53,7 @@ KeyRuns::KeyRuns(const ServiceList& services, Choices& choices, const Ceiling& c
         .keep = [this] { Write(); },
         .picture = [](const Job&, const std::string&) -> Work::Picture { StartedAgain(); },
         .texts = [](const Job&) -> std::vector<Work::File> { StartedAgain(); },
-        .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, static_cast<int>(job.files.size()) + 1, bytes); },
+        .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, job.files, bytes, job.wasCut); },
         // No conversation hears of a request of somebody else.
         .tell = [this](const char* kind, const std::string& text, const Service& service, const Job*) { if (std::string_view(kind) == "service.empty") m_outside.tellEmpty(text, service); },
         .ceiling = &m_ceiling,

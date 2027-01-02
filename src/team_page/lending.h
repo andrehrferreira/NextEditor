@@ -1,12 +1,12 @@
 #pragma once
 #include "platform/json_text.h"
+#include "team_page/lending_parts.h"
+#include "team_page/lent_services.h"
 #include "team_page/team_question.h"
 #include <functional>
-#include <imgui.h>
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace next {
 
@@ -14,7 +14,7 @@ class App;
 
 /// The graphics card on the page Team: what this PC lends to whom and what is on its card for them, what others lend to it, and the
 /// history of both. What a model was made from is not here, because the host does not give it. See docs/specs/team-network.md.
-class TeamLending {
+class TeamLending : public LendingParts {
 public:
     /// Once in each frame: asks the host, but only while the page is drawn.
     void Update(App& app);
@@ -25,12 +25,13 @@ public:
     std::string Sign() const;
     /// For a check.
     Json State() const;
-    /// The texts that were drawn last.
-    std::vector<std::string> shown;
+    /// The services with a key, a section of their own.
+    LentServices services;
+    void DrawServices(App& app);
 
 private:
     struct Known {
-        Json mine = Json::object(), others = Json::array(), asked = Json::array();
+        Json mine = Json::object(), others = Json::array(), asked = Json::array(), services = Json::array();
         bool isAsking = false, isKnown = false;
         double at = 0;
         std::string problem;
@@ -64,10 +65,6 @@ private:
     void DrawPast();
     void DrawLines(const Past& past);
     void DrawSums(const Json& sums);
-    void Line(const std::string& text, ImU32 tint);
-    void Heading(const char* text);
-    /// A name with a line under it, and a button at the right, or under both when there is no room. If it was pressed.
-    bool Row(const std::string& name, const std::string& text, ImU32 tint, const char* image, const char* button, bool isOn = true);
 
     std::shared_ptr<Known> m_known = std::make_shared<Known>();
     std::optional<Form> m_form;

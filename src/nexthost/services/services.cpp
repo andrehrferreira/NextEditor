@@ -9,6 +9,7 @@
 #include <format>
 #include <thread>
 #include <utility>
+#include <windows.h>
 
 namespace next::services {
 namespace {
@@ -78,7 +79,11 @@ void Services::Open(HostBase& host) {
         .keep = [this, &host] { Write(host); },
         .picture = [](const Job& job, const std::string& from) { return ReadPicture(job.project, from); },
         .texts = [](const Job& job) { return ReadTexts(job.project, job.from, kMostText); },
-        .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, static_cast<int>(job.files.size()) + 1, bytes); },
+        .save = [&host](const Job& job, const std::string& bytes) {
+            std::string file = SaveMade(job.project, job.work->kind, job.to, job.files, bytes, job.wasCut);
+            if (host.Team().diesAt == "service-saved") TerminateProcess(GetCurrentProcess(), 9); // in a check: before Write says that it is there
+            return file;
+        },
         .whyNot = [this](const Service& service, const Job& job) { return !service.lender.empty() ? m_teamKeys.WhyNot(service, job) : service.isOfTeam ? m_team.WhyNot(*job.work) : m_own.WhyNot(*job.work); },
         .begin = [this](const Job& job) { const Service& service = *Find(m_services, job.service); return !service.lender.empty() ? m_teamKeys.Begin(service, job) : service.isOfTeam ? m_team.Begin(job) : m_own.Begin(job); },
         .look = [this](const Job& job) { const Service& service = *Find(m_services, job.service); return !service.lender.empty() ? m_teamKeys.LookAt(service, job) : service.isOfTeam ? m_team.Look(job) : m_own.Look(job); },

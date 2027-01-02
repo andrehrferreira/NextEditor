@@ -48,12 +48,12 @@ void TextField(const char* label, const char* hint, std::string& text, const cha
 
 bool IsEmpty(const std::string& text) { return text.find_first_not_of(" \t") == std::string::npos; }
 
-void ChoiceField(const char* label, int& current, std::initializer_list<const char*> names) {
+void ChoiceField(const char* label, int& current, const std::vector<const char*>& names) {
     const FieldRow field;
     BeginField(label);
-    if (!BeginSelect((std::string("##") + label).c_str(), names.begin()[current])) return NameItem(label);
+    if (!BeginSelect((std::string("##") + label).c_str(), names[static_cast<size_t>(current)])) return NameItem(label);
     for (int i = 0; i < static_cast<int>(names.size()); ++i)
-        if (MenuEntry(names.begin()[i], nullptr, nullptr, i == current)) current = i;
+        if (MenuEntry(names[static_cast<size_t>(i)], nullptr, nullptr, i == current)) current = i;
     ImGui::EndCombo();
 }
 

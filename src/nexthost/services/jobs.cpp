@@ -337,6 +337,7 @@ void Jobs::Keep(Job& job, const Outcome& outcome) {
         job.mayBeMade = true;
         return Fail(job, std::format("{} made it, but the file could not be written: {}", service.name, wrong.what()));
     }
+    job.wasCut = false; // what comes after this is new
     // The ones that are missing, when a service makes one at a time.
     if (!service.isOwn && static_cast<int>(job.files.size()) < job.count) return job.step = Job::Step::Begin, job.slow = job.broken = 0, job.waited = 0, Again(job, 0);
     // Who lends made all that there is of it with one request, and a second one would be paid again.
@@ -405,7 +406,7 @@ void Jobs::Resume(const Json& kept) {
         if (!service || !service->Can(kind->kind)) Fail(job, "The editor ended while it was being made, and its service is not here any more");
         else if (service->isOwn && !service->isOfTeam && job.handle.empty() && !m_outside.hasKey(*service)) Fail(job, std::format("The person turned {} off", service->name));
         else if (each.value("mayBeMade", false)) Fail(job, std::format("The editor ended while {} was making it. It may have been made and counted there, so it was not asked for again", service->name));
-        else if (!job.handle.empty() && (service->look || service->isOwn)) job.step = Job::Step::Look;
+        else if (!job.handle.empty() && (service->look || service->isOwn)) job.step = Job::Step::Look, job.wasCut = true;
         else try {
             if (IsAnswer(kind->kind)) work.files = m_outside.texts(job);
             else for (const std::string& from : job.from) work.from.push_back(m_outside.picture(job, from));

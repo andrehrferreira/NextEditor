@@ -302,7 +302,7 @@ The host part is built (`catalogue.*`, `rules.*`, `Meeting::Share` and `TakeProj
 
 ## AI services of others
 
-**Built:** the PC that lends (`src/nexthost/lend/lender.cpp`, and `src/nexthost/services/key_runs.cpp`, which asks the service): a right for each person and service, what counts, the history and the falls. And of who asks, what others lend, how much of it is used, and the own history (`lend/their_services.cpp`). The tools ask for it too (`services/team_keys.cpp`, `lend/borrow_keys.cpp`), and the page AI Services shows it. **Not built yet:** the page of the one who lends, with the limits and the history of each person. Limits, history and requests name their kind, such as `openai:image`.
+**Built:** the PC that lends (`src/nexthost/lend/lender.cpp`, and `src/nexthost/services/key_runs.cpp`, which asks the service): a right for each person and service, what counts, the history and the falls. And of who asks, what others lend, how much of it is used, and the own history (`lend/their_services.cpp`). The tools ask for it too (`services/team_keys.cpp`, `lend/borrow_keys.cpp`), and the page AI Services shows it. The page **Team** has it for who lends (`src/team_page/lent_services.cpp`): see [What the person sees](#what-the-person-sees). Limits, history and requests name their kind, such as `openai:image`.
 
 Bia asks for a picture. Her host sends the request to the PC of Rui, and that PC asks the service with his key and gives back the file. The key never leaves his PC: no message has a place for it, and a reason of the service that repeats it is changed.
 
@@ -338,7 +338,7 @@ Rui sets them for each person and each service: a number for a day and a number 
 | Questions to a model | Tokens in and out, as the service tells them | 200 thousand a day, 600 thousand a week |
 | Decisions | Decisions | 200 and 600 |
 
-- Things and tokens and not money, because the price is not always known. A limit of money at the service is the sure one, and the page says so with its link.
+- Things and tokens and not money, because the price is not always known. A limit of money at the service is the sure one. That the page says so, with its link, is not built.
 - The PC with the key counts, so nobody can change the number elsewhere. It counts before the request goes out, with the most that it can take, and corrects it with the answer. After a crash the larger number stays.
 - A day begins at midnight of that PC, and a week on Monday. All PCs of a person count together. The limit of a week that Rui set for himself holds for both together. **Keep for me** (not built): when the service tells its balance, a number that is left for Rui.
 - Setting a limit is the yes to pay. At most 4 requests of a person wait or run at once, apart from those of the graphics card. So the notice "this costs money" does not come up on his PC for these requests.
@@ -396,11 +396,14 @@ Projects  Bridge, of Bia   2.1 GB                                    [Download..
 Lent      Meshy to Bia     12 of 20 today, 40 of 60 this week        [Stop lending]
 ```
 
-There now is the part of the people: entering with a code, making a network, who wants to enter, and the persons with their PCs, one line for each. Between them are **Projects** and **Graphics card**.
+There now is the part of the people: entering with a code, making a network, who wants to enter, and the persons with their PCs, one line for each. Between them are **Projects**, **AI services** and **Graphics card**.
 
 - A button that just came or moved can be pressed only after 0.7 seconds: a click that was meant for something else is no answer.
 - A program cannot take a picture of the page or press on it, and the names are not in what it reads of the window. A mod runs inside of the window, so it can read them, and its press counts for nothing.
 - It costs no tokens: nothing of it goes to a conversation.
+- **AI services** (`src/team_page/lent_services.*`) has a part for each person, with a line for each service that they may use: `12 of 20 pictures today, 40 of 60 this week`, in another colour when it is used up. **Lend...** has the services that they do not get yet, with the limits that [the page begins with](#limits), and the pencil changes them or has **Stop lending**. One that is not ready says why, once above the persons and not at each of them. What somebody used this week and may not use any more stays there without a pencil.
+- Under it is what runs or waits now, each with person, PC, service and **Stop...**, which asks first. It is not there while a form is open, because what comes and goes would move the page under who types. Then what others lend to this person, by PC.
+- **History...** of the services has the sums of a day, a week and a month by person and service, for everybody or one person, and the newest 200 lines with model, amount, tokens, cost and how it ended. Of a PC of others it has the own use, without sums.
 - **Graphics card** (`src/team_page/lending.*`) is what this PC lends, and what others lend to it. Without a 3D script there is one line and a button that opens **AI Services**. With one, each person has a line with what they used of their limit, and **Change...**: minutes for a day and a week, which begin at 60 and 180, or **Nothing**. A day under the minutes of one run is not sent.
 - Under it: **Only while I am away**, what is on the card and what waits, each with since when and with **Stop...**, and the PCs that lend to this one with the minutes left and if it is free. What this person asked for has **Stop...** too. Both ask first.
 - **History...** has the newest 200 lines and the sums of each person for a day, a week and a month. Of a PC of others it has only the own use, without sums, and it can be read only while that PC is on.

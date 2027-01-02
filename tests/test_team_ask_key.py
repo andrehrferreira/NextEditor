@@ -2,6 +2,7 @@
 services are played by FakeService, so nothing costs money. See docs/specs/team-network.md, "Hardware of others".
 """
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
 
 from editor import wait_until
@@ -19,6 +20,7 @@ from fake_services import (
 )
 from team import HIS, sealed
 from test_services import new_key
+from test_ssh import by_windows
 from test_team_borrow import SERVICE, BorrowTest, PlayedTest
 from test_team_lend import IVOS, WORDS
 
@@ -362,6 +364,41 @@ class HerHostFalls(AskTest):
         self.assertEqual(self.fakes["two"]["openai"].asked, [])
         self.keeps_nothing()
 
+    def falls_beside_the_file(self):
+        """Its host ends when the first file is there and jobs.json does not say so, and a new one goes on."""
+        wait_until(lambda: self.two.process.poll() == 9, 30, "it did not fall when the file was there")
+        self.falls(self.two)
+        self.back(self.two)
+        return self.ended()
+
+    def test_a_file_that_was_there_before_the_fall_is_not_saved_twice(self):
+        """And the three pictures of one request are three files, also when all of them are equal."""
+        self.two_pcs(openai=picture(png(33)))
+        self.right(IMAGE, 9, 9)
+        for name, count, paid in (("gate", 1, 1), ("many", 3, 4)):
+            with self.subTest(count=count):
+                self.falls(self.two)
+                self.back(self.two, "--team-dies", "service-saved")
+                self.asks_image(f"{name}.png", count=count)
+                job = self.falls_beside_the_file()
+                files = [f"{name}.png", f"{name}-2.png", f"{name}-3.png"][:count]
+                self.assertEqual((job["state"], job["files"]), ("done", files), job)
+                self.assertEqual({file.name for file in self.project.glob(f"{name}*")}, set(files))
+                self.assertEqual(len(self.his_paid()), paid)
+        self.keeps_nothing()
+
+    def test_her_own_service_saves_a_model_once_too(self):
+        """Meshy has a name for its work, so the new host looks at it again."""
+        self.two_pcs(hers={"meshy": meshy}, openai=picture(png(33)))
+        self.right(IMAGE)
+        self.falls(self.two)
+        self.back(self.two, "--team-dies", "service-saved")
+        self.starts("generate_3d", to="door.glb", service="meshy", **{"from": ["door.png"]})
+        self.allows()
+        job = self.falls_beside_the_file()
+        self.assertEqual((job["state"], job["files"]), ("done", ["door.glb"]), job)
+        self.assertEqual([(file.name, file.read_bytes()) for file in self.project.glob("*.glb")], [("door.glb", glb())])
+
     def test_her_host_falls_with_an_answer(self):
         """An answer is never on the disk of a job, but this one waits at the network for her."""
         self.two_pcs(openrouter=chat("It is red."))
@@ -376,6 +413,73 @@ class HerHostFalls(AskTest):
                 self.back(self.two)
                 self.assertEqual(self.ended()["state"], "done", self.job())
                 self.assertEqual(len(self.his_paid("openrouter")), at)
+        self.keeps_nothing()
+
+
+class Program(AskTest):
+    """A program of a developer asks at the address of her PC, and the service of Rui answers."""
+    TOKEN = "sk-nexteditor-" + "3f" * 21
+
+    def stands(self, pc):
+        """She lets the programs of this project ask, before her host starts."""
+        super().stands(pc)
+        if pc.store.parent.name == "two":
+            (pc.store / "host/services/programs.dat").write_bytes(by_windows("CryptProtectData", f"keys 1\n{self.project.as_posix()}\n{self.TOKEN}\n".encode()))
+
+    def lent_service(self):
+        """Rui lends OpenRouter to her, which has no key on her PC."""
+        self.two_pcs(openrouter=self.answers)
+        self.right("openrouter:chat", 100_000, 300_000)
+
+    def sends(self, model="auto", **more):
+        address = wait_until(lambda: self.two.page.call("services.list")["programs"]["address"], 20, "nothing listens")
+        line = http.client.HTTPConnection("127.0.0.1", int(address.removesuffix("/v1").rpartition(":")[2]), timeout=60)
+        self.addCleanup(line.close)
+        line.request("POST", "/v1/chat/completions", json.dumps({"model": model, "messages": [{"role": "system", "content": "Be short."}, {"role": "user", "content": WORDS}], **more}), {"Authorization": f"Bearer {self.TOKEN}"})
+        return line
+
+    def asks_it(self, *given, **more):
+        answer = self.sends(*given, **more).getresponse()
+        return answer.status, json.loads(answer.read())
+
+    def test_it_gets_an_answer_by_auto_and_by_the_name_of_the_service(self):
+        self.answers = chat("It greets.")
+        self.lent_service()
+        for paid, model in enumerate(("auto", self.id_of("openrouter")), 1):
+            with self.subTest(model):
+                status, said = self.asks_it(model, max_tokens=100)
+                self.assertEqual((status, said["choices"][0]["message"]["content"], said["nexteditor"]["service"]), (200, "It greets.", "OpenRouter of Rui"), said)
+                self.no_question()
+                self.assertEqual(len(self.his_paid("openrouter")), paid)
+                sent = json.loads(self.his_paid("openrouter")[-1]["body"])
+                self.assertEqual((sent["max_tokens"], sent["messages"]), (100, [{"role": "system", "content": "Be short."}, {"role": "user", "content": WORDS}]))
+        status, said = self.asks_it("gpt-6")
+        self.assertEqual((status, self.id_of("openrouter") in said["error"]["message"]), (400, True), said)
+        self.keeps_nothing()
+
+    def test_why_it_gets_none(self):
+        """At the limit, and when he lends it no more."""
+        self.answers = chat("It greets.")
+        self.lent_service()
+        self.right("openrouter:chat", 1, 1)
+        status, said = self.asks_it()
+        self.assertEqual(status, 503, said)
+        self.assertIn("OpenRouter of Rui", said["error"]["message"])
+        self.press(self.one, "team.lend", person="bia", kind="openrouter:chat", day=0, week=0)
+        wait_until(lambda: self.lending()["services"] == [], 20, "it is still lent to her")
+        status, said = self.asks_it(self.id_of("openrouter"))
+        self.assertEqual((status, self.his_paid("openrouter")), (400, []), said)
+
+    def test_it_leaves_while_he_makes_it(self):
+        """What he made is not kept for it on either PC, and the next question is a new one."""
+        self.answers = chat("It greets.") | {"seconds": 2}
+        self.lent_service()
+        line = self.sends()
+        wait_until(lambda: self.his_paid("openrouter"), 20, "the service of Rui was not asked")
+        line.close()
+        self.keeps_nothing()
+        status, said = self.asks_it()
+        self.assertEqual((status, len(self.his_paid("openrouter"))), (200, 2), said)
         self.keeps_nothing()
 
 
