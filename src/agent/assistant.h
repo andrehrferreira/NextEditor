@@ -245,6 +245,8 @@ public:
     Json TakeMessage(App& app, const OtherWindow& from, const std::string& project, const std::string& text, const std::string& session, int inARow, const std::string& agent = "");
     /// Gives a conversation what the person said for it on the bar of the assistant. Throws std::runtime_error with the reason of a no.
     Json TakeOrder(App& app, Conversation& tab, const CarriedOrder& order);
+    /// What a bot sends by itself. These are no words of the person in this moment, so they end no count of messages.
+    Json TakeBot(App& app, Conversation& tab, const std::string& bot, const std::string& text);
     /// Messages that went between this window and another one since the person wrote in one of them.
     int& InARow(const OtherWindow& other);
 

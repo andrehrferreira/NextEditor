@@ -47,7 +47,7 @@ bool IsOfClaudeCode(const Json& message) { return FlagOf(message, "isMeta") || F
 std::string SenderOf(const Json& message, const std::string& text) {
     const Json& origin = PartOf(message, "origin");
     std::string kind = TextOf(origin, "kind");
-    constexpr std::string_view kOthers[] = {"Another Claude session", kFromAgent, kFromOwnAgent, kFromParent, "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
+    constexpr std::string_view kOthers[] = {"Another Claude session", kFromBot, kFromAgent, kFromOwnAgent, kFromParent, "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
     const bool isOther = kind == "peer" || std::ranges::any_of(kOthers, [&](std::string_view start) { return text.starts_with(start); });
     if (const size_t at = text.find("<agent-message from=\""); isOther && at != std::string::npos) {
         const size_t from = at + std::string_view("<agent-message from=\"").size();

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <format>
 #include <functional>
+#include <imgui.h>
 #include <memory>
 #include <ranges>
 #include <stdexcept>
@@ -147,7 +148,10 @@ constexpr double kLongestStart = 90;
 /// Waits until Tailscale gives the page, or says what the person has to do. It opens nothing for a phone that is not connected.
 std::optional<Json> StartPage(App& app, RemoteCall& call) {
     if (!GetSettings().On("remote.enabled")) throw std::runtime_error("The setting remote.enabled is off, and the page needs it");
-    PhoneLink::TurnOn();
+    if (!call.frames) {
+        PhoneLink::TurnOn();
+        GetSettings().Update(ImGui::GetTime(), true); // the host reads the file, which waits while the person is in the message box
+    }
     Json& notes = call.notes;
     if (!call.take) {
         // The host may have to start first, and the page a moment after it.

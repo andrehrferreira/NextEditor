@@ -181,10 +181,24 @@ std::optional<Json> TakeOrder(App& app, RemoteCall& call) {
 std::optional<Json> TakePress(App& app, RemoteCall& call) {
     CheckHost(app, call);
     const std::string press = call.Get<std::string>("press", "");
-    return Json{{"isPressed", app.keyImport.TakePress(press) || app.programAccess.TakePress(press) || app.ownScript.TakePress(press) || app.weekLimit.TakePress(press) || app.team.TakePress(press) || app.phone.TakePress(press)}};
+    return Json{{"isPressed", app.keyImport.TakePress(press) || app.programAccess.TakePress(press) || app.ownScript.TakePress(press) || app.weekLimit.TakePress(press) || app.team.TakePress(press) || app.phone.TakePress(press) || app.bots.TakePress(press)}};
 }
 
 } // namespace
+
+/// The last turn did not come to its end by itself.
+static bool HasFailed(const Conversation& tab) {
+    if (tab.CanContinue() || tab.WasCutOff()) return true;
+    const std::vector<ChatEntry>& all = tab.Lines().Entries();
+    return !all.empty() && all.back().kind == ChatEntry::Kind::Problem;
+}
+
+/// The last words that it got are those of a bot. The notice of an agent that ended is nobody's word.
+static bool IsOfBot(const Conversation& tab) {
+    const std::vector<ChatEntry>& all = tab.Lines().Entries();
+    const auto last = std::find_if(all.rbegin(), all.rend(), [](const ChatEntry& entry) { return entry.kind == ChatEntry::Kind::Person || (entry.kind == ChatEntry::Kind::Relayed && entry.from.starts_with(kBotName)); });
+    return last != all.rend() && last->kind == ChatEntry::Kind::Relayed;
+}
 
 Json HostLink::ReportOf(App& app) {
     Json conversations = Json::array();
@@ -207,6 +221,11 @@ Json HostLink::ReportOf(App& app) {
         }
         if (const ChatEntry* answer = tab.IsWorking() ? nullptr : LastAnswer(tab)) each["answer"] = Start(answer->text, kAnswerInReport);
         if (!tab.Questions().empty()) each["question"] = DescribeQuestion(app, tab, kLongestDetail);
+        // For the bots: what the person stopped is no failure, and an agent of the editor has a conversation that waits for it.
+        if (!tab.IsWorking() && tab.WasStopped()) each["wasStopped"] = true;
+        if (!tab.IsWorking() && HasFailed(tab)) each["hasFailed"] = true;
+        if (IsOfBot(tab)) each["isOfBot"] = true;
+        if (tab.own) each["isAgent"] = true;
         conversations.push_back(std::move(each));
     }
     m_since = std::move(since);
@@ -231,7 +250,7 @@ std::vector<RemoteOperation> HostOperations() {
         {"come_forward", "Brings this window to the front, with the conversation.", R"({"session": {"type": "string"}})", {}, RemoteEffect::Reads, ComeForward, true},
         {"take_order", "What the person said to the assistant for a conversation, word for word.",
          R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isByVoice": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
-        {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week, to change the team or to connect a phone. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
+        {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week, to change the team, to connect a phone or to change a bot. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
     };
 }
 

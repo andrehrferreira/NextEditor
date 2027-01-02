@@ -19,6 +19,10 @@ inline constexpr const char* kFromBar = "The person typed this to the assistant 
 inline constexpr const char* kFromPhone = "The person typed this on their phone, on the page of this conversation. ";
 /// The same for what the person said aloud.
 inline constexpr const char* kFromVoice = "The person said this aloud to the assistant of the editor, which passes it on. A program wrote down what it heard, so a word may be wrong. ";
+/// What a bot of the editor sends by itself. See docs/specs/bots.md.
+inline constexpr const char* kFromBot = "A bot of the editor sends this by itself. ";
+/// In front of its name, where the conversation shows who wrote.
+inline constexpr const char* kBotName = "bot ";
 /// If a text is a message from the window of another project, from or to an agent of the editor, or an order from the bar.
 bool IsRelayed(std::string_view text);
 
@@ -42,6 +46,8 @@ struct CarriedOrder {
     /// Typed on the page of the phone, without the assistant.
     bool isFromPhone = false;
 };
+/// The words of a bot for the agent, in a frame that they cannot end.
+std::string BotText(const std::string& bot, const std::string& words);
 /// The order for the agent, in a frame that neither the words nor the note can end.
 std::string OrderText(const CarriedOrder& order);
 /// The other way around. Nothing for any other text.

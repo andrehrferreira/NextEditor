@@ -695,6 +695,12 @@ Json Assistant::TakeOrder(App& app, Conversation& tab, const CarriedOrder& order
     return {{"conversation", tab.Title()}, {"session", tab.Session()}};
 }
 
+Json Assistant::TakeBot(App& app, Conversation& tab, const std::string& bot, const std::string& text) {
+    CheckTakes(tab);
+    if (!tab.RelayFramed(app, kBotName + NameFromOutside(bot), BotText(bot, text), false)) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
+    return {{"conversation", tab.Title()}, {"session", tab.Session()}};
+}
+
 Json Assistant::TakeMessage(App& app, const OtherWindow& from, const std::string& project, const std::string& text, const std::string& session, int inARow, const std::string& agent) {
     if (const std::string problem = WhyNoMessages(from); !problem.empty()) throw std::runtime_error(problem);
     const auto found = session.empty() ? m_tabs.begin() + static_cast<std::ptrdiff_t>(m_active) : std::ranges::find_if(m_tabs, [&](const auto& tab) { return tab->Session() == session; });
