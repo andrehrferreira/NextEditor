@@ -160,6 +160,8 @@ private:
     bool m_hasFaces = false;
 };
 
+/// Whole paths of the pictures that a text names, as a link, in code or as a plain path, and that are there.
+std::vector<std::string> PicturesNamed(const App& app, const std::string& text);
 /// Files and pictures that go with a message. Returns the one whose X was pressed, or -1.
 int DrawAttachments(App& app, PictureShelf& pictures, const std::vector<Attachment>& attachments, float width, bool canRemove);
 

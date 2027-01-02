@@ -47,7 +47,7 @@ The host takes who asks from Windows (process of the pipe, and its program), and
 | `assistant` | The Claude Code that the host started for the talk, and its MCP server (`nexteditor_mcp.py --host-only`) | The tools of the assistant, `windows` and `services`. Nothing that spends money |
 | `agent` | Any other program of the user | The tools of the services, and `status` |
 
-Only a `bar` brings words of the person over the pipe. What the voice heard does not come over it: the host starts `nextvoice.exe` itself and reads its output, so no other program can speak for the person. Only a `bar` or a `window` answers a question, confirms or touches a key. `window_input` is refused for the bar, as it is for the panel of the agent.
+Only a `bar` brings words of the person over the pipe. What the voice heard does not come over it: the host starts `nextvoice.exe` itself and reads its output, so no other program can speak for the person. Only a `bar` or a `window` answers a question, confirms or touches a key. The page of the [phone](phone.md) brings words and answers too, through the part of the host that looks at who it is. `window_input` is refused for the bar, as it is for the panel of the agent.
 
 ## Pipe
 
@@ -130,6 +130,7 @@ Through the pipe that each window already has, `NextEditor-<process>`, with inte
 | `answer_question` | `{"session": "0c1f…", "id": "toolu_01…", "choice": 0}` → `{}`. An error when that question is not the open one any more |
 | `last_answer` | `{"session": "0c1f…", "letters": 4000}` → `{"text": "…", "time": 1798394122}` |
 | `come_forward` | `{"session": "0c1f…"}` → `{}` |
+| `conversation`, `step` | What a conversation says and does, and one use of a tool, for the [phone](phone.md#requests) |
 | `service_press` | `{"press": "9f3a…"}` → `{"isPressed": true}`, once for each press of the person. See [the import of keys](ai-services.md#import-from-env-files) |
 
 ## A part of the host

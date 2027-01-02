@@ -504,6 +504,8 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
     app.keyImport.isDriven = app.storagePage.isDriven;             // nor brings the keys of .env files
     app.programAccess.isDriven = app.storagePage.isDriven;         // nor lets programs ask for models
     app.weekLimit.isDriven = app.storagePage.isDriven;             // nor changes what may be used in a week
+    app.bots.isDriven = app.storagePage.isDriven;                  // nor changes a bot
+    app.phone.isDriven = app.storagePage.isDriven;                 // nor connects a phone
     app.team.isDriven = app.storagePage.isDriven;                  // nor lets somebody into a team
     app.supervisor.steps.Open(app.chat.Folder(), store, store.empty() ? fs::path() : store / "steps" / sessions.File().filename());
     sessions.Restore(app);

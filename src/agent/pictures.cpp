@@ -68,6 +68,8 @@ std::optional<Attachment> PictureFromBytes(const std::vector<unsigned char>& fil
     return Attachment{Attachment::Kind::Picture, std::move(name), "", MakePng(pixels.get(), width, height, width * 4, widest).data, "image/png"};
 }
 
+std::optional<Attachment> PictureFromBase64(const std::string& text, std::string name) { return PictureFromBytes(FromBase64(text), std::move(name)); }
+
 std::optional<Attachment> PictureFromFile(const std::filesystem::path& file) {
     const std::string text = ReadFile(file);
     return PictureFromBytes({text.begin(), text.end()}, PathText(file.filename()));

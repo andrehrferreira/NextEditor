@@ -89,6 +89,15 @@ bool ActivityButton(const char* id, const char* image, const char* tooltip, bool
     return pressed;
 }
 
+/// Opens the window of something that works by itself, with a green dot while it is on.
+bool SwitchButton(const char* id, const char* image, bool isOn) {
+    const bool pressed = ActivityButton(id, image, std::format("{}\n{}", TitleWithKeys(id), isOn ? "On" : "Off").c_str(), false);
+    if (!isOn) return pressed;
+    const ImVec2 corner = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddCircleFilled({corner.x - Px(7), corner.y - Px(7)}, Px(4), color::kGreen);
+    return pressed;
+}
+
 void DrawActivityBar(App& app) {
     const auto side = [&](const char* id, const char* image, SideView view, size_t count = 0) {
         if (ActivityButton(id, image, TitleWithKeys(id).c_str(), app.panels.side && app.panels.view == view, count)) app.ToggleSide(view);
@@ -107,7 +116,10 @@ void DrawActivityBar(App& app) {
     const size_t stuck = Board::Stuck(app).size();
     if (GetSettings().On("agent.board") && ActivityButton("tools.board", icon::kListTodo, TitleWithKeys("tools.board").c_str(), document == kBoardDocument, app.board.Waiting(app) + stuck, stuck > 0)) RunCommand(app, "tools.board");
     if (ActivityButton("panel.terminal", icon::kSquareTerminal, TitleWithKeys("panel.terminal").c_str(), IsInFront(app, BottomTab::Terminal))) RunCommand(app, "panel.terminal");
-    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetWindowHeight() - Px(metric::kActivityButton + metric::kGap + 1)));
+    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), ImGui::GetWindowHeight() - Px(3 * metric::kActivityButton + 2 * metric::kActivityGap + metric::kGap + 1)));
+    const bool hasHost = GetSettings().On("host.enabled");
+    if (SwitchButton("phone.connect", icon::kSmartphone, hasHost && GetSettings().On("phone.enabled"))) RunCommand(app, "phone.connect");
+    if (SwitchButton("bots.open", icon::kZap, hasHost && GetSettings().On("bots.enabled"))) RunCommand(app, "bots.open");
     if (ActivityButton("tools.settings", icon::kSettings, TitleWithKeys("tools.settings").c_str(), document == "Settings")) RunCommand(app, "tools.settings");
     ImGui::PopStyleVar();
 }
@@ -753,6 +765,8 @@ void DrawWorkbench(App& app) {
     DrawCrashNotice(app);
     DrawGuardNotice(app);
     app.registerOffer.DrawQuestion(app);
+    app.phone.Draw(app);
+    app.bots.Draw(app);
     app.mods.EndFrame(app);
 }
 

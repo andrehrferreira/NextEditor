@@ -85,6 +85,21 @@
             ]
         },
         {
+            "title": "Phone",
+            "settings": [
+                {"id": "phone.enabled", "userOnly": true, "title": "Show the editors on a page for your phone", "detail": "What each conversation and agent does, its questions, and a box to write. Only phones that you connected with a code. Needs the host above. The command Phone: Connect sets it up", "type": "switch", "default": false},
+                {"id": "phone.port", "userOnly": true, "title": "Port of that page", "detail": "Of its address in your network of Tailscale. On this computer another one is taken when this is in use", "type": "number", "default": 47810, "minimum": 1024, "maximum": 65535, "step": 1, "unit": ""},
+                {"id": "phone.tailscale", "userOnly": true, "title": "Program of Tailscale", "detail": "The whole path of tailscale.exe. Empty finds the one that is installed", "type": "text", "default": ""}
+            ]
+        },
+        {
+            "title": "Bots",
+            "settings": [
+                {"id": "bots.enabled", "userOnly": true, "title": "Let the bots work", "detail": "Off stops all of them at once. Needs the host above. The command Bots: Open shows them", "type": "switch", "default": false},
+                {"id": "bots.most", "userOnly": true, "title": "Most messages of bots in an hour", "detail": "Of all bots together. Each message is a turn of a conversation and costs tokens", "type": "number", "default": 10, "minimum": 1, "maximum": 100, "step": 1, "unit": ""}
+            ]
+        },
+        {
             "title": "Team",
             "settings": [
                 {"id": "team.enabled", "userOnly": true, "title": "Be in the network of a team", "detail": "Not finished: nothing of a project is shared yet. Needs the program for all the windows", "type": "switch", "default": false},

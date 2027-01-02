@@ -90,6 +90,7 @@ inline constexpr const char* kSend = "\xee\x85\x95";
 inline constexpr const char* kSettings = "\xee\x85\x97";
 inline constexpr const char* kShieldCheck = "\xee\x87\xbe";
 inline constexpr const char* kSlidersHorizontal = "\xee\x8a\x99";
+inline constexpr const char* kSmartphone = "\xee\x85\xa6";
 inline constexpr const char* kSparkles = "\xee\x90\x96";
 inline constexpr const char* kSquare = "\xee\x85\xaa";
 inline constexpr const char* kSquareSlash = "\xee\x85\xb7";

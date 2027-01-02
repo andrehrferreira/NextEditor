@@ -687,11 +687,17 @@ void Assistant::CheckTakes(const Conversation& tab) const {
     if (tab.IsBlocked()) throw std::runtime_error("That conversation stopped at the limit of its account, and the person chooses how it goes on");
 }
 
-Json Assistant::TakeOrder(App& app, Conversation& tab, const CarriedOrder& order) {
+Json Assistant::TakeOrder(App& app, Conversation& tab, const CarriedOrder& order, std::vector<Attachment> pictures) {
     CheckTakes(tab);
     if (MustAskTrust(tab)) throw std::runtime_error("The person did not say in that window that they trust its folder");
     m_inARow.clear(); // these are words of the person, as those of the box
-    if (!tab.RelayFramed(app, "you, " + MarkOf(order), OrderText(order), false)) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
+    if (!tab.RelayFramed(app, "you, " + MarkOf(order), OrderText(order), false, std::move(pictures))) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
+    return {{"conversation", tab.Title()}, {"session", tab.Session()}};
+}
+
+Json Assistant::TakeBot(App& app, Conversation& tab, const std::string& bot, const std::string& text) {
+    CheckTakes(tab);
+    if (!tab.RelayFramed(app, kBotName + NameFromOutside(bot), BotText(bot, text), false)) throw std::runtime_error("The agent does not start in that window. It shows the reason to the person");
     return {{"conversation", tab.Title()}, {"session", tab.Session()}};
 }
 

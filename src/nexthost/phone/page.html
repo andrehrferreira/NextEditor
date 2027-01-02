@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1b1d">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfbfa">
+<title>NextEditor</title>
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.json" crossorigin="use-credentials">
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+<p id="offline" role="status" hidden></p>
+
+<main id="pair" hidden>
+    <form id="pair-form">
+        <h1>Connect this phone</h1>
+        <p>In NextEditor on your computer, run the command <b>Phone: Connect</b> and press <b>New code</b>. Write the code here.</p>
+        <label for="code">Code</label>
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="0000 0000" required>
+        <button class="primary">Connect</button>
+        <p id="pair-wait" role="status"></p>
+        <p id="pair-problem" class="wrong" role="alert"></p>
+    </form>
+</main>
+
+<div id="app" hidden>
+    <nav id="list" aria-label="Open editors">
+        <header>
+            <h1 id="computer">NextEditor</h1>
+            <p id="summary"></p>
+        </header>
+        <div id="windows"></div>
+        <button id="leave" class="quiet">Disconnect this phone</button>
+    </nav>
+    <main id="talk" hidden>
+        <header>
+            <button id="back" class="round" aria-label="Back">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+            </button>
+            <div>
+                <h2 id="title"></h2>
+                <p id="where"></p>
+            </div>
+            <button id="open-agents" class="pill" aria-expanded="false" aria-controls="agents" hidden></button>
+        </header>
+        <section id="agents" aria-label="Agents" hidden></section>
+        <details id="todos" hidden><summary></summary><ol></ol></details>
+        <div id="lines" tabindex="0" aria-label="What was said and done"></div>
+        <button id="to-end" class="round" aria-label="To the last message" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v13M6 12l6 6 6-6"/></svg>
+        </button>
+        <section id="question" aria-live="polite" hidden></section>
+        <p id="problem" class="wrong" role="alert" hidden></p>
+        <form id="say">
+            <div id="sent-with" hidden></div>
+            <label id="add" class="round">
+                <input id="photos" type="file" accept="image/*" multiple aria-label="Add a photo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </label>
+            <textarea id="words" rows="1" aria-label="Message" placeholder="Write to Claude"></textarea>
+            <button id="send" class="round" aria-label="Send">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path class="send" d="M12 19V6M6 12l6-6 6 6"/><rect class="stop" x="7" y="7" width="10" height="10" rx="2"/></svg>
+            </button>
+        </form>
+    </main>
+    <p id="nothing">Choose a conversation</p>
+</div>
+
+<dialog id="large" aria-label="Picture"><img alt=""><button class="round" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></dialog>
+</body>
+</html>

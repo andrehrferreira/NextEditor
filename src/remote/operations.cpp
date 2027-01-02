@@ -23,7 +23,7 @@ bool IsAsking(const std::vector<ChatEntry>& entries, std::string_view name, cons
 const std::vector<RemoteOperation>& RemoteOperations() {
     static const std::vector<RemoteOperation> operations = [] {
         std::vector<RemoteOperation> all;
-        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PushOperations(), ReportOperations(), BoardOperations(), StepsOperations(), WorkOperations(), AgentOperations(), ServerOperations()}) std::ranges::move(group, std::back_inserter(all));
+        for (std::vector<RemoteOperation>& group : std::vector{EditorOperations(), DocumentOperations(), SettingOperations(), WindowOperations(), MessageOperations(), HostOperations(), PhoneOperations(), BotOperations(), PushOperations(), ReportOperations(), BoardOperations(), StepsOperations(), WorkOperations(), AgentOperations(), ServerOperations()}) std::ranges::move(group, std::back_inserter(all));
         return all;
     }();
     return operations;

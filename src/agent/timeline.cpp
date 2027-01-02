@@ -47,7 +47,7 @@ bool IsOfClaudeCode(const Json& message) { return FlagOf(message, "isMeta") || F
 std::string SenderOf(const Json& message, const std::string& text) {
     const Json& origin = PartOf(message, "origin");
     std::string kind = TextOf(origin, "kind");
-    constexpr std::string_view kOthers[] = {"Another Claude session", kFromAgent, kFromOwnAgent, kFromParent, "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
+    constexpr std::string_view kOthers[] = {"Another Claude session", kFromBot, kFromAgent, kFromOwnAgent, kFromParent, "<agent-message", "<cross-session-message", "[Subagent hand-back]"};
     const bool isOther = kind == "peer" || std::ranges::any_of(kOthers, [&](std::string_view start) { return text.starts_with(start); });
     if (const size_t at = text.find("<agent-message from=\""); isOther && at != std::string::npos) {
         const size_t from = at + std::string_view("<agent-message from=\"").size();
@@ -405,7 +405,7 @@ void Timeline::TakePerson(const Json& message, const Json& whole) {
     }
     const std::string all = AllText(content);
     const auto relay = [&](std::string from) { AddRelayed(all, id, std::move(from)); };
-    if (all.starts_with(kFromBar)) return relay("");
+    if (all.starts_with(kFromBar) || all.starts_with(kFromPhone)) return relay("");
     if (std::string from = SenderOf(message, all); !from.empty()) {
         // "Task" does not say which one, and with many agents each answer would look the same.
         const ChatEntry* agent = from == "Task" ? FindTool(BegunBy(Between(all.substr(0, all.find("<result>")), "tool-use-id"))) : nullptr;

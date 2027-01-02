@@ -260,7 +260,7 @@ void Conversation::EndWork() {
     const bool wasWorking = m_isWorking;
     CloseProcess();
     EndTurn();
-    m_questions.clear(), m_queue.clear(), m_relayed.clear();
+    m_questions.clear(), m_queue.clear(), m_relayed.clear(), m_relayedPictures.clear();
     if (wasWorking) m_open.clear(); // what failed at its end can be tried again by the person
     m_isToldToGoOn = m_goesOnAfterStart = false;
     Changed();
