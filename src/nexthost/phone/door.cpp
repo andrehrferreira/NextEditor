@@ -10,8 +10,9 @@ namespace next {
 namespace {
 
 constexpr int kMostConnections = 32;
-constexpr size_t kLargestBody = 64 << 10;
-constexpr ULONGLONG kLongestBody = 10000; // milliseconds
+/// A message can have pictures, and a phone on the way sends them slowly.
+constexpr size_t kLargestBody = 64 << 10, kLargestMessage = 12 << 20;
+constexpr ULONGLONG kLongestBody = 10000, kLongestMessage = 120000; // milliseconds
 constexpr std::chrono::milliseconds kLooksIfThere{500};
 
 #pragma clang diagnostic push
@@ -56,7 +57,7 @@ const File* FileAt(std::string_view path) {
 }
 
 /// The page runs only its own script, talks only to this address, and no other page can have it inside.
-constexpr const char* kGuards = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+constexpr const char* kGuards = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
                                 "x-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\ncache-control: no-store\r\ncross-origin-resource-policy: same-origin\r\n";
 
 void Send(SOCKET socket, int status, std::string_view type, std::string_view body, const std::string& more = {}) {
@@ -64,8 +65,11 @@ void Send(SOCKET socket, int status, std::string_view type, std::string_view bod
     http::SendAll(socket, head.append(body));
 }
 
-void SendJson(SOCKET socket, const PhoneAnswer& answer) { Send(socket, answer.status, "application/json", answer.body.dump(-1, ' ', false, Json::error_handler_t::replace), answer.more); }
-void Refuse(SOCKET socket, int status, const char* why) { SendJson(socket, {.status = status, .body = {{"error", why}}}); }
+void SendAnswer(SOCKET socket, const PhoneAnswer& answer) {
+    if (!answer.bytes.empty()) return Send(socket, answer.status, answer.type, answer.bytes, answer.more);
+    Send(socket, answer.status, "application/json", answer.body.dump(-1, ' ', false, Json::error_handler_t::replace), answer.more);
+}
+void Refuse(SOCKET socket, int status, const char* why) { SendAnswer(socket, {.status = status, .body = {{"error", why}}}); }
 
 std::string Small(std::string text) {
     std::ranges::transform(text, text.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
@@ -130,6 +134,7 @@ struct PhoneDoor::Shared {
     Take take;
     std::atomic<int> connections = 0;
     std::atomic<bool> isClosed = false;
+    std::timed_mutex large;
 };
 
 bool PhoneDoor::Open(unsigned short port, Take take) {
@@ -188,12 +193,16 @@ void PhoneDoor::Serve(const std::shared_ptr<Shared>& shared, SOCKET from) {
     if (request->method == "POST") {
         // Another page can send a form here with the cookie of this one in an old browser, but cannot say that it comes from here.
         if (Small(request->Header("origin")) != (isLocal ? "http://" : "https://") + host || !Small(request->Header("content-type")).starts_with("application/json")) return Refuse(from, 403, "Only the page of this address may ask for that");
-        if (!http::ReadBody(from, *request, kLargestBody, kLongestBody)) return Refuse(from, 413, "That is too long");
+        // Nobody looked at yet who this is, so no more than one large message is in the memory at a time.
+        const bool isLarge = path == "/api/say" && request->Header("content-length").size() > 5;
+        const std::unique_lock turn = isLarge ? std::unique_lock(shared->large, std::chrono::seconds(20)) : std::unique_lock<std::timed_mutex>();
+        if (isLarge && !turn) return Refuse(from, 503, "Another message with pictures is on its way. Try again");
+        if (!http::ReadBody(from, *request, isLarge ? kLargestMessage : kLargestBody, isLarge ? kLongestMessage : kLongestBody)) return Refuse(from, 413, "That is too long");
     }
     const auto asked = std::make_shared<PhoneRequest>(std::move(*request), host, isLocal);
     shared->take(asked);
     while (!shared->isClosed) {
-        if (const std::optional<PhoneAnswer> answer = asked->Wait(kLooksIfThere)) return SendJson(from, *answer);
+        if (const std::optional<PhoneAnswer> answer = asked->Wait(kLooksIfThere)) return SendAnswer(from, *answer);
         if (http::HasLeft(from)) return void(asked->hasLeft = true);
     }
     asked->hasLeft = true;

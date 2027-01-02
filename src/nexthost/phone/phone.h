@@ -50,6 +50,7 @@ private:
     void Pair(Waiting& waiting, const std::string& login);
     void Answer(HostBase& host, Waiting& waiting);
     void Say(HostBase& host, Waiting& waiting);
+    void Stop(HostBase& host, Waiting& waiting);
     /// Asks a window for this request, which goes on when it answered.
     static void Ask(HostBase& host, Waiting& waiting, unsigned long process, const char* method, Json parameters);
     void Renew(HostBase& host);

@@ -1,5 +1,6 @@
 #include "nexthost/phone/phone.h"
 #include "agent/claude_link.h"
+#include "nexthost/services/file_kinds.h"
 #include "nexthost/services/press.h"
 #include "nexthost/windows.h"
 #include "platform/files.h"
@@ -22,7 +23,7 @@ constexpr double kLongestWait = 25;
 /// Seconds between two looks at a conversation that a page shows.
 constexpr double kLookEvery = 1;
 constexpr double kLongestAnswer = 35, kLongestYes = 120;
-constexpr size_t kLongestWords = 16000;
+constexpr size_t kLongestWords = 16000, kMostPictures = 6;
 constexpr int64_t kCookieLasts = 400 * 24 * 3600;
 constexpr const char* kNotPressed = "Only the person connects a phone, with the button in the window of the editor";
 
@@ -275,6 +276,7 @@ bool Phone::Advance(HostBase& host, Waiting& waiting) {
     case Waiting::Kind::Once:
         if (waiting.hasSaid) {
             if (!waiting.problem.empty()) throw std::runtime_error(waiting.problem);
+            if (const std::optional<std::string> picture = services::FromBase64(TextOf(waiting.said, "data")); picture && !picture->empty()) return request.Give({.bytes = *picture, .type = TextOf(waiting.said, "media")}), true;
             return request.Give({.body = std::move(waiting.said)}), true;
         }
         if (waited > kLongestAnswer) throw std::runtime_error("That window did not answer in time");
@@ -306,15 +308,20 @@ void Phone::Begin(HostBase& host, Waiting& waiting) {
     }
     if (isPost && path == "/api/answer") return Answer(host, waiting);
     if (isPost && path == "/api/say") return Say(host, waiting);
+    if (isPost && path == "/api/stop") return Stop(host, waiting);
     if (isPost) throw Refusal(404, "There is nothing here");
     if (path == "/api/state") return void(waiting.kind = Waiting::Kind::State);
-    if (path != "/api/conversation" && path != "/api/step") throw Refusal(404, "There is nothing here");
+    if (path != "/api/conversation" && path != "/api/step" && path != "/api/picture") throw Refusal(404, "There is nothing here");
     waiting.process = std::strtoul(request.Query("process").c_str(), nullptr, 10);
     const std::string session = request.Query("session");
     ConversationOf(WindowOf(host, waiting.process), session);
     if (path == "/api/step") {
         waiting.kind = Waiting::Kind::Once;
         return Ask(host, waiting, waiting.process, "step", {{"session", session}, {"tool", request.Query("tool")}});
+    }
+    if (path == "/api/picture") {
+        waiting.kind = Waiting::Kind::Once;
+        return Ask(host, waiting, waiting.process, "picture", {{"session", session}, {"agent", request.Query("agent")}, {"tool", request.Query("tool")}, {"number", std::atoll(request.Query("number").c_str())}, {"index", std::max(0, std::atoi(request.Query("index").c_str()))}});
     }
     waiting.kind = Waiting::Kind::Look;
     waiting.parameters = {{"session", session}, {"agent", request.Query("agent")}, {"after", request.Query("after")}};
@@ -348,11 +355,23 @@ void Phone::Say(HostBase& host, Waiting& waiting) {
     const auto process = static_cast<unsigned long>(NumberOf(body, "process"));
     const std::string session = TextOf(body, "session"), text = TextOf(body, "text");
     ConversationOf(WindowOf(host, process), session);
-    if (text.find_first_not_of(" \t\r\n") == std::string::npos) throw Refusal(400, "There is nothing to say");
+    const Json& pictures = PartOf(body, "pictures");
+    const bool hasPictures = pictures.is_array() && !pictures.empty();
+    if (hasPictures && pictures.size() > kMostPictures) throw Refusal(413, "Those are too many pictures");
+    if (!hasPictures && text.find_first_not_of(" \t\r\n") == std::string::npos) throw Refusal(400, "There is nothing to say");
     if (text.size() > kLongestWords) throw Refusal(413, "That is too long");
     waiting.kind = Waiting::Kind::Once;
     host.Log(LogLevel::Info, kPart, "The phone " + waiting.device + " wrote to a conversation");
-    Ask(host, waiting, process, "take_order", {{"session", session}, {"sentences", Json::array({{{"text", text}, {"source", "typed"}}})}, {"isConfirmed", true}, {"isFromPhone", true}});
+    Ask(host, waiting, process, "take_order", {{"session", session}, {"sentences", Json::array({{{"text", text}, {"source", "typed"}}})}, {"isConfirmed", true}, {"isFromPhone", true}, {"pictures", hasPictures ? pictures : Json::array()}});
+}
+
+void Phone::Stop(HostBase& host, Waiting& waiting) {
+    const Json body = BodyOf(*waiting.request);
+    const auto process = static_cast<unsigned long>(NumberOf(body, "process"));
+    const std::string session = TextOf(body, "session");
+    ConversationOf(WindowOf(host, process), session);
+    waiting.kind = Waiting::Kind::Once;
+    Ask(host, waiting, process, "stop_turn", {{"session", session}});
 }
 
 namespace {

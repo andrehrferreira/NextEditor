@@ -134,7 +134,7 @@ void Conversation::Restore(const Json& saved, bool goesOn) {
     const std::string session = TextOf(saved, "session"), account = TextOf(saved, "account");
     const bool beginsAgain = own && own->state == OwnAgent::State::Works && session.empty() && !own->next.empty();
     if (beginsAgain) own->state = OwnAgent::State::Waits;
-    if (own && (own->IsOver() || beginsAgain)) m_relayed.clear();
+    if (own && (own->IsOver() || beginsAgain)) m_relayed.clear(), m_relayedPictures.clear();
     m_sendsDraft = goesOn && FlagOf(saved, "sends");
     if (m_providerId != "claude") {
         if (IsFree(m_mode) && !GetSettings().On("agent.bypass")) m_mode = "default";
@@ -229,7 +229,7 @@ void Conversation::GoOnWithout(bool goesOn) {
     const KeptProcess* kept = m_link ? std::as_const(*m_link).Kept() : nullptr;
     const bool isRefused = kept && kept->IsRefused(); // its program still works, and two would write the same conversation
     CloseProcess();
-    m_earlier.clear(), m_relayed.clear(), m_toldShut.clear(), m_queue.clear(), m_answered.clear(), m_lostAgents.clear();
+    m_earlier.clear(), m_relayed.clear(), m_relayedPictures.clear(), m_toldShut.clear(), m_queue.clear(), m_answered.clear(), m_lostAgents.clear();
     m_session.clear(), m_account.clear(), m_file.clear(), m_title.clear();
     m_cut.reset(), m_goesWith.reset(), draft = {};
     m_leaves = false;

@@ -146,39 +146,6 @@ std::string AskedText(const App& app, const ToolUse& tool, const Json& input) {
 
 ImTextureID TextureOf(const LiveTexture& picture) { return reinterpret_cast<ImTextureID>(picture.View()); }
 
-/// Files of pictures that a text names, as a link, in code or as a plain path, which are there.
-std::vector<std::string> PicturesNamed(const App& app, const std::string& text) {
-    constexpr std::string_view kApart = " \t\r\n()[]<>`\"'|*";
-    std::vector<std::string> files;
-    const auto add = [&](std::string name) {
-        if (name.starts_with("file:///")) name.erase(0, 8);
-        for (const std::string& each : {name, Decoded(name)}) {
-            if (each.empty() || !IsUtf8(each) || !CanSeeFile(PathFrom(each))) continue;
-            std::error_code problem;
-            const std::filesystem::path file = app.chat.Folder() / PathFrom(each);
-            if (!std::filesystem::is_regular_file(file, problem)) continue;
-            if (const std::string whole = PathText(file); std::ranges::find(files, whole) == files.end()) files.push_back(whole);
-            return true;
-        }
-        return false;
-    };
-    for (size_t at = text.find_first_not_of(kApart); at < text.size(); at = text.find_first_not_of(kApart, at)) {
-        // A path between marks can have spaces.
-        const char mark = at ? text[at - 1] : ' ';
-        const char* const closing = mark == '(' ? ")\n" : mark == '<' ? ">\n" : mark == '`' ? "`\n" : mark == '"' ? "\"\n" : nullptr;
-        if (const size_t close = closing ? text.find_first_of(closing, at) : std::string::npos; close != std::string::npos && add(text.substr(at, close - at))) {
-            at = close;
-            continue;
-        }
-        const size_t end = std::min(text.find_first_of(kApart, at), text.size());
-        std::string word = text.substr(at, end - at);
-        at = end;
-        while (!word.empty() && std::string_view(".,:;!?").find(word.back()) != std::string_view::npos) word.pop_back();
-        add(std::move(word));
-    }
-    return files;
-}
-
 /// Of the faces of the agents: the colours of the logo and others far enough from them and from each other to tell apart,
 /// all clear on the dark panel.
 constexpr ImU32 kFaceTints[] = {brand::kCyan,
@@ -214,6 +181,38 @@ void AddNames(std::vector<std::string>& names, const std::vector<ChatEntry>& ent
 }
 
 } // namespace
+
+std::vector<std::string> PicturesNamed(const App& app, const std::string& text) {
+    constexpr std::string_view kApart = " \t\r\n()[]<>`\"'|*";
+    std::vector<std::string> files;
+    const auto add = [&](std::string name) {
+        if (name.starts_with("file:///")) name.erase(0, 8);
+        for (const std::string& each : {name, Decoded(name)}) {
+            if (each.empty() || !IsUtf8(each) || !CanSeeFile(PathFrom(each))) continue;
+            std::error_code problem;
+            const std::filesystem::path file = app.chat.Folder() / PathFrom(each);
+            if (!std::filesystem::is_regular_file(file, problem)) continue;
+            if (const std::string whole = PathText(file); std::ranges::find(files, whole) == files.end()) files.push_back(whole);
+            return true;
+        }
+        return false;
+    };
+    for (size_t at = text.find_first_not_of(kApart); at < text.size(); at = text.find_first_not_of(kApart, at)) {
+        // A path between marks can have spaces.
+        const char mark = at ? text[at - 1] : ' ';
+        const char* const closing = mark == '(' ? ")\n" : mark == '<' ? ">\n" : mark == '`' ? "`\n" : mark == '"' ? "\"\n" : nullptr;
+        if (const size_t close = closing ? text.find_first_of(closing, at) : std::string::npos; close != std::string::npos && add(text.substr(at, close - at))) {
+            at = close;
+            continue;
+        }
+        const size_t end = std::min(text.find_first_of(kApart, at), text.size());
+        std::string word = text.substr(at, end - at);
+        at = end;
+        while (!word.empty() && std::string_view(".,:;!?").find(word.back()) != std::string_view::npos) word.pop_back();
+        add(std::move(word));
+    }
+    return files;
+}
 
 std::string AgentFace::Code() const { return std::format("c{}h{}e{}m{}x{}", std::ranges::find(kFaceTints, tint) - std::begin(kFaceTints), head, eyes, mouth, extra); }
 

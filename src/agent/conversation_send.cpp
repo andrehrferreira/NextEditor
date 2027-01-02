@@ -177,6 +177,7 @@ bool Conversation::HasToReadPlan(const App& app) const {
 
 void Conversation::Say(App& app, Draft said) {
     m_toldShut.clear();
+    if (!said.text.starts_with('/')) std::ranges::move(std::exchange(m_relayedPictures, {}), std::back_inserter(said.attachments));
     m_work.TakeWords(said.text, true);
     if (!said.text.starts_with(kBoardAnswers) && !said.text.starts_with('/')) app.board.WithdrawOfWork(app, *this); // these words are the answer
     Json content = ContentOf(said);
@@ -227,7 +228,8 @@ bool Conversation::Relay(App& app, const std::string& project, const std::string
     return RelayFramed(app, SenderName(project, agent), RelayText(project, text, agent), true);
 }
 
-bool Conversation::RelayFramed(App& app, const std::string& from, std::string framed, bool joins) {
+bool Conversation::RelayFramed(App& app, const std::string& from, std::string framed, bool joins, std::vector<Attachment> pictures) {
+    std::ranges::move(pictures, std::back_inserter(m_relayedPictures));
     if (!joins) m_relayedUntil = 0;
     else if (m_relayed.empty()) m_relayedUntil = ImGui::GetTime() + GetSettings().Number("agent.join-messages");
     m_wasAlone = false; // somebody asks it for something now
@@ -248,6 +250,8 @@ bool Conversation::SendRelayed(App& app) {
     if (IsReading() || m_goesOnAfterStart || m_wasAlone || m_needsLoad || !m_questions.empty() || m_isBlocked || m_isAtCeiling || m_asksPerson || IsModelStarting()) return false;
     Queued message{NewUuid(), Json::array(), {}, m_leaves, std::exchange(m_relayed, {})};
     for (const auto& [from, whole] : message.relayed) message.content.push_back(TextBlock(whole));
+    message.draft.attachments = std::exchange(m_relayedPictures, {});
+    for (const Json& picture : ContentOf(message.draft)) message.content.push_back(picture);
     const std::string first = SentText(message.relayed.front().second);
     Deliver(app, std::move(message));
     TitleFrom(app, first);

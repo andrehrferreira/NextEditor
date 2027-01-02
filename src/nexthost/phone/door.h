@@ -20,6 +20,9 @@ struct PhoneAnswer {
     Json body = Json::object();
     /// A line of the head, such as a cookie. Empty for none.
     std::string more = {};
+    /// A picture in the place of the body, with its type.
+    std::string bytes = {};
+    std::string type = {};
 };
 
 /// A request of the page, between the thread of its connection and the one of the host.

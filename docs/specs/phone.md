@@ -14,9 +14,11 @@ The person leaves the desk and still sees what each open editor does, step by st
 |-------|------|
 | **Phone: Connect** in the palette | Turns the page on, gives it to the devices in Tailscale, makes a code, and lists the phones that are connected |
 | The list on the phone | Each window with its project and folder, and in it each conversation: state, model, account, agents at work, the start of the last answer, and the question that waits. What waits is counted at the top and in the title |
-| A conversation | The last 80 entries: what was said, each tool with its state, and at a press what it was asked, the lines that it changed and what it answered. A tab for each agent, with its own steps |
+| A conversation | The last 80 entries as a talk: the person on the right, the answers over the whole width with their tables, lists and code. The steps between two answers stand together in one line, which says what goes on and opens to each of them: what it was asked, the lines that it changed and what it answered |
+| Pictures | In the conversation: those that the person sent, those that a tool gave and those that an answer names. A press shows one large |
+| The agents | How many there are, and each one under the one that began it, with what it does now, its time, its tokens, how many tools it used and the model it was asked for. A press opens its own steps |
 | A question | Whole, with its choices. A yes to something risky needs a second press. A detail over 16,000 bytes is not shown whole, so its yes is only in the editor |
-| The box | A message to the conversation. On the screen of the editor it has the mark **from the phone** |
+| The box | A message to the conversation, with up to 6 photos, which the phone makes as small as the model looks at. On the screen of the editor it has the mark **from the phone**. With nothing written, its button stops the answer |
 
 With more than 820 pixels the list and the conversation are beside each other, so the same page works on a tablet or another computer.
 
@@ -49,7 +51,7 @@ The page is three files of this project, built into the host. It loads nothing f
 
 ## What goes to the phone
 
-Only to a phone that looks, and only what it looks at. Keys in the output of a tool are hidden ([secrets.h](../../src/platform/secrets.h)). Pictures are only counted. The log has that a phone answered or wrote, and never what.
+Only to a phone that looks, and only what it looks at. Keys in the output of a tool are hidden ([secrets.h](../../src/platform/secrets.h)). A picture goes only when its place comes on the screen, and only one that the conversation has or names: the phone asks for it by its entry and never by a path. The log has that a phone answered or wrote, and never what.
 
 ## Requests
 
@@ -60,13 +62,15 @@ Only to a phone that looks, and only what it looks at. Keys in the output of a t
 | `GET /api/step?process=&session=&tool=` | One use of a tool |
 | `POST /api/pair`, `/api/leave` | Connects this phone, or takes it away |
 | `POST /api/answer` | `{"process", "session", "id", "choice", "isSure"}`. The window looks at the question again before it takes the answer |
-| `POST /api/say` | `{"process", "session", "text"}`, of at most 16,000 bytes |
+| `GET /api/picture?process=&session=&tool=&agent=&number=&index=` | A picture of a tool, or of an entry |
+| `POST /api/say` | `{"process", "session", "text", "pictures"}`: at most 16,000 bytes of text and 6 pictures in base64, 12 MB in all. The host takes one large message at a time |
+| `POST /api/stop` | `{"process", "session"}`. Stops the answer, as the button of the editor does |
 
-The host asks the window with the internal operations `conversation`, `step`, `answer_question` and `take_order` ([nexthost](nexthost.md#the-host-asks-a-window)), and the window asks the host with `phone.state`, `phone.code`, `phone.allow`, `phone.share` and `phone.forget`.
+The host asks the window with the internal operations `conversation`, `step`, `picture`, `answer_question`, `take_order` and `stop_turn` ([nexthost](nexthost.md#the-host-asks-a-window)), and the window asks the host with `phone.state`, `phone.code`, `phone.allow`, `phone.share` and `phone.forget`.
 
 ## Cost
 
-No tokens until the person writes: a message is one turn of that conversation, as from its own box. Nothing is asked of a window while no page looks, and a page in the background asks nothing.
+No tokens until the person writes: a message is one turn of that conversation, as from its own box, and a photo costs what it costs there. Nothing is asked of a window while no page looks, and a page in the background asks nothing.
 
 ## Files
 
@@ -81,4 +85,4 @@ No tokens until the person writes: a message is one turn of that conversation, a
 ## Still open
 
 - A notice on the phone while the page is closed (Web Push). On an iPhone it needs the page on the Home Screen. Then the host has to stay without a window, as with the assistant.
-- To stop an answer, and to open a conversation from the phone.
+- To open a conversation from the phone.

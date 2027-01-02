@@ -1,4 +1,5 @@
 #include "agent/agent_words.h"
+#include "agent/pictures.h"
 #include "agent/relay.h"
 #include "agent/tool_look.h"
 #include "app/app.h"
@@ -127,6 +128,9 @@ Conversation& Asked(App& app, const RemoteCall& call) {
 
 namespace {
 
+/// How a JPEG begins in base64.
+constexpr std::string_view kJpeg = "/9j/";
+
 std::optional<Json> AnswerQuestion(App& app, RemoteCall& call) {
     Conversation& tab = Asked(app, call);
     const std::string id = call.Get<std::string>("id", "");
@@ -172,8 +176,18 @@ std::optional<Json> TakeOrder(App& app, RemoteCall& call) {
         order.words += (order.words.empty() ? "" : "\n") + TextOf(each, "text");
         order.isHeard |= TextOf(each, "by") == "voice";
     }
-    if (order.words.find_first_not_of(" \t\r\n") == std::string::npos) throw std::runtime_error("The order has no words of the person");
-    Json taken = app.chat.TakeOrder(app, tab, order);
+    std::vector<Attachment> pictures;
+    for (const Json& each : call.Get<Json>("pictures", Json::array())) {
+        std::optional<Attachment> picture = each.is_string() ? PictureFromBase64(each.get<std::string>(), "Picture") : std::nullopt;
+        if (!picture) throw std::runtime_error("That picture cannot be read");
+        if (const std::string& data = each.get_ref<const std::string&>(); data.starts_with(kJpeg)) picture->data = data, picture->media = "image/jpeg"; // a photo is many times larger as a PNG
+        pictures.push_back(std::move(*picture));
+    }
+    if (order.words.find_first_not_of(" \t\r\n") == std::string::npos) {
+        if (pictures.empty()) throw std::runtime_error("The order has no words of the person");
+        order.words = "[picture]";
+    }
+    Json taken = app.chat.TakeOrder(app, tab, order, std::move(pictures));
     app.Log(LogLevel::Info, "Host", order.isFromPhone ? "The person wrote to a conversation from the phone" : "The person sent an order to a conversation from the bar of the assistant");
     return taken;
 }
@@ -249,7 +263,7 @@ std::vector<RemoteOperation> HostOperations() {
         {"last_answer", "The end of the last answer of a conversation.", R"({"session": {"type": "string"}, "letters": {"type": "integer"}})", {}, RemoteEffect::Reads, GiveLastAnswer, true},
         {"come_forward", "Brings this window to the front, with the conversation.", R"({"session": {"type": "string"}})", {}, RemoteEffect::Reads, ComeForward, true},
         {"take_order", "What the person said to the assistant for a conversation, word for word.",
-         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isByVoice": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
+         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isByVoice": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}, "pictures": {"type": "array", "items": {"type": "string"}}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
         {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week, to change the team, to connect a phone or to change a bot. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
     };
 }

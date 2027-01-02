@@ -3,6 +3,7 @@
 Claude Code is tests/fake_claude.py and Tailscale is tests/fake_tailscale.py, so nothing of the person is touched. The page itself is
 asked as a browser asks it, and looked at by hand.
 """
+import base64
 import http.client
 import json
 import os
@@ -58,6 +59,15 @@ class PhoneBase(HostTest):
             reply = line.getresponse()
             text = reply.read().decode()
             return reply.status, json.loads(text) if path.startswith("/api/") else text, reply.getheader("set-cookie") or ""
+        finally:
+            line.close()
+
+    def picture(self, path, cookie):
+        line = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            line.request("GET", path, headers={"cookie": cookie})
+            reply = line.getresponse()
+            return reply.status, reply.getheader("content-type"), reply.read()
         finally:
             line.close()
 
@@ -208,6 +218,34 @@ class PhoneTest(PhoneBase, AgentTest):
         self.assertEqual(self.ask("/api/leave", {}, cookie, **far)[0], 200)
         self.assertEqual(self.ask("/api/state", cookie=cookie, **far)[0], 401)
         self.assertEqual(self.page.call("phone.state")["devices"], [])
+
+    def test_pictures_go_both_ways_and_the_phone_stops_an_answer(self):
+        drawn = Path(__file__).parents[1] / "src/nexthost/phone/icon.png"
+        data = drawn.read_bytes()
+        self.open_window("tool Bash " + json.dumps({"command": "draw", "answer": "drawn", "picture": drawn.as_posix()}) + "|wait", "type do t", "key enter")
+        cookie = self.pair()
+        look = self.talk(cookie)
+        window, talk = wait_until(lambda: (now := look())[1].get("session") and now, 60, "no conversation began")
+        where = {"process": window["process"], "session": talk["session"]}
+        path = "process={process}&session={session}".format(**where)
+
+        def entries():
+            return self.ask("/api/conversation?" + path, cookie=cookie)[1]["entries"]
+
+        tool = wait_until(lambda: next((each for each in entries() if each.get("pictures")), None), 60, "the picture did not come")["tool"]["id"]
+        self.assertEqual(self.picture(f"/api/picture?{path}&tool={tool}&index=0", cookie), (200, "image/png", data))
+        self.assertEqual(self.picture(f"/api/picture?{path}&tool={tool}&index=1", cookie)[0], 409)
+        self.assertEqual(self.picture(f"/api/picture?{path}&tool={tool}&index=0", "")[0], 401)
+        self.assertEqual(self.ask("/api/stop", where)[0], 401)
+        self.assertEqual(self.ask("/api/stop", where, cookie)[0], 200)
+        wait_until(lambda: look()[1]["state"] != "working", 60, "the answer goes on")
+        self.assertEqual(self.ask("/api/stop", where, cookie)[0], 409)
+        for pictures, status in ((["aGVsbG8="], 409), ([5], 409), (["a"] * 7, 413)):
+            self.assertEqual(self.ask("/api/say", {**where, "text": "look", "pictures": pictures}, cookie)[0], status)
+        self.assertEqual(self.ask("/api/say", {**where, "text": "", "pictures": [base64.b64encode(data).decode()]}, cookie)[0], 200)
+        sent = wait_until(lambda: next((each for each in entries() if each["kind"] == "person" and each.get("pictures")), None), 60, "the photo did not arrive")
+        status, kind, got = self.picture(f"/api/picture?{path}&number={sent['number']}&index=0", cookie)
+        self.assertEqual((status, kind, got[:4]), (200, "image/png", b"\x89PNG"))
 
     def test_a_yes_from_the_phone_lets_the_tool_run(self):
         self.open_window(PUSH + "|say done", 'type do t', "key enter")

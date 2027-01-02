@@ -250,7 +250,7 @@ public:
     /// in line as those do. `agent` is the name of the one that sent it, empty for Claude. False when Claude Code does not start.
     bool Relay(App& app, const std::string& project, const std::string& text, const std::string& agent = "");
     /// The same with a message that has its frame already. One that does not join others goes at once.
-    bool RelayFramed(App& app, const std::string& from, std::string framed, bool joins);
+    bool RelayFramed(App& app, const std::string& from, std::string framed, bool joins, std::vector<Attachment> pictures = {});
     /// Takes one back that still waits here, because the model has read it in another way.
     void DropRelayed(const std::string& framed);
     /// Messages of other windows that are here and not sent yet.
@@ -608,6 +608,8 @@ private:
     bool m_wasAlone = false;
     /// From other windows and not sent yet: the project and the whole text.
     std::vector<std::pair<std::string, std::string>> m_relayed;
+    /// What the person sent with one of them from the phone. They go in with the next message.
+    std::vector<Attachment> m_relayedPictures;
     /// Until when they wait for more, so that all go in together and the conversation is read once.
     double m_relayedUntil = 0;
     std::vector<Question> m_questions;
