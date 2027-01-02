@@ -74,6 +74,17 @@ class BotsTest(HostTest, AgentTest):
         self.refuses("Only the person changes bots.enabled", editor.call, "set_settings", values={"bots.enabled": False})
         self.refuses("Only the host of the editor asks for this", editor.call, "take_bot", bot="Mine", text="say x")
 
+    def test_an_agent_proposes_a_bot_and_only_the_person_saves_it(self):
+        editor = self.work("say done")
+        morning = {"name": "Morning", "text": "Run the tests", "when": "time", "time": "08:30", "isWorkday": True}
+        for wrong, reason in (({"time": "25:00"}, "like 08:30"), ({"when": "always"}, "ended, failed or time"), ({"text": " "}, "needs a name")):
+            self.refuses(reason, editor.call, "propose_bot", **{**morning, **wrong})
+        self.assertFalse(editor.call("propose_bot", **morning)["isSaved"])
+        editor.window_input(steps=["see Words of the bot"])
+        self.refuses("has a bot open", editor.call, "propose_bot", **morning)
+        kept = json.loads((self.store / "host" / "bots" / "bots.json").read_text(encoding="utf-8"))["bots"]
+        self.assertNotIn("Morning", [each["name"] for each in kept])
+
     def test_what_a_bot_needs_is_said(self):
         self.work("say done")
         window = self.line("window")

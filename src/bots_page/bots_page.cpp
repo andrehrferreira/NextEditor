@@ -24,6 +24,8 @@ constexpr double kLookEvery = 1;
 constexpr std::array<const char*, 3> kWhen = {"ended", "failed", "time"};
 constexpr std::array<const char*, 3> kWhenNames = {"An agent finishes", "An agent fails", "At a time of day"};
 constexpr size_t kShownDeeds = 6;
+/// A window that came by itself takes no press that was meant for what was there before.
+constexpr double kRestsFor = 1;
 
 void Wrapped(const std::string& text, ImU32 tint = color::kText) {
     ImGui::PushStyleColor(ImGuiCol_Text, tint);
@@ -94,6 +96,19 @@ Json BotsPage::BotOf(const Form& form) {
     return {{"id", form.id}, {"name", form.name}, {"folder", form.folder}, {"text", form.text}, {"isOn", form.isOn}, {"isNew", form.isNew}, {"isWorkday", form.isWorkday}, {"when", kWhen[static_cast<size_t>(form.when)]}, {"longerThan", form.minutes * 60}, {"minute", form.hour * 60 + form.minute}};
 }
 
+bool BotsPage::Propose(const Json& bot) {
+    if (m_form) return false;
+    m_form = FormOf(bot), m_form->proposed = ImGui::GetTime(), m_said->problem.clear();
+    m_opens = true;
+    return true;
+}
+
+void BotsPage::TurnOn() {
+    GetSettings().layers.editor["host.enabled"] = true;
+    GetSettings().layers.editor["bots.enabled"] = true;
+    m_nextLook = 0;
+}
+
 std::string BotsPage::ProjectName(const std::string& folder) const { return folder.empty() ? "any project" : PathText(PathFrom(folder).filename()); }
 
 void BotsPage::DrawBot(App& app, const Json& bot) {
@@ -133,11 +148,7 @@ void BotsPage::DrawDeeds() const {
 void BotsPage::DrawList(App& app, bool isOn) {
     Wrapped("A bot writes to an agent for you when something happens. Each message is one turn of that agent, so it costs tokens. A bot never answers a question or approves a command.", color::kMuted);
     Gap();
-    if (!isOn && TextButton(icon::kPower, "Turn bots on", true) && MayPress()) {
-        GetSettings().layers.editor["host.enabled"] = true;
-        GetSettings().layers.editor["bots.enabled"] = true;
-        m_nextLook = 0;
-    }
+    if (!isOn && TextButton(icon::kPower, "Turn bots on", true) && MayPress()) TurnOn();
     if (isOn && TextButton(icon::kPause, "Stop all bots") && MayPress()) GetSettings().layers.editor["bots.enabled"] = false;
     if (!m_said->state.is_object()) return;
     Gap();
@@ -159,9 +170,10 @@ void BotsPage::DrawProjects(Form& form) const {
     ImGui::EndCombo();
 }
 
-void BotsPage::DrawForm(App& app) {
+void BotsPage::DrawForm(App& app, bool isOn) {
     Form& form = *m_form;
-    Strong(form.id.empty() ? "New bot" : "Change the bot");
+    Strong(form.proposed > 0 ? "An agent proposes this bot" : form.id.empty() ? "New bot" : "Change the bot");
+    if (form.proposed > 0) Wrapped("Read what it says before you save it. It goes to your agents as your own words, and each time costs tokens.", color::kMuted);
     Field("Name");
     ImGui::InputText("##name", &form.name);
     NameItem("Name of the bot");
@@ -195,17 +207,24 @@ void BotsPage::DrawForm(App& app) {
     if (form.when == 2) Muted("It opens a new conversation. The project has to be open at that time.");
     else Checkbox("In a new conversation, which knows nothing of this one", &form.isNew);
     Field("What it says to the agent");
-    ImGui::InputTextMultiline("##text", &form.text, {-FLT_MIN, Px(120)}, ImGuiInputTextFlags_WordWrap);
+    ImGui::InputTextMultiline("##text", &form.text, {-FLT_MIN, Px(form.proposed > 0 ? 200 : 120)}, ImGuiInputTextFlags_WordWrap);
     NameItem("Words of the bot");
     Gap();
+    if (form.proposed > 0 && !isOn) {
+        Wrapped("Bots are off, and this one works only when they are on.", color::kGold);
+        if (TextButton(icon::kPower, "Turn bots on") && MayPress()) TurnOn();
+        Gap();
+    }
+    ImGui::BeginDisabled(!m_said->state.is_object() || ImGui::GetTime() < form.proposed + kRestsFor);
     if (TextButton(icon::kCheck, "Save", true)) Press(app, "bots.save", {{"bot", BotOf(form)}});
+    ImGui::EndDisabled();
     ImGui::SameLine();
     if (TextButton(icon::kX, "Cancel")) m_form.reset(), m_said->problem.clear();
 }
 
 void BotsPage::Draw(App& app) {
-    if (std::exchange(m_opens, false)) ImGui::OpenPopup(kTitle), m_nextLook = 0, m_said->problem.clear(), m_form.reset();
-    if (!ImGui::IsPopupOpen(kTitle)) return;
+    if (std::exchange(m_opens, false)) ImGui::OpenPopup(kTitle), m_nextLook = 0, m_said->problem.clear(), m_form = m_form && m_form->proposed > 0 ? m_form : std::nullopt;
+    if (!ImGui::IsPopupOpen(kTitle)) return m_form.reset();
     const ImVec2 window = ImGui::GetMainViewport()->Size;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSizeConstraints({Px(540), 0}, {Px(540), window.y - Px(40)});
@@ -221,7 +240,7 @@ void BotsPage::Draw(App& app) {
         } else {
             if (settings.On("host.enabled")) Look(app);
             if (isOn && app.link.Now() == HostLink::State::Stopped) Wrapped(app.link.Problem(), color::kGold);
-            if (m_form) DrawForm(app);
+            if (m_form) DrawForm(app, isOn);
             else DrawList(app, isOn);
         }
         ImGui::EndDisabled();

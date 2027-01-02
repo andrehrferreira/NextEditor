@@ -12,7 +12,7 @@ The person leaves the desk and still sees what each open editor does, step by st
 
 | Where | What |
 |-------|------|
-| **Phone: Connect** in the palette | Turns the page on, gives it to the devices in Tailscale, makes a code, and lists the phones that are connected |
+| **Phone: Connect** in the palette, and its icon at the bottom of the activity bar with a green dot while the page is on | Turns the page on, gives it to the devices in Tailscale, makes a code, and lists the phones that are connected |
 | The list on the phone | Each window with its project and folder, and in it each conversation: state, model, account, agents at work, the start of the last answer, and the question that waits. What waits is counted at the top and in the title |
 | A conversation | The last 80 entries as a talk: the person on the right, the answers over the whole width with their tables, lists and code. The steps between two answers stand together in one line, which says what goes on and opens to each of them: what it was asked, the lines that it changed and what it answered |
 | Pictures | In the conversation: those that the person sent, those that a tool gave and those that an answer names. A press shows one large |

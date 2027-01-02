@@ -13,6 +13,8 @@ class App;
 class BotsPage {
 public:
     void Show() { m_opens = true; }
+    /// Opens the window with a bot that an agent wrote. It counts only when the person saves it. False while the person writes one.
+    bool Propose(const Json& bot);
     /// Over the window, in every frame.
     void Draw(App& app);
     /// If this is the number of the last press. It is used up then.
@@ -37,6 +39,8 @@ private:
         std::string id, name, folder, text;
         bool isOn = true, isNew = false, isWorkday = false;
         int when = 0, minutes = 2, hour = 8, minute = 0;
+        /// When an agent proposed it, 0 when the person began it.
+        double proposed = 0;
     };
 
     bool MayPress() const;
@@ -45,11 +49,12 @@ private:
     void Press(App& app, const char* method, Json parameters);
     static Form FormOf(const Json& bot);
     static Json BotOf(const Form& form);
+    void TurnOn();
     std::string ProjectName(const std::string& folder) const;
     void DrawList(App& app, bool isOn);
     void DrawBot(App& app, const Json& bot);
     void DrawDeeds() const;
-    void DrawForm(App& app);
+    void DrawForm(App& app, bool isOn);
     void DrawProjects(Form& form) const;
 
     std::shared_ptr<Said> m_said = std::make_shared<Said>();

@@ -1,6 +1,6 @@
 # Bots: when something happens, tell an agent
 
-Built: three occasions, two bots to begin with, the window of the command **Bots: Open**, limits and the list of what they did. Off by default: `bots.enabled`, which needs `host.enabled`. Each bot is off too until the person turns it on.
+Built: three occasions, two bots to begin with, the window of the command **Bots: Open** and of its icon at the bottom of the activity bar, limits and the list of what they did. Off by default: `bots.enabled`, which needs `host.enabled`. Each bot is off too until the person turns it on.
 
 It is a part of the [host](nexthost.md), which knows every window and its events.
 
@@ -21,8 +21,8 @@ The person writes down once what they would write each time: "review what you ju
 ## What a bot cannot do
 
 - It only sends words. It answers no question and approves nothing, and the frame of its message says that to the agent ([relay.h](../../src/agent/relay.h)). What needs a yes waits for the person, also on the [phone](phone.md).
-- Its words are those that the person wrote. Nothing that came from outside, such as an answer, a log or an issue, is ever added to them.
-- Only a press in the window adds, changes or turns on a bot, as with the [keys](ai-services.md). `set_settings` refuses `bots.*` to an agent.
+- Its words are those that the person wrote or read and saved. Nothing that came from outside, such as an answer, a log or an issue, is ever added to them.
+- Only a press in the window adds, changes or turns on a bot, as with the [keys](ai-services.md). `set_settings` refuses `bots.*` to an agent. An agent that the person asked can write one with the tool `propose_bot`: the window opens with it, and nothing is kept until the person presses **Save**, which takes no press in its first second. It does not write over a bot that the person has open.
 
 ## When it stays quiet
 
@@ -47,7 +47,7 @@ A message is one turn of the conversation: it reads all of it again, for 5% of i
 |---|---|
 | `src/nexthost/bots/` | `bots` is the part, `bot` what a bot is |
 | `host/bots/bots.json` | The bots and the last 50 things that they did, without their words |
-| `src/remote/bot_operations.cpp` | `take_bot`, how the words arrive in a window. Only the host asks for it |
+| `src/remote/bot_operations.cpp` | `take_bot`, how the words arrive in a window, which only the host asks for, and `propose_bot` |
 | `src/bots_page/` | The window of the command |
 | `tests/test_bots.py` | The checks |
 
