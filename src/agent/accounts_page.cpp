@@ -361,20 +361,85 @@ void AccountsPage::ReadAgain(Assistant& assistant) {
     m_seen = -2; // and the other ones ask as they do when the page opens
 }
 
-void AccountsPage::AskAntigravity(Assistant& assistant) {
-    if (m_agyAskingUsage) return;
-    m_agyUsageBuffer.clear();
-    m_agyAskingUsage = AgyLink::AskUsage(m_agyUsage, assistant.shared.AgyOfTheDefaultAccount());
+void AccountsPage::StartNextAgyUsage(Assistant& assistant) {
+    while (!m_agyUsage.isAsking && !m_agyUsageQueue.empty()) {
+        const std::string id = m_agyUsageQueue.front();
+        m_agyUsageQueue.erase(m_agyUsageQueue.begin());
+        std::filesystem::path folder;
+        bool exists = id.empty();
+        if (!id.empty()) {
+            for (const ProviderAccount& account : assistant.shared.providerAccounts.List("antigravity")) {
+                if (account.id == id) {
+                    folder = account.folder;
+                    exists = true;
+                    break;
+                }
+            }
+        }
+        if (!exists) continue;
+        if (!id.empty() && !AgyLink::HasSavedSecretFor(id)) continue;
+        if (AgyLink::HasSavedSecretFor(id)) AgyLink::ActivateSecretFor(id);
+        m_agyUsage.accountId = id;
+        m_agyUsage.buffer.clear();
+        m_agyUsage.isAsking = AgyLink::AskUsage(m_agyUsage.process, assistant.shared.agyProgram, folder);
+    }
+    if (!m_agyUsage.isAsking && m_agyUsageQueue.empty() && m_agySavedBeforeRefresh) {
+        AgyLink::WriteActiveSecret(*m_agySavedBeforeRefresh);
+        m_agySavedBeforeRefresh.reset();
+    }
+}
+
+void AccountsPage::AskAntigravity(Assistant& assistant, const std::string& onlyId, bool onlyOne) {
+    if (assistant.shared.agyProgram.empty()) return;
+    const std::string activeId = assistant.shared.providerAccounts.Active("antigravity").id;
+    // Preserve the current default account token before any account swap occurs.
+    if (!AgyLink::HasSavedSecretFor("") && activeId.empty())
+        AgyLink::SaveActiveSecretFor("");
+
+    const auto enqueue = [&](const std::string& id) {
+        if (m_agyUsage.isAsking && m_agyUsage.accountId == id) return;
+        if (std::ranges::find(m_agyUsageQueue, id) == m_agyUsageQueue.end()) m_agyUsageQueue.push_back(id);
+    };
+    if (onlyOne) {
+        enqueue(onlyId);
+    } else {
+        if (activeId.empty() || AgyLink::HasSavedSecretFor("")) enqueue("");
+        for (const ProviderAccount& account : assistant.shared.providerAccounts.List("antigravity"))
+            if (AgyLink::HasSavedSecretFor(account.id)) enqueue(account.id);
+    }
+    if (!m_agyUsage.isAsking && !m_agyUsageQueue.empty()) {
+        if (!m_agySavedBeforeRefresh) m_agySavedBeforeRefresh = AgyLink::ReadActiveSecret();
+        StartNextAgyUsage(assistant);
+    }
 }
 
 void AccountsPage::UpdateAntigravity(Assistant& assistant) {
-    if (!m_agyAskingUsage) return;
-    const bool isAlive = m_agyUsage.IsRunning();
-    for (const std::string& line : m_agyUsage.ReadLines()) m_agyUsageBuffer += line + "\n";
-    if (!isAlive && !m_agyUsage.IsRunning()) {
-        m_agyAskingUsage = false;
-        const auto parsed = AgyLink::ParseUsage(m_agyUsageBuffer);
-        if (!parsed.empty()) assistant.shared.agyLimits = parsed, assistant.shared.agyUsageRead = Now();
+    if (m_providerLoginRunning && !m_providerLogin.IsRunning()) {
+        m_providerLoginRunning = false;
+        if (m_providerLoginIsLogin) {
+            AgyLink::SaveActiveSecretFor(m_providerLoginAccountId);
+            AskAntigravity(assistant, m_providerLoginAccountId, true);
+        } else {
+            AgyLink::ForgetSecretFor(m_providerLoginAccountId);
+            assistant.shared.agyLimitsByAccount.erase(m_providerLoginAccountId);
+            assistant.shared.agyUsageReadByAccount.erase(m_providerLoginAccountId);
+            if (m_providerLoginAccountId.empty()) assistant.shared.agyLimits.clear(), assistant.shared.agyUsageRead = 0;
+        }
+    }
+    if (!m_agyUsage.isAsking) return;
+    const bool isAlive = m_agyUsage.process.IsRunning();
+    for (const std::string& line : m_agyUsage.process.ReadLines()) m_agyUsage.buffer += line + "\n";
+    if (!isAlive && !m_agyUsage.process.IsRunning()) {
+        const std::string id = m_agyUsage.accountId;
+        m_agyUsage.isAsking = false;
+        const auto parsed = AgyLink::ParseUsage(m_agyUsage.buffer);
+        if (!parsed.empty()) {
+            const int64_t now = Now();
+            assistant.shared.agyLimitsByAccount[id] = parsed;
+            assistant.shared.agyUsageReadByAccount[id] = now;
+            if (id.empty()) assistant.shared.agyLimits = parsed, assistant.shared.agyUsageRead = now;
+        }
+        StartNextAgyUsage(assistant);
     }
 }
 
@@ -601,17 +666,21 @@ bool AccountsPage::DrawMissing(App& app, Assistant& assistant, const ProviderSpe
     return looksAgain;
 }
 
-/// The quota of Antigravity, which it tells only of its default account. Returns if there is one.
+/// The quota of Antigravity, isolated per account via the OS keyring (libsecret on Linux, Credential Manager on Windows).
 bool AccountsPage::DrawAntigravity(Assistant& assistant, const ProviderAccount& account) {
-    const std::string why = assistant.shared.WhyNoAgyCommands();
     std::vector<AccountLimit> limits;
-    if (account.folder.empty())
-        for (const AgyUsageLimit& limit : assistant.shared.agyLimits)
-            if (!limit.disabled) limits.push_back({limit.group + " - " + limit.window, limit.used, limit.returns});
+    const auto found = assistant.shared.agyLimitsByAccount.find(account.id);
+    const std::vector<AgyUsageLimit>& source = found != assistant.shared.agyLimitsByAccount.end() ? found->second
+                                               : account.id.empty()                             ? assistant.shared.agyLimits
+                                                                                                : std::vector<AgyUsageLimit>{};
+    for (const AgyUsageLimit& limit : source)
+        if (!limit.disabled) limits.push_back({limit.group + " - " + limit.window, limit.used, limit.returns});
+    const bool isAsking = (m_agyUsage.isAsking && m_agyUsage.accountId == account.id)
+                          || std::ranges::find(m_agyUsageQueue, account.id) != m_agyUsageQueue.end();
     if (!limits.empty()) DrawLimits(limits);
-    else if (!why.empty()) Wrapped("The quota is told " + why + ".", color::kFaint);
-    else if (!account.folder.empty()) Wrapped("The quota is told only for the default account of Antigravity.", color::kFaint);
-    else Wrapped(m_agyAskingUsage ? "Reading quota usage..." : "No quota information yet.", color::kFaint);
+    else if (isAsking) Wrapped("Reading quota usage...", color::kFaint);
+    else if (!account.id.empty() && !AgyLink::HasSavedSecretFor(account.id)) Wrapped("Log in to save this account's credentials and read its quota.", color::kFaint);
+    else Wrapped("No quota information yet.", color::kFaint);
     return !limits.empty();
 }
 
@@ -657,14 +726,26 @@ void AccountsPage::DrawProvider(App& app, Assistant& assistant, const ProviderSp
     else Wrapped("The editor does not read the limits of " + spec.name, color::kFaint);
 
     const auto logIn = [&](bool isLogin) {
-        if (isAgy) OpenProviderLogin(m_providerLogin, spec, account.folder, isLogin);
-        else login.Open(spec, account.folder);
+        if (isAgy) {
+            const std::string activeId = store.Active("antigravity").id;
+            if (!AgyLink::HasSavedSecretFor(activeId)) AgyLink::SaveActiveSecretFor(activeId);
+            if (OpenProviderLogin(m_providerLogin, spec, account.folder, isLogin)) {
+                m_providerLoginAccountId = account.id;
+                m_providerLoginIsLogin = isLogin;
+                m_providerLoginRunning = true;
+            }
+        } else {
+            login.Open(spec, account.folder);
+        }
     };
     const bool opensAgain = isTold && login.IsWaiting(), canLogIn = !opensAgain && !hasQuota && !isIn && !(isTold && login.Now() == State::Unknown);
     const char* const logInText = opensAgain ? "Open again" : "Log in";
     const bool hasLogin = opensAgain || canLogIn;
     StartFoot((isUsed ? 0 : CardButtonWidth("Use")) + (!isUsed && hasLogin ? ImGui::GetStyle().ItemSpacing.x : 0) + (hasLogin ? CardButtonWidth(logInText) : 0));
-    if (!isUsed && CardButton("Use")) store.Use(spec.id, account.id), assistant.shared.hasChanged = true;
+    if (!isUsed && CardButton("Use")) {
+        if (isAgy) AgyLink::ActivateSecretFor(account.id);
+        store.Use(spec.id, account.id), assistant.shared.hasChanged = true;
+    }
     if (!isUsed && hasLogin) ImGui::SameLine();
     if (hasLogin && CardButton(logInText, head.isOut && !opensAgain)) logIn(true);
     if (opensAgain) Tooltip("Ends the login that waits and opens it once more");
@@ -673,12 +754,14 @@ void AccountsPage::DrawProvider(App& app, Assistant& assistant, const ProviderSp
     GoToMenu();
     if (IconButton("more", icon::kEllipsis, ("More about " + (account.id.empty() ? spec.name : account.name + " of " + spec.name)).c_str())) ImGui::OpenPopup("##more");
     if (!BeginMenuPopup("##more")) return;
-    if (isAgy && account.folder.empty() && assistant.shared.WhyNoAgyCommands().empty() && MenuEntry("Refresh", icon::kRefreshCw)) AskAntigravity(assistant);
+    const bool canRefreshAgy = isAgy && !assistant.shared.agyProgram.empty() && ((account.folder.empty() && assistant.shared.WhyNoAgyCommands().empty()) || AgyLink::HasSavedSecretFor(account.id));
+    if (canRefreshAgy && MenuEntry("Refresh", icon::kRefreshCw)) AskAntigravity(assistant, account.id, true);
     if (MenuEntry(isAgy ? "Log in" : "Log in again or with another account...", icon::kLogIn)) logIn(true);
     if (isAgy && MenuEntry("Log out", icon::kLogOut)) logIn(false);
     if (!account.id.empty()) {
         ImGui::Separator();
         if (MenuEntry("Take it out of this list", icon::kX)) {
+            if (isAgy) AgyLink::ForgetSecretFor(account.id);
             store.Forget(spec.id, account.id);
             assistant.shared.logins.erase(key), assistant.planUse.erase(key);
             assistant.shared.hasChanged = true;
@@ -692,7 +775,7 @@ void AccountsPage::DrawOtherProviders(App& app, Assistant& assistant) {
     // Also when it comes back after another tab was in its place, where the person can have logged in.
     const bool isOpening = ImGui::GetFrameCount() > std::exchange(m_seen, ImGui::GetFrameCount()) + 1;
     UpdateAntigravity(assistant);
-    if (m_agyAskingUsage) app.host.Wake();
+    if (m_agyUsage.isAsking || m_providerLoginRunning) app.host.Wake();
     Json logins = Json::object();
     bool looksAgain = false;
     std::vector<Card> cards;

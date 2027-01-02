@@ -142,7 +142,11 @@ void ReadSome(const ForgePrograms& programs, const std::vector<ForgeRepository>&
     const Json& limit = PartOf(data, "rateLimit");
     if (!limit.is_object() || NumberOf(limit, "remaining") >= NumberOf(limit, "limit") * kLeftForThePerson) return;
     std::tm until = {};
+#ifdef _WIN32
     if (std::istringstream when(TextOf(limit, "resetAt")); when >> std::get_time(&until, "%Y-%m-%dT%H:%M:%S")) news.restsUntil = std::max(news.restsUntil, static_cast<int64_t>(_mkgmtime(&until)));
+#else
+    if (std::istringstream when(TextOf(limit, "resetAt")); when >> std::get_time(&until, "%Y-%m-%dT%H:%M:%S")) news.restsUntil = std::max(news.restsUntil, static_cast<int64_t>(::timegm(&until)));
+#endif
 }
 
 /// The servers where the person is logged in, without their repositories, and what is wrong with the others.

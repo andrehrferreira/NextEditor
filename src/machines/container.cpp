@@ -7,12 +7,17 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
-#include <dxgi.h>
 #include <format>
 #include <mutex>
 #include <ranges>
 #include <thread>
+#ifdef _WIN32
+#include <dxgi.h>
 #include <windows.h>
+#else
+#include <fstream>
+#include <unistd.h>
+#endif
 
 namespace next {
 
@@ -43,8 +48,10 @@ constexpr auto kLongestProbe = 10s;
 /// The order of their life. The first one runs on this PC.
 constexpr const char* kCommands[] = {"initializeCommand", "onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand", "postAttachCommand"};
 constexpr size_t kLastOfCreation = 3;
+#ifdef _WIN32
 /// Its number as a maker of PCI devices.
 constexpr unsigned kNvidia = 0x10de;
+#endif
 
 /// Ends the work. An empty problem is a No of the person, or a stop.
 struct Halt {
@@ -107,18 +114,24 @@ std::vector<std::string> VolumesOf(const std::vector<std::string>& mounts) {
     return names;
 }
 
-std::wstring WideOf(const std::string& text) { return PathFrom(text).native(); }
+std::wstring WideOf(const std::string& text) { return PathFrom(text).wstring(); }
 
 std::optional<std::string> OwnVariable(const std::string& name) {
+#ifdef _WIN32
     const wchar_t* value = _wgetenv(WideOf(name).c_str());
     if (!value) return std::nullopt;
     const std::u8string text = fs::path(value).u8string(); // as it is: a \ of it can be of a password
     return std::string(text.begin(), text.end());
+#else
+    const char* value = std::getenv(name.c_str());
+    return value ? std::optional<std::string>(value) : std::nullopt;
+#endif
 }
 
-/// Asks Windows only, so the card is not used for it.
+/// Asks the OS only, so the card is not used for it.
 CardOfPc LookAtCard() {
     CardOfPc card;
+#ifdef _WIN32
     IDXGIFactory1* factory = nullptr;
     if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
         IDXGIAdapter1* adapter = nullptr;
@@ -133,6 +146,16 @@ CardOfPc LookAtCard() {
     std::error_code problem;
     // A driver of now brings the part for Linux, and Windows shows this folder to WSL 2.
     card.hasDriver = GetSystemDirectoryW(system.data(), MAX_PATH) && fs::exists(fs::path(system.data()) / "lxss" / "lib" / "libcuda.so.1", problem);
+#else
+    std::error_code problem;
+    for (const auto& entry : fs::directory_iterator("/sys/class/drm", problem)) {
+        const fs::path vendor = entry.path() / "device" / "vendor";
+        std::ifstream in(vendor);
+        std::string id;
+        if (in >> id && id == "0x10de") card.isThere = true;
+    }
+    card.hasDriver = fs::exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1", problem) || fs::exists("/usr/lib64/libcuda.so.1", problem) || fs::exists("/usr/lib/libcuda.so.1", problem) || fs::exists("/dev/nvidiactl", problem);
+#endif
     return card;
 }
 
@@ -469,11 +492,17 @@ private:
             unsigned long code = 0;
             if (each.is_array()) {
                 Arguments line = ListOf(each);
+#ifdef _WIN32
                 const fs::path program = line.empty() ? fs::path() : FindProgram(WideOf(line.front() + (PathFrom(line.front()).has_extension() ? "" : ".exe")).c_str());
                 if (program.empty()) throw Halt{std::format("initializeCommand names \"{}\", which is no program (.exe) of this PC", line.empty() ? "" : line.front())};
+#else
+                const fs::path program = line.empty() ? fs::path() : FindProgram(WideOf(line.front()).c_str());
+                if (program.empty()) throw Halt{std::format("initializeCommand names \"{}\", which is no program of this PC", line.empty() ? "" : line.front())};
+#endif
                 line.erase(line.begin());
                 code = Show(program, line);
             } else {
+#ifdef _WIN32
                 // Our quotes around each argument are not the ones that cmd reads, so the first cmd starts a second one with the line that it
                 // wants. That one puts the text in its line before it reads the line, so it arrives as it is. What is between % in the text
                 // would stay, so Windows puts that in first.
@@ -482,6 +511,9 @@ private:
                 std::wstring whole(32768, L'\0');
                 whole.resize(std::max<size_t>(ExpandEnvironmentStringsW(text.c_str(), whole.data(), static_cast<DWORD>(whole.size())), 1) - 1);
                 code = Show(shell, {"/d", "/c", "%NEXT_SHELL%"}, VariablesWith({}, {L"NEXT_SHELL=" + shell.native() + L"\" /d /s /c \"%NEXT_COMMAND%\"", L"NEXT_COMMAND=" + whole}));
+#else
+                code = Show("/bin/sh", {"-c", each.get<std::string>()});
+#endif
             }
             if (code) throw Halt{std::format("initializeCommand ended with code {}", code)};
         }

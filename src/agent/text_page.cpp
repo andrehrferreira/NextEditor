@@ -5,7 +5,9 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -128,10 +130,15 @@ float ReadingLine(float size) { return ImFloor(Px(size * kLineOfText) * ImGui::G
 
 const SlantedFaces& GetSlantedFaces() {
     static const SlantedFaces faces = [] {
+#ifdef _WIN32
         wchar_t windows[MAX_PATH] = {};
         GetWindowsDirectoryW(windows, MAX_PATH);
         const auto load = [&](const char* file, ImFont* fallback) {
             const std::filesystem::path path = std::filesystem::path(windows) / "Fonts" / file;
+#else
+        const auto load = [&](const char* file, ImFont* fallback) {
+            const std::filesystem::path path = std::filesystem::path("/usr/share/fonts/truetype/liberation") / file;
+#endif
             std::error_code problem;
             if (!std::filesystem::exists(path, problem)) return fallback;
             ImFontConfig config;

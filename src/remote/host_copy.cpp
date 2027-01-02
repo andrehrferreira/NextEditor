@@ -3,7 +3,12 @@
 #include "platform/process.h"
 #include <format>
 #include <string>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <thread>
+#include <unistd.h>
+#endif
 
 namespace next {
 
@@ -21,8 +26,14 @@ std::filesystem::path CopyOfHost(const std::filesystem::path& store) {
         const fs::path copy = to / name, here = from / name;
         if (!fs::exists(here, failed) || fs::exists(copy, failed)) continue;
         fs::create_directories(to, failed);
+#ifdef _WIN32
         const fs::path part = to / std::format("unfinished-{}-{}-{}", GetCurrentProcessId(), GetCurrentThreadId(), name);
         if (CopyFileW(here.c_str(), part.c_str(), FALSE)) fs::rename(part, copy, failed);
+#else
+        const fs::path part = to / std::format("unfinished-{}-{}", ::getpid(), name);
+        fs::copy_file(here, part, fs::copy_options::overwrite_existing, failed);
+        if (!failed) fs::rename(part, copy, failed);
+#endif
         fs::remove(part, failed);
     }
     if (fs::exists(program, failed)) return program;
@@ -30,8 +41,14 @@ std::filesystem::path CopyOfHost(const std::filesystem::path& store) {
     fs::copy_file(from / nexthost::kDefaults, defaults, fs::copy_options::overwrite_existing, failed);
     if (failed && !fs::exists(defaults, failed)) return {};
     // The program comes last, because a folder with it counts as whole. Windows keeps its time, which is the name of the build.
+#ifdef _WIN32
     const fs::path unfinished = to / std::format("unfinished-{}-{}.exe", GetCurrentProcessId(), GetCurrentThreadId());
     if (CopyFileW(own.c_str(), unfinished.c_str(), FALSE)) fs::rename(unfinished, program, failed);
+#else
+    const fs::path unfinished = to / std::format("unfinished-{}", ::getpid());
+    fs::copy_file(own, unfinished, fs::copy_options::overwrite_existing, failed);
+    if (!failed) fs::rename(unfinished, program, failed);
+#endif
     fs::remove(unfinished, failed); // there still when another window was first
     return fs::exists(program, failed) ? program : fs::path();
 }

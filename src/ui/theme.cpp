@@ -4,7 +4,9 @@
 #include <filesystem>
 #include <initializer_list>
 #include <string>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -19,12 +21,16 @@ float g_scale = 1;
 int g_version = -1;
 ImFont* g_faces[2] = {};
 
-/// Loads a font of Windows and merges the icons into it. Returns nullptr when the file does not exist. `height` is what
+/// Loads a font of the OS and merges the icons into it. Returns nullptr when the file does not exist. `height` is what
 /// the face takes above and below the line of the letters, for a letter of 1.
 ImFont* LoadFace(const char* file, float height, std::initializer_list<const char*> iconFonts) {
+#ifdef _WIN32
     wchar_t windows[MAX_PATH] = {};
     GetWindowsDirectoryW(windows, MAX_PATH);
     const std::filesystem::path path = std::filesystem::path(windows) / "Fonts" / file;
+#else
+    const std::filesystem::path path(file);
+#endif
     if (!std::filesystem::exists(path)) return nullptr;
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     ImFontConfig letters;
@@ -102,6 +108,7 @@ void SetColors(ImVec4* colors) {
 const Fonts& GetFonts() { return g_fonts; }
 
 void LoadFonts(const char* iconFont, const char* logoFont) {
+#ifdef _WIN32
     constexpr float kSegoe = 1.33f, kOne = 1; // ascent and descent in the file of each face
     ImFont* fallback = LoadFace("segoeui.ttf", kSegoe, {iconFont, logoFont});
     const auto load = [&](const char* file, float height) {
@@ -112,6 +119,19 @@ void LoadFonts(const char* iconFont, const char* logoFont) {
     g_faces[1] = load("bahnschrift.ttf", kOne);
     g_fonts.bold = load("seguisb.ttf", kSegoe);
     g_fonts.mono = load("consola.ttf", kOne);
+#else
+    constexpr float kOne = 1.15f;
+    ImFont* fallback = LoadFace("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", kOne, {iconFont, logoFont});
+    if (!fallback) fallback = ImGui::GetIO().Fonts->AddFontDefault();
+    const auto load = [&](const char* file, float height) {
+        ImFont* font = LoadFace(file, height, {iconFont, logoFont});
+        return font ? font : fallback;
+    };
+    g_faces[0] = fallback;
+    g_faces[1] = fallback;
+    g_fonts.bold = load("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", kOne);
+    g_fonts.mono = load("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf", kOne);
+#endif
 }
 
 void ApplyTheme(float scale) {

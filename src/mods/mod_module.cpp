@@ -2,13 +2,16 @@
 #include "mods/python_api.h"
 #include <algorithm>
 #include <iterator>
+#include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
 
 ModContext* g_running = nullptr;
-DWORD g_windowThread = 0;
+std::thread::id g_windowThread{};
 PyObject* g_error = nullptr;
 
 const std::vector<ModFunction>& Functions() {
@@ -37,7 +40,7 @@ PyObject* Enter(PyObject* self, PyObject* arguments) noexcept {
 ModRuns::ModRuns(ModContext context) : m_context(context), m_before(std::exchange(g_running, &m_context)) {}
 ModRuns::~ModRuns() { g_running = m_before; }
 
-bool IsThreadOfWindow() { return GetCurrentThreadId() == g_windowThread; }
+bool IsThreadOfWindow() { return std::this_thread::get_id() == g_windowThread; }
 
 ModContext& RunningMod() {
     if (!IsThreadOfWindow()) throw std::runtime_error("Only the thread of the window can use the editor. Keep what a thread finds in a variable, and use it in the event \"frame\"");
@@ -46,7 +49,7 @@ ModContext& RunningMod() {
 }
 
 void MakeEditorModule() {
-    g_windowThread = GetCurrentThreadId();
+    g_windowThread = std::this_thread::get_id();
     const PyRef module = PyRef::Take(PyImport_AddModuleRef("_editor"));
     g_error = PyRef::Take(PyErr_NewException("editor.Error", nullptr, nullptr)).Release();
     PyObject_SetAttrString(module.Get(), "Error", g_error);

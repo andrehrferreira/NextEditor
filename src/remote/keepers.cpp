@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <set>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -36,11 +38,15 @@ bool IsAnotherWindow(unsigned long process, const std::string& born) { return !b
 
 bool IsWithAnother(unsigned long process, const std::string& born, const std::string& keeper) {
     if (IsAnotherWindow(process, born)) return true;
+#ifdef _WIN32
     static std::set<std::string> own; // Windows gives them back when this process ends, however it does
     if (keeper.empty() || own.contains(keeper)) return false;
     const HANDLE sign = CreateMutexW(nullptr, FALSE, (L"Local\\NextEditor-has-" + std::wstring(keeper.begin(), keeper.end())).c_str());
     if (sign && GetLastError() == ERROR_ALREADY_EXISTS) return CloseHandle(sign), true;
     if (sign) own.insert(keeper);
+#else
+    (void)keeper;
+#endif
     return false;
 }
 

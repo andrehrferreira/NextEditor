@@ -156,7 +156,11 @@ const ToolUse* FailedOften(const std::vector<const ToolUse*>& uses, const std::s
 std::string PlaceIn(const fs::path& folder, std::string text) {
     if (text.size() > 2 && text[0] == '/' && std::isalpha(static_cast<unsigned char>(text[1])) && text[2] == '/') text = std::string(1, text[1]) + ":" + text.substr(2); // as Git Bash writes a drive
     const fs::path path = (folder / PathFrom(text)).lexically_normal(), root = folder.lexically_normal();
+#ifdef _WIN32
     const auto isSame = [](const fs::path& one, const fs::path& other) { return _wcsicmp(one.c_str(), other.c_str()) == 0; };
+#else
+    const auto isSame = [](const fs::path& one, const fs::path& other) { return one == other; };
+#endif
     auto [ofRoot, rest] = std::mismatch(root.begin(), root.end(), path.begin(), path.end(), isSame);
     if (ofRoot != root.end() && !ofRoot->empty()) return {};
     fs::path place;

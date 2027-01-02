@@ -12,15 +12,25 @@ namespace next::browser {
 
 /// Name of the pipe of a bridge, before its process.
 inline constexpr const char* kPipe = "NextBrowser-";
+#ifdef _WIN32
 inline constexpr const char* kProgram = "nextbrowser.exe";
+#else
+inline constexpr const char* kProgram = "nextbrowser";
+#endif
 inline constexpr const char* kExtensionFolder = "extension";
 /// What tells Chrome where the bridge is. While this file is there, Chrome was connected.
 inline constexpr const char* kHostFile = "com.nexteditor.browser.json";
 
 /// Where the bridge and the extension are kept for Chrome. Empty without a folder of the user.
 inline std::filesystem::path Folder() {
+#ifdef _WIN32
     const wchar_t* data = _wgetenv(L"APPDATA");
     return data ? std::filesystem::path(data) / "NextEditor" / "browser" : std::filesystem::path();
+#else
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) return std::filesystem::path(xdg) / "NextEditor" / "browser";
+    if (const char* home = std::getenv("HOME"); home && *home) return std::filesystem::path(home) / ".config" / "NextEditor" / "browser";
+    return {};
+#endif
 }
 
 /// When the bridge or a file of the extension in this folder changed last. A build that changes only the extension leaves the bridge as old as it is.

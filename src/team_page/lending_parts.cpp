@@ -15,7 +15,11 @@ constexpr float kLeastText = 220;
 std::string WhenText(int64_t time) {
     const std::time_t seconds = time, now = std::time(nullptr);
     std::tm then{}, today{};
+#ifdef _WIN32
     localtime_s(&then, &seconds), localtime_s(&today, &now);
+#else
+    ::localtime_r(&seconds, &then), ::localtime_r(&now, &today);
+#endif
     char text[32] = {};
     std::strftime(text, sizeof text, then.tm_yday == today.tm_yday && then.tm_year == today.tm_year ? "%H:%M" : "%Y-%m-%d %H:%M", &then);
     return text;

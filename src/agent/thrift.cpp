@@ -50,7 +50,11 @@ std::vector<std::string> ModelTable() {
 Json Thrift::BeforeCommand(const std::string& agent, const Json& input) const {
     const double minutes = GetSettings().Number("agent.longest-wait"), limit = minutes * kMinute;
     // Where Claude Code has no background, the limit would end the command.
+#ifdef _WIN32
     if (_wgetenv(L"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")) return nullptr;
+#else
+    if (std::getenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")) return nullptr;
+#endif
     // The main conversation has a cache of 1 hour, as the agents have with that setting. For a command in the background the
     // number is when it ends, and a command without one ends its wait after 2 minutes.
     if (agent.empty() || limit <= 0 || GetSettings().On("agent.hour-cache") || FlagOf(input, "run_in_background") || NumberOf(input, "timeout") <= limit) return nullptr;

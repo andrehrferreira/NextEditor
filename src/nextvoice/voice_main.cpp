@@ -11,7 +11,15 @@
 #include <memory>
 #include <mutex>
 
+#ifdef _WIN32
 #include <shellapi.h>
+#include <windows.h>
+#else
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 /// nextvoice.exe: hears its name, tells the host what was said after it, and says the answers. The host starts it and holds its stdin
 /// and stdout: one JSON in each line (docs/specs/assistant.md, part Voice). It ends when its stdin closes. No sound and no text goes
@@ -45,6 +53,7 @@ struct Arguments {
 /// The pipe to the host. The library writes to the stdout of its own, so that one leads nowhere from here on.
 class Host {
 public:
+#ifdef _WIN32
     Host() : m_output(GetStdHandle(STD_OUTPUT_HANDLE)) {
         HANDLE nowhere = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         SetStdHandle(STD_OUTPUT_HANDLE, nowhere);
@@ -68,14 +77,49 @@ public:
 
 private:
     HANDLE m_output;
+#else
+    Host() : m_output(::dup(STDOUT_FILENO)) {
+        const int nowhere = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (nowhere >= 0) {
+            ::dup2(nowhere, STDOUT_FILENO);
+            ::dup2(nowhere, STDERR_FILENO);
+            ::close(nowhere);
+        }
+    }
+
+    void Tell(const Json& json) {
+        const std::string line = json.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n";
+        const std::scoped_lock lock(m_mutex);
+        size_t total = 0;
+        while (total < line.size()) {
+            const ssize_t n = ::write(m_output, line.data() + total, line.size() - total);
+            if (n <= 0) break;
+            total += static_cast<size_t>(n);
+        }
+    }
+
+    void TellState(const char* state) {
+        if (m_state == state) return;
+        m_state = state;
+        ::setpriority(PRIO_PROCESS, 0, m_state == "hearing" ? 0 : 10);
+        Tell({{"state", state}});
+    }
+
+private:
+    int m_output;
+#endif
     std::mutex m_mutex;
     std::string m_state;
 };
 
-/// At once: the threads of the library and of Windows need no goodbye, and the microphone must be free now.
-[[noreturn]] void End(UINT code) {
+/// At once: the threads of the library and of the OS need no goodbye, and the microphone must be free now.
+[[noreturn]] void End(unsigned int code) {
+#ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), code);
     std::abort();
+#else
+    std::_Exit(static_cast<int>(code));
+#endif
 }
 
 [[noreturn]] void EndWith(Host& host, const std::string& problem) {
@@ -83,8 +127,9 @@ private:
     End(1);
 }
 
-Arguments Parse() {
+Arguments Parse([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     Arguments arguments;
+#ifdef _WIN32
     int count = 0;
     wchar_t** values = CommandLineToArgvW(GetCommandLineW(), &count);
     const auto text = [](const wchar_t* value) {
@@ -104,6 +149,20 @@ Arguments Parse() {
         else if (option == L"--rest") arguments.rest = std::wcstod(values[i], nullptr);
     }
     LocalFree(values);
+#else
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option == "--fast") arguments.isFast = true;
+        else if (++i == argc) break;
+        else if (option == "--files") arguments.files.folder = argv[i];
+        else if (option == "--name") arguments.name = argv[i];
+        else if (option == "--voice") arguments.voice = argv[i];
+        else if (option == "--sound") arguments.sound = argv[i];
+        else if (option == "--speech") arguments.speech = argv[i];
+        else if (option == "--echo") arguments.echo = std::strtof(argv[i], nullptr);
+        else if (option == "--rest") arguments.rest = std::strtod(argv[i], nullptr);
+    }
+#endif
     return arguments;
 }
 
@@ -134,8 +193,13 @@ void Listen(Host& host, const Arguments& arguments, const Library& library, Spea
 
 } // namespace
 
+#ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
-    const Arguments arguments = Parse();
+    const Arguments arguments = Parse(0, nullptr);
+#else
+int main(int argc, char** argv) {
+    const Arguments arguments = Parse(argc, argv);
+#endif
     Host host;
     host.TellState("loading");
     if (Words(arguments.name).empty()) EndWith(host, "The name \"" + arguments.name + "\" cannot be heard. Choose one with letters.");

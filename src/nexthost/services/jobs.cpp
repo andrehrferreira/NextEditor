@@ -38,7 +38,11 @@ constexpr int kMostToday = 1000;
 int64_t MidnightAfter(int64_t now) {
     const std::time_t seconds = now;
     std::tm day{};
+#ifdef _WIN32
     localtime_s(&day, &seconds);
+#else
+    localtime_r(&seconds, &day);
+#endif
     day.tm_hour = 24, day.tm_min = day.tm_sec = 0, day.tm_isdst = -1;
     return std::mktime(&day);
 }

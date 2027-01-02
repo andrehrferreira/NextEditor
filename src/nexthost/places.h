@@ -9,11 +9,19 @@ namespace next::nexthost {
 
 /// Grows only when a program of before could not understand one of now. A new field or operation does not change it.
 inline constexpr int kProtocol = 1;
+#ifdef _WIN32
 inline constexpr const char* kProgram = "nexthost.exe";
 /// Connects this computer with the others of a team. Not in every build.
 inline constexpr const char* kLinkProgram = "nextlink.exe";
 /// Hears and speaks for the assistant. Not in every build.
 inline constexpr const char* kVoiceProgram = "nextvoice.exe";
+#else
+inline constexpr const char* kProgram = "nexthost";
+/// Connects this computer with the others of a team. Not in every build.
+inline constexpr const char* kLinkProgram = "nextlink";
+/// Hears and speaks for the assistant. Not in every build.
+inline constexpr const char* kVoiceProgram = "nextvoice";
+#endif
 inline constexpr const char* kFolder = "host";
 /// There while a host runs, with its process and its build. A host that ends as it should takes it away, so one that is left
 /// is of a host that fell.

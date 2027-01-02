@@ -92,15 +92,15 @@ private:
     AgentLimits m_limits;
     /// Of this window alone when Windows gives no memory to share.
     Person m_lonely{};
-    Person* m_person = &m_lonely;
+    [[maybe_unused]] Person* m_person = &m_lonely;
     std::string m_text;
-    unsigned long long m_measuredAt = 0; // milliseconds
-    long long m_used = 0;                // time of processor, in units of 100 nanoseconds
+    [[maybe_unused]] unsigned long long m_measuredAt = 0; // milliseconds
+    [[maybe_unused]] long long m_used = 0;                // time of processor, in units of 100 nanoseconds
     /// What this window wanted for them the last time.
-    uint64_t m_processors = 0;
-    bool m_refusesProcessors = false;
-    bool m_isFull = false;
-    bool m_isOutOfMemory = false;
+    [[maybe_unused]] uint64_t m_processors = 0;
+    [[maybe_unused]] bool m_refusesProcessors = false;
+    [[maybe_unused]] bool m_isFull = false;
+    [[maybe_unused]] bool m_isOutOfMemory = false;
     std::condition_variable_any m_ends;
     /// The last one, so that it ends before what it uses.
     std::jthread m_follows;

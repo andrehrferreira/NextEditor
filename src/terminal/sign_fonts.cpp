@@ -7,7 +7,9 @@
 #include <span>
 #include <unordered_map>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -17,6 +19,7 @@ constexpr float kOfLetter = 0.85f;
 /// What a wide letter fills of its two cells.
 constexpr float kOfWide = 0.95f;
 
+#ifdef _WIN32
 struct SignFont {
     const wchar_t* file;
     ImFont* font = nullptr;
@@ -40,6 +43,7 @@ ImFont* Open(const wchar_t* file) {
     config.FontDataOwnedByAtlas = false;
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(bytes, static_cast<int>(size), metric::kLine, &config);
 }
+#endif
 
 bool IsOfAsia(char32_t letter) { return (letter >= 0x1100 && letter < 0x1200) || (letter >= 0x2E80 && letter < 0xD7B0) || (letter >= 0xF900 && letter < 0xFB00) || (letter >= 0xFE10 && letter < 0xFFF0) || letter >= 0x20000; }
 bool IsOfKorea(char32_t letter) { return (letter >= 0x1100 && letter < 0x1200) || (letter >= 0x3130 && letter < 0x3190) || (letter >= 0xAC00 && letter < 0xD7B0); }
@@ -50,6 +54,7 @@ size_t missing = 0;
 
 /// The first font that has the letter, or nullptr.
 ImFont* FontOf(char32_t letter) {
+#ifdef _WIN32
     static SignFont signs[] = {{L"seguisym.ttf"}, {L"seguiemj.ttf"}, {L"segoeui.ttf"}};
     static SignFont asia[] = {{L"YuGothM.ttc"}, {L"msgothic.ttc"}, {L"msyh.ttc"}, {L"malgun.ttf"}};
     static SignFont korea[] = {{L"malgun.ttf"}};
@@ -63,6 +68,13 @@ ImFont* FontOf(char32_t letter) {
     }
     ++missing;
     return nullptr;
+#else
+    if (IsPrivate(letter)) return nullptr;
+    if (HasLetter(GetFonts().mono, static_cast<ImWchar>(letter))) return GetFonts().mono;
+    (void)IsOfKorea;
+    ++missing;
+    return nullptr;
+#endif
 }
 
 } // namespace

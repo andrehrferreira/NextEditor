@@ -37,8 +37,13 @@ public:
 
 private:
     void Clear();
+#ifdef _WIN32
     ID3D11Texture2D* m_texture = nullptr;
     ID3D11ShaderResourceView* m_view = nullptr;
+#else
+    void* m_texture = nullptr;
+    void* m_view = nullptr;
+#endif
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     uint32_t m_card = 0;

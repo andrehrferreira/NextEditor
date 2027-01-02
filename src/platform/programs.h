@@ -47,7 +47,7 @@ public:
 
 private:
     /// The program of the same name, once somebody asked for it.
-    void* m_child = nullptr;
+    [[maybe_unused]] void* m_child = nullptr;
 };
 /// Runs a small program and gives the seconds until it ended. It is ended after `longest`, which is the answer then. Below 0 when it
 /// did not start.

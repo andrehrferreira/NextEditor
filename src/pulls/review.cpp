@@ -303,7 +303,11 @@ bool ReviewWork::StaysInside(const std::string& tool, const Json& input) const {
         const fs::path path = (m_place->Folder() / PathFrom(name)).lexically_normal();
         std::error_code problem;
         return std::ranges::any_of(std::array{m_place->Folder().lexically_normal(), fs::weakly_canonical(m_place->Folder(), problem)}, [&](const fs::path& folder) {
+#ifdef _WIN32
             const auto isSame = [](const fs::path& one, const fs::path& other) { return _wcsicmp(one.c_str(), other.c_str()) == 0; };
+#else
+            const auto isSame = [](const fs::path& one, const fs::path& other) { return one == other; };
+#endif
             return !folder.empty() && std::mismatch(folder.begin(), folder.end(), path.begin(), path.end(), isSame).first == folder.end();
         });
     };

@@ -9,7 +9,13 @@
 #include <regex>
 #include <string_view>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace next {
 namespace {
@@ -22,17 +28,28 @@ constexpr const char* kConfig = ".rulebook/rulebook.json";
 constexpr const char* kFirstConfig = R"({"permissions": {"autoApprove": false}})";
 
 std::wstring Variable(const wchar_t* name) {
+#ifdef _WIN32
     std::wstring value(32767, L'\0');
     value.resize(GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())));
     return value;
+#else
+    if (!name) return {};
+    const std::string utf8 = PathText(fs::path(name));
+    const char* val = std::getenv(utf8.c_str());
+    return val ? PathFrom(val).wstring() : std::wstring{};
+#endif
 }
 
 /// Without the current folder, which can be one that the person only opened to read.
 fs::path InPath(const wchar_t* name) {
+#ifdef _WIN32
     const std::wstring folders = Variable(L"PATH");
     wchar_t path[MAX_PATH] = {};
     const DWORD size = folders.empty() ? 0 : SearchPathW(folders.c_str(), name, nullptr, MAX_PATH, path, nullptr);
     return size && size < MAX_PATH ? fs::path(path) : fs::path();
+#else
+    return FindProgram(name);
+#endif
 }
 
 bool Exists(const fs::path& path) {
@@ -46,16 +63,31 @@ Json ReadObject(const fs::path& file) {
     return json.is_object() ? json : Json::object();
 }
 
-bool IsUtf8(const std::string& text) { return text.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0; }
+bool IsUtf8(const std::string& text) {
+#ifdef _WIN32
+    return text.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
+#else
+    return next::IsUtf8(text);
+#endif
+}
 
 bool IsBlank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
 
 bool CanWriteIn(const fs::path& folder) {
+#ifdef _WIN32
     const fs::path file = folder / std::format(".nexteditor-{}.tmp", GetCurrentProcessId());
     const HANDLE handle = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
     CloseHandle(handle);
     return true;
+#else
+    const fs::path file = folder / std::format(".nexteditor-{}.tmp", ::getpid());
+    const int fd = ::open(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) return false;
+    ::close(fd);
+    ::unlink(file.c_str());
+    return true;
+#endif
 }
 
 /// The program writes these again, and starts from nothing when it cannot read what is there.
@@ -359,7 +391,11 @@ std::string AgentBrief(const RulebookProgram& program, const BriefRequest& reque
     }
     if (!program.IsFound() || !Exists(request.folder / kConfig)) return brief;
     // Left by a Claude Code that started the editor, it would send the hook to another project.
+#ifdef _WIN32
     SetEnvironmentVariableW(L"CLAUDE_PROJECT_DIR", nullptr);
+#else
+    ::unsetenv("CLAUDE_PROJECT_DIR");
+#endif
     if (request.isStart) add("", HookText(program, request, {{"hook_event_name", "SessionStart"}, {"source", "startup"}}));
     if (!request.request.empty()) add("", HookText(program, request, {{"hook_event_name", "UserPromptSubmit"}, {"prompt", request.request}}));
     return brief;

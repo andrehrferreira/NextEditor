@@ -9,12 +9,22 @@
 #include <algorithm>
 #include <ctime>
 #include <optional>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstring>
+#endif
 
 #include <imgui_internal.h>
 
 namespace next {
 namespace {
+
+#ifndef _WIN32
+inline void SecureZeroMemory(void* ptr, size_t size) {
+    if (ptr && size) ::explicit_bzero(ptr, size);
+}
+#endif
 
 constexpr float kWidth = 560;
 
@@ -34,7 +44,11 @@ void Wrapped(const std::string& text, ImU32 tint) {
 std::string DayAndHour(int64_t time) {
     const std::time_t seconds = time;
     std::tm parts{};
+#ifdef _WIN32
     localtime_s(&parts, &seconds);
+#else
+    ::localtime_r(&seconds, &parts);
+#endif
     char text[32] = {};
     std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &parts);
     return text;

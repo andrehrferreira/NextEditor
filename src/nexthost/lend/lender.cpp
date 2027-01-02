@@ -198,7 +198,11 @@ void Lender::Sweep() {
 }
 
 void Lender::Dies(const char* step) const {
+#ifdef _WIN32
     if (m_diesAt == step) TerminateProcess(GetCurrentProcess(), 9);
+#else
+    if (m_diesAt == step) std::_Exit(9);
+#endif
 }
 
 // ─── One request ────────────────────────────────────────────────────────────

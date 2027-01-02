@@ -31,7 +31,11 @@ void Line(const std::string& text, ImU32 tint) {
 std::string HourOf(int64_t time) {
     const std::time_t seconds = time;
     std::tm parts{};
+#ifdef _WIN32
     localtime_s(&parts, &seconds);
+#else
+    ::localtime_r(&seconds, &parts);
+#endif
     return std::format("{:02}:{:02}", parts.tm_hour, parts.tm_min);
 }
 

@@ -5,21 +5,22 @@ to a page.
 """
 import base64
 import ctypes
-from ctypes import wintypes
 import json
 import mimetypes
-import msvcrt
 import os
 from pathlib import Path
 import re
-import time
 import uuid
 
 import nexteditor
 
+if nexteditor.IS_WINDOWS:
+    from ctypes import wintypes
+
 PIPE = re.compile(r"NextBrowser-\d+")
-STORE = Path(os.environ.get("APPDATA", "."), "NextEditor/browser/com.nexteditor.browser.json")
-BRIDGE = "nextbrowser.exe"
+CONFIG_HOME = Path(os.environ["APPDATA"]) if nexteditor.IS_WINDOWS and "APPDATA" in os.environ else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+STORE = CONFIG_HOME / "NextEditor/browser/com.nexteditor.browser.json"
+BRIDGE = "nextbrowser.exe" if nexteditor.IS_WINDOWS else "nextbrowser"
 MOST_SENT = 690_000  # bytes of files in one message: Chrome takes 1 MB, and they grow by a third on the way. Three of them make four letters
 LARGEST = 100 << 20
 # Files with keys or passwords. The extension has the same rule (extension/guard.js), and here they do not even go to Chrome.
@@ -66,9 +67,10 @@ def is_known():
 
 
 def pipes():
+    names = nexteditor.pipe_names()
     if own := os.environ.get("NEXTBROWSER"):  # a check has a bridge of its own
-        return [own] if own in os.listdir(nexteditor.PIPES) else []
-    return sorted(name for name in os.listdir(nexteditor.PIPES) if PIPE.fullmatch(name))
+        return [own] if own in names else []
+    return sorted(name for name in names if PIPE.fullmatch(name))
 
 
 def ask(method, parameters, who):
@@ -99,28 +101,33 @@ def ask(method, parameters, who):
 
 
 def connected(name):
-    for _ in range(100):
-        try:
-            return open(f"{nexteditor.PIPES}\\{name}", "r+b", buffering=0)
-        except OSError:
-            time.sleep(0.02)  # its next place is not ready yet
-    raise nexteditor.EditorError(NOT_THERE)
+    try:
+        return nexteditor.open_pipe(name)
+    except nexteditor.EditorGone:
+        raise nexteditor.EditorError(NOT_THERE) from None
 
 
 def is_bridge(pipe, name):
     """If the program that serves this pipe is the one in its name, and runs from where the bridge was installed."""
-    kernel, handle, process = ctypes.WinDLL("kernel32"), wintypes.HANDLE(msvcrt.get_osfhandle(pipe.fileno())), wintypes.ULONG()
-    if not kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(process)) or not name.endswith(f"-{process.value}"):
+    process = nexteditor.peer_pid(pipe)
+    if not process or not name.endswith(f"-{process}"):
         return False
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    program = wintypes.HANDLE(kernel.OpenProcess(0x1000, False, process))  # only its name and the like
-    path, size = ctypes.create_unicode_buffer(1 << 15), wintypes.DWORD(1 << 15)
-    try:
-        if not program or not kernel.QueryFullProcessImageNameW(program, 0, path, ctypes.byref(size)):
+    if nexteditor.IS_WINDOWS:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        program = wintypes.HANDLE(kernel.OpenProcess(0x1000, False, process))  # only its name and the like
+        path, size = ctypes.create_unicode_buffer(1 << 15), wintypes.DWORD(1 << 15)
+        try:
+            if not program or not kernel.QueryFullProcessImageNameW(program, 0, path, ctypes.byref(size)):
+                return False
+        finally:
+            kernel.CloseHandle(program)
+        file = Path(path.value)
+    else:
+        try:
+            file = Path(f"/proc/{process}/exe").resolve(strict=True)
+        except OSError:
             return False
-    finally:
-        kernel.CloseHandle(program)
-    file = Path(path.value)
     if os.environ.get("NEXTBROWSER"):  # that of a check is beside the editor of the check
         return file.name == BRIDGE
     # The one that Chrome runs gets another name when a new one is installed.

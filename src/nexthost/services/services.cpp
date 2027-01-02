@@ -9,7 +9,11 @@
 #include <format>
 #include <thread>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace next::services {
 namespace {
@@ -81,7 +85,11 @@ void Services::Open(HostBase& host) {
         .texts = [](const Job& job) { return ReadTexts(job.project, job.from, kMostText); },
         .save = [&host](const Job& job, const std::string& bytes) {
             std::string file = SaveMade(job.project, job.work->kind, job.to, job.files, bytes, job.wasCut);
+#ifdef _WIN32
             if (host.Team().diesAt == "service-saved") TerminateProcess(GetCurrentProcess(), 9); // in a check: before Write says that it is there
+#else
+            if (host.Team().diesAt == "service-saved") _exit(9); // in a check: before Write says that it is there
+#endif
             return file;
         },
         .whyNot = [this](const Service& service, const Job& job) { return !service.lender.empty() ? m_teamKeys.WhyNot(service, job) : service.isOfTeam ? m_team.WhyNot(*job.work) : m_own.WhyNot(*job.work); },

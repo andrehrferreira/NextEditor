@@ -13,7 +13,9 @@
 #include <format>
 #include <stdexcept>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next::services::own {
 namespace {
@@ -67,14 +69,25 @@ std::vector<fs::path> MadeIn(const fs::path& out, const std::vector<std::string>
     uintmax_t bytes = 0;
     std::error_code problem;
     for (auto each = fs::recursive_directory_iterator(out, problem); !problem && each != fs::recursive_directory_iterator(); each.increment(problem)) {
+#ifdef _WIN32
         const DWORD kind = GetFileAttributesW(each->path().c_str());
         if (kind == INVALID_FILE_ATTRIBUTES || kind & FILE_ATTRIBUTE_REPARSE_POINT) {
             each.disable_recursion_pending();
             continue;
         }
+        const bool isDir = (kind & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+        std::error_code stEc;
+        const fs::file_status st = fs::symlink_status(each->path(), stEc);
+        if (stEc || st.type() == fs::file_type::symlink) {
+            each.disable_recursion_pending();
+            continue;
+        }
+        const bool isDir = st.type() == fs::file_type::directory;
+#endif
         std::string end = PathText(each->path().extension());
         std::ranges::transform(end, end.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
-        if (kind & FILE_ATTRIBUTE_DIRECTORY || !std::ranges::contains(gives, end)) continue;
+        if (isDir || !std::ranges::contains(gives, end)) continue;
         bytes += fs::file_size(each->path(), problem);
         files.push_back(each->path());
     }
@@ -93,7 +106,11 @@ Runs::~Runs() {
     if (lend::TheDesk().maker == this) lend::TheDesk().maker = nullptr;
     for (auto& [name, run] : m_runs) {
         if (run.copy) run.copy->isStopped = true;
-        if (run.keeper) CloseHandle(run.keeper);
+        if (run.keeper) {
+#ifdef _WIN32
+            CloseHandle(run.keeper);
+#endif
+        }
     }
 }
 
@@ -165,7 +182,11 @@ bool Runs::HasEnded(const std::string& name) const {
 }
 
 bool Runs::IsRunning(const std::string& name, const Run& run) const {
+#ifdef _WIN32
     if (run.keeper ? WaitForSingleObject(run.keeper, 0) == WAIT_TIMEOUT : IsKept(Folder(name))) return true;
+#else
+    if (IsKept(Folder(name))) return true;
+#endif
     std::error_code problem;
     const auto started = fs::last_write_time(Folder(name) / kStarted, problem);
     return !run.keeper && !problem && !HasEnded(name) && fs::file_time_type::clock::now() - started < kComesUp;
@@ -229,7 +250,11 @@ void Runs::Tidy(const std::vector<std::unique_ptr<Job>>& jobs) {
             return false;
         }
         if (!DeleteOnDisk(Folder(name))) return false;
-        if (run.keeper) CloseHandle(run.keeper);
+        if (run.keeper) {
+#ifdef _WIN32
+            CloseHandle(run.keeper);
+#endif
+        }
         return true;
     });
 }

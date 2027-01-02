@@ -12,9 +12,13 @@
 #include <format>
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#endif
 
 namespace next {
 namespace {
@@ -37,7 +41,11 @@ std::string Counted(int count, const char* one, const char* more) { return std::
 
 std::string NewPress() {
     std::array<unsigned char, 32> random{};
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return "";
+#else
+    if (::getrandom(random.data(), random.size(), 0) != static_cast<ssize_t>(random.size())) return "";
+#endif
     return HexOf({reinterpret_cast<const char*>(random.data()), random.size()});
 }
 

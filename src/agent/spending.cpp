@@ -14,7 +14,9 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -279,7 +281,9 @@ std::vector<FileReader> ReadFiles(const std::vector<Found>& files, const std::st
     std::vector<std::jthread> threads;
     for (unsigned i = 0; i < std::clamp(std::thread::hardware_concurrency() / 4, 1u, kMostReaders); ++i)
         threads.emplace_back([&] {
+#ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
             for (size_t at = next++; at < files.size(); at = next++) ReadFile(files[at], since, readers[at], progress);
         });
     threads.clear(); // waits for them

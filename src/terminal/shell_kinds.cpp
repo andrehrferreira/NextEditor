@@ -8,14 +8,19 @@
 #include <cwchar>
 #include <optional>
 #include <tuple>
+#ifdef _WIN32
 #include <windows.h>
 #include <winioctl.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
 
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
 /// PowerShell has a folder of its own, which its process does not know. So each prompt of these sessions says it too, before the
 /// one of the person, whose files and settings stay as they are. A drive that is not of files, such as HKCU:, gives the last one
 /// that is. @ref Microsoft "Tutorial: Open a new tab or pane in the same directory"
@@ -123,11 +128,13 @@ fs::path FindPowerShell() {
     }
     return best.program;
 }
+#endif
 
 } // namespace
 
 std::vector<ShellKind> FindShells() {
     std::vector<ShellKind> kinds;
+#ifdef _WIN32
     fs::path powershell = FindPowerShell();
     if (powershell.empty()) powershell = FindProgram(L"powershell.exe");
     if (!powershell.empty()) kinds.push_back({"PowerShell", powershell, {"-NoLogo", "-NoExit", "-Command", kSayFolder}, FolderFrom::Text});
@@ -135,6 +142,21 @@ std::vector<ShellKind> FindShells() {
     if (const fs::path bash = FindGitBash(); !bash.empty()) kinds.push_back({"Git Bash", bash, {"--login", "-i"}, FolderFrom::Child});
     if (const fs::path linux = FindProgram(L"wsl.exe"); !linux.empty())
         for (const std::string& name : Distributions()) kinds.push_back({name + " (WSL)", linux, {"-d", name}, FolderFrom::Nobody});
+#else
+    auto add = [&](const std::string& name, const fs::path& prog, std::vector<std::string> args) {
+        if (prog.empty()) return;
+        if (std::ranges::any_of(kinds, [&](const ShellKind& k) { return k.program == prog; })) return;
+        kinds.push_back({name, prog, std::move(args), FolderFrom::Process});
+    };
+    if (const char* env = std::getenv("SHELL"); env && *env) {
+        const fs::path shell(env);
+        std::error_code ec;
+        if (fs::exists(shell, ec)) add(PathText(shell.filename()), shell, {"-i"});
+    }
+    add("bash", FindProgram(L"bash"), {"-i"});
+    add("zsh", FindProgram(L"zsh"), {"-i"});
+    add("sh", FindProgram(L"sh"), {});
+#endif
     return kinds;
 }
 

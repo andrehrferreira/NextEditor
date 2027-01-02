@@ -31,7 +31,7 @@ public:
 
 private:
     ModContext m_context;
-    ModContext* m_before;
+    [[maybe_unused]] ModContext* m_before;
 };
 
 /// The mod that runs now. Throws when a thread of a mod asks, because only the thread of the window can use the editor.

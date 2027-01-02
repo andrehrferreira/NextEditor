@@ -19,7 +19,11 @@ public:
     Sound Say(const std::string& text, const std::atomic<bool>& stop);
 
 private:
+#ifdef _WIN32
     ISpVoice* m_voice = nullptr;
+#else
+    std::string m_name;
+#endif
 };
 
 } // namespace next::voice

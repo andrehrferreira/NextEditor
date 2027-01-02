@@ -2,7 +2,11 @@
 #include "platform/files.h"
 #include <algorithm>
 #include <charconv>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cctype>
+#endif
 
 namespace next {
 namespace {
@@ -32,9 +36,15 @@ Letter LetterOf(std::string_view line, std::size_t at) {
 
 /// Small letters as Windows compares the names of files.
 std::string SmallLetters(const std::string& text) {
+#ifdef _WIN32
     std::wstring wide = PathFrom(text).wstring();
     CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
     return PathText(wide);
+#else
+    std::string lower = text;
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower;
+#endif
 }
 
 } // namespace

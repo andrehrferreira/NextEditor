@@ -8,7 +8,11 @@
 #include <cwctype>
 #include <format>
 #include <random>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
@@ -36,7 +40,7 @@ constexpr const char* kThrift =
 constexpr std::wstring_view kOthers[] = {L"CLAUDE", L"ANTHROPIC"};
 
 bool StartsWith(std::wstring_view text, std::wstring_view start) {
-    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](wchar_t a, wchar_t b) { return std::towupper(a) == b; });
+    return text.size() >= start.size() && std::ranges::equal(text.substr(0, start.size()), start, [](wchar_t a, wchar_t b) { return static_cast<wchar_t>(std::towupper(a)) == b; });
 }
 
 /// Without a folder, Claude Code also looks for its general file beside its folder and not inside, so that one is left out.
@@ -192,11 +196,15 @@ std::string OneLine(const Json& json) { return json.dump(-1, ' ', false, Json::e
 fs::path ClaudeLink::Find() {
     std::vector<std::pair<fs::path, ProgramVersion>> found;
     std::error_code problem;
+#ifdef _WIN32
     wchar_t home[MAX_PATH] = {};
     const fs::path user = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH) ? fs::path(home) : fs::path();
-    // Where its installer puts it, also when the editor was opened by a program that does not know the new PATH. The
-    // installer keeps each version that it took in a folder named after it, and the program is a copy of the newest.
     const fs::path own = user.empty() ? fs::path() : user / ".local/bin/claude.exe";
+#else
+    const char* home = std::getenv("HOME");
+    const fs::path user = home && *home ? fs::path(home) : fs::path();
+    const fs::path own = user.empty() ? fs::path() : user / ".local/bin/claude";
+#endif
     ProgramVersion installed;
     if (!user.empty())
         for (const fs::directory_entry& entry : fs::directory_iterator(user / ".local/share/claude/versions", problem)) installed = std::max(installed, VersionOf(PathText(entry.path().filename())));

@@ -1,6 +1,8 @@
 #include "settings/workspace_file.h"
 #include "platform/files.h"
 #include "settings/vscode_import.h"
+#include <algorithm>
+#include <cctype>
 #include <cwchar>
 #include <format>
 #include <json.hpp>
@@ -14,7 +16,17 @@ namespace fs = std::filesystem;
 
 constexpr const wchar_t* kEndingOfVsCode = L".code-workspace";
 
-bool EndsWith(const fs::path& file, const wchar_t* ending) { return _wcsicmp(file.extension().c_str(), ending) == 0; }
+bool EndsWith(const fs::path& file, const wchar_t* ending) {
+#ifdef _WIN32
+    return _wcsicmp(file.extension().c_str(), ending) == 0;
+#else
+    std::string ext = PathText(file.extension());
+    std::string target = PathText(fs::path(ending));
+    std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(target, target.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == target;
+#endif
+}
 
 /// What a folder of the list is called. One of VS Code on another computer has an address and no path.
 std::string NameOf(const Json& folder) {

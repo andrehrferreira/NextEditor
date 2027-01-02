@@ -9,10 +9,21 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace next {
 namespace {
+
+#ifdef _WIN32
+inline unsigned long CurrentPid() { return GetCurrentProcessId(); }
+#else
+inline unsigned long CurrentPid() { return static_cast<unsigned long>(::getpid()); }
+#endif
 
 namespace fs = std::filesystem;
 
@@ -63,7 +74,7 @@ bool LargeTexts::IsLarge(const CodeEditor& editor) {
     return false;
 }
 
-std::string LargeTexts::NewName() { return std::format("{}.{}-{}-{}{}", PathText(m_session.stem()), GetCurrentProcessId(), OwnBirth(), ++m_count, kEnd); }
+std::string LargeTexts::NewName() { return std::format("{}.{}-{}-{}{}", PathText(m_session.stem()), CurrentPid(), OwnBirth(), ++m_count, kEnd); }
 
 void LargeTexts::Note(App& app, const std::string& problem) {
     if (!problem.empty() && problem != m_problem) app.Log(LogLevel::Warning, "Session", "A text that is not saved was not written: " + problem);
@@ -137,7 +148,7 @@ fs::path LargeTexts::Find(App& app, const std::string& name) {
     if (!fs::is_regular_file(file, problem)) return app.Log(LogLevel::Warning, "Session", "A text that was not saved is gone: " + name), fs::path();
     for (int i = 0; i < kReadTries; ++i) {
         if (std::ifstream(file, std::ios::binary).peek() != std::ifstream::traits_type::eof()) return file;
-        Sleep(kBetweenReadTries); // such as an antivirus that looks at it
+        std::this_thread::sleep_for(std::chrono::milliseconds(kBetweenReadTries)); // such as an antivirus that looks at it
     }
     m_unread.insert(name);
     app.Log(LogLevel::Warning, "Session", "A text that was not saved cannot be read. It is still in " + PathText(file));
@@ -161,7 +172,7 @@ void LargeTexts::DropOthers(const std::set<std::string>& named) {
         if (std::ranges::any_of(m_texts, [&](const auto& text) { return text.second.next.name == name || text.second.kept.name == name; })) continue;
         const Writer writer = WriterOf(name);
         if (writer.birth.empty() || IsAnotherWindow(writer.process, writer.birth)) continue;
-        const bool isOwn = (writer.process == GetCurrentProcessId() && writer.birth == OwnBirth()) || before.contains(name);
+        const bool isOwn = (writer.process == CurrentPid() && writer.birth == OwnBirth()) || before.contains(name);
         if (isOwn || fs::file_time_type::clock::now() - each.last_write_time(problem) > kUnknownStay) old.push_back(each.path());
     }
     for (const fs::path& each : old) fs::remove(each, problem);

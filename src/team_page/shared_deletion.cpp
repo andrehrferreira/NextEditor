@@ -9,7 +9,11 @@
 #include <imgui.h>
 #include <optional>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cwctype>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -25,7 +29,11 @@ constexpr int kMostFailures = 5;
 
 std::wstring Folded(const std::string& path) {
     std::wstring wide = PathFrom(path).generic_wstring();
+#ifdef _WIN32
     CharUpperBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+#else
+    for (wchar_t& ch : wide) ch = static_cast<wchar_t>(std::towupper(ch));
+#endif
     return wide;
 }
 

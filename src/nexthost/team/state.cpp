@@ -4,9 +4,13 @@
 #include <charconv>
 #include <format>
 #include <ranges>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
+#else
+#include <openssl/sha.h>
+#endif
 
 namespace next::team {
 
@@ -27,7 +31,11 @@ size_t GroupOf(const std::string& path) {
 
 std::array<uint64_t, 2> Hash(const std::string& bytes) {
     std::array<uint64_t, 4> hash = {};
+#ifdef _WIN32
     BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), static_cast<ULONG>(bytes.size()), reinterpret_cast<PUCHAR>(hash.data()), sizeof hash);
+#else
+    SHA256(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), reinterpret_cast<unsigned char*>(hash.data()));
+#endif
     return {hash[0], hash[1]};
 }
 

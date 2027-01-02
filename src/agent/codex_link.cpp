@@ -10,7 +10,11 @@
 #include <format>
 #include <iterator>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
@@ -18,8 +22,15 @@ namespace {
 namespace fs = std::filesystem;
 
 fs::path EnvPath(const wchar_t* name) {
+#ifdef _WIN32
     wchar_t buf[MAX_PATH] = {};
     return GetEnvironmentVariableW(name, buf, MAX_PATH) ? fs::path(buf) : fs::path();
+#else
+    if (!name) return {};
+    const std::string key = PathText(fs::path(name));
+    const char* val = std::getenv(key.c_str());
+    return val && *val ? fs::path(val) : fs::path();
+#endif
 }
 
 /// Of a thread of before, for the screen.

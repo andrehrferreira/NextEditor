@@ -1,8 +1,15 @@
 #pragma once
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#ifdef _WIN32
 #include <winsock2.h>
+#else
+using SOCKET = int;
+using ULONGLONG = unsigned long long;
+inline constexpr SOCKET INVALID_SOCKET = -1;
+#endif
 
 /// The little of HTTP that an address on this computer needs: the one of the models (models/address.h) and the one of the programs of
 /// the developer (services/programs.h). Only 127.0.0.1, one request for each connection.

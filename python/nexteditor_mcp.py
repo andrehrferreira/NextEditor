@@ -25,10 +25,12 @@ import nextbrowser
 import nexteditor
 
 FOLDER = Path(__file__).resolve().parent
-PROGRAM = FOLDER.parent / "nexteditor.exe"  # beside its files
+EXE_NAME = "nexteditor.exe" if nexteditor.IS_WINDOWS else "nexteditor"
+PROGRAM = FOLDER.parent / EXE_NAME  # beside its files
 if not PROGRAM.is_file():
-    PROGRAM = FOLDER.parent / "zig-out/bin/nexteditor.exe"  # built from the source
-REPORTS = (Path(os.environ.get("APPDATA", PROGRAM.parent)) / "NextEditor/reports", PROGRAM.parent / "reports-of-checks")
+    PROGRAM = FOLDER.parent / "zig-out/bin" / EXE_NAME  # built from the source
+DATA_HOME = Path(os.environ["APPDATA"]) if nexteditor.IS_WINDOWS and "APPDATA" in os.environ else Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+REPORTS = (DATA_HOME / "NextEditor/reports", PROGRAM.parent / "reports-of-checks")
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 LONGEST_TEXT = 40000
 STARTS_IN = 60  # seconds
@@ -99,7 +101,10 @@ def what_happened(report):
 def host_pipe():
     """Name of the pipe of the host. The editor says which one is its own; without an editor it is the one of the person."""
     if (known := os.environ.get("NEXTHOST")) is None:
-        store = Path(os.environ["APPDATA"], "NextEditor") if "APPDATA" in os.environ else None
+        if nexteditor.IS_WINDOWS:
+            store = Path(os.environ["APPDATA"], "NextEditor") if "APPDATA" in os.environ else None
+        else:
+            store = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"), "NextEditor")
         known = hashlib.sha256(store.absolute().as_posix().lower().encode()).hexdigest()[:16] if store else "none"
     return "NextHost-" + known
 
@@ -135,13 +140,11 @@ class Host:
         return answer["result"]
 
     def connected(self):
-        for _ in range(100):
-            if not self.is_open():
-                break
+        if self.is_open():
             try:
-                return open(f"{nexteditor.PIPES}\\{self.pipe}", "r+b", buffering=0)
-            except OSError:
-                time.sleep(0.02)  # its next place is not ready yet
+                return nexteditor.open_pipe(self.pipe)
+            except nexteditor.EditorGone:
+                pass
         raise nexteditor.EditorError("The host of the editor is not running. It starts with a window of the editor, when the settings let it")
 
     def find_tools(self, taken):
@@ -269,8 +272,8 @@ class Server:
         self.end_hidden()
         options = ["--hidden", "--size", "1920x1080", "--scale", "1", "--github", "off"] if hidden else []
         environment = {name: value for name, value in os.environ.items() if name not in ("NEXTEDITOR", "NEXTEDITOR_SESSION", "NEXTEDITOR_STEPS")}
-        process = subprocess.Popen([str(PROGRAM), str(Path(self.folder).resolve()), *options], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
-                                   creationflags=0 if hidden else subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        popen_options = {"creationflags": 0 if hidden else subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if nexteditor.IS_WINDOWS else {"start_new_session": not hidden}
+        process = subprocess.Popen([str(PROGRAM), str(Path(self.folder).resolve()), *options], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment, **popen_options)
         self.hidden = process if hidden else None
         give_up = time.monotonic() + STARTS_IN
         while time.monotonic() < give_up:

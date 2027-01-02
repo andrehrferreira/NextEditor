@@ -18,6 +18,14 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace next::models {
 namespace {
@@ -26,8 +34,8 @@ constexpr size_t kLargestBody = 64u << 20, kBlock = 1 << 16;
 constexpr int kMostAtOnce = 64;
 constexpr std::chrono::seconds kWaitsForToken{5}; // that a request waits for the order of the window which opens its conversation
 constexpr double kSilence = 600;   // seconds that a model may think without a word
-constexpr DWORD kLooksAtKey = 1000;
-constexpr DWORD kFirstLook = 500; // milliseconds that the start waits for who is writing the keys
+constexpr std::uint32_t kLooksAtKey = 1000;
+constexpr std::uint32_t kFirstLook = 500; // milliseconds that the start waits for who is writing the keys
 constexpr double kRouterConnects = 1, kRouterAnswers = 5; // seconds of a look at the router
 constexpr ULONGLONG kLooksAtRouter = 60000;               // milliseconds between two of them
 constexpr size_t kLargestList = 8u << 20;
@@ -86,20 +94,29 @@ public:
         LookAtRouter();
         std::thread([this] { Accept(); }).detach();
         std::thread([this] {
-            for (;; Sleep(kLooksAtKey))
+            for (;; std::this_thread::sleep_for(std::chrono::milliseconds(kLooksAtKey)))
                 for (const services::Service* service : LookAtKeys()) SayKey(*service, "");
         }).detach();
         ReadOrders();
         // The threads still use this, so nothing is taken apart: the process ends.
-        ExitProcess(EXIT_SUCCESS);
+        std::_Exit(EXIT_SUCCESS);
     }
 
 private:
     void Say(const Json& json) {
         const std::string line = OneLine(json) + "\n";
         const std::scoped_lock lock(m_saying);
+#ifdef _WIN32
         DWORD written = 0;
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+#else
+        size_t total = 0;
+        while (total < line.size()) {
+            const ssize_t n = ::write(STDOUT_FILENO, line.data() + total, line.size() - total);
+            if (n <= 0) break;
+            total += static_cast<size_t>(n);
+        }
+#endif
     }
 
     // ─── The key ────────────────────────────────────────────────────────────
@@ -114,7 +131,7 @@ private:
     void SayKey(const services::Service& service, const std::string& problem) { Say({{"is", "key"}, {"service", service.id}, {"hasKey", HasKey(service)}, {"problem", problem}}); }
 
     /// Reads the file again when somebody wrote it. Returns the services that have a key now and had none, or the other way.
-    std::vector<const services::Service*> LookAtKeys(DWORD wait = 0) {
+    std::vector<const services::Service*> LookAtKeys(std::uint32_t wait = 0) {
         const std::scoped_lock lock(m_guard);
         std::vector<const services::Service*> changed = {&m_openRouter, &m_router};
         const bool had[] = {m_keys.Has(m_openRouter.id), m_keys.Has(m_router.id)};
@@ -138,7 +155,11 @@ private:
 
     /// Asks what the router has, in a thread of its own. Only the thread of the orders calls this. The list needs no key.
     void LookAtRouter() {
+#ifdef _WIN32
         const ULONGLONG now = GetTickCount64();
+#else
+        const ULONGLONG now = static_cast<ULONGLONG>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
         if (m_options.router.empty() || (m_lookedAt && now - m_lookedAt < kLooksAtRouter)) return;
         m_lookedAt = now;
         std::thread([this] {
@@ -158,10 +179,17 @@ private:
     void ReadOrders() {
         std::string text;
         std::vector<char> block(kBlock);
+#ifdef _WIN32
         for (DWORD read = 0; ReadFile(GetStdHandle(STD_INPUT_HANDLE), block.data(), static_cast<DWORD>(block.size()), &read, nullptr) && read;) {
             text.append(block.data(), read);
             for (size_t end; (end = text.find('\n')) != std::string::npos; text.erase(0, end + 1)) Obey(Json::parse(text.substr(0, end), nullptr, false));
         }
+#else
+        for (ssize_t read = 0; (read = ::read(STDIN_FILENO, block.data(), block.size())) > 0;) {
+            text.append(block.data(), static_cast<size_t>(read));
+            for (size_t end; (end = text.find('\n')) != std::string::npos; text.erase(0, end + 1)) Obey(Json::parse(text.substr(0, end), nullptr, false));
+        }
+#endif
     }
 
     void Obey(const Json& order) {
@@ -180,16 +208,20 @@ private:
         while (true) {
             const SOCKET socket = accept(m_socket, nullptr, nullptr);
             if (socket == INVALID_SOCKET) {
-                Sleep(10); // such as too many of them at once
+                std::this_thread::sleep_for(std::chrono::milliseconds(10)); // such as too many of them at once
                 continue;
             }
             if (m_atWork >= kMostAtOnce) {
+#ifdef _WIN32
                 closesocket(socket);
+#else
+                ::close(socket);
+#endif
                 continue;
             }
             ++m_atWork;
             std::thread([this, socket] {
-                const BOOL atOnce = TRUE;
+                const int atOnce = 1;
                 setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&atOnce), sizeof atOnce);
                 try {
                     Serve(socket);

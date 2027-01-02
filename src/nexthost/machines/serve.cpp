@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <format>
 #include <limits>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace next::machines {
 namespace {
@@ -170,7 +174,11 @@ std::string Server::TakeAway(Kept kept) {
 }
 
 void Server::Dies(const char* step) const {
+#ifdef _WIN32
     if (m_diesAt == step) TerminateProcess(GetCurrentProcess(), 9);
+#else
+    if (m_diesAt == step) _exit(9);
+#endif
 }
 
 } // namespace next::machines

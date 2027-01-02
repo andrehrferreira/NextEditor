@@ -3,9 +3,15 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
+#else
+#include <cstring>
+#include <strings.h>
+#include <openssl/rand.h>
+#endif
 
 namespace next::team {
 namespace {
@@ -28,7 +34,11 @@ std::string_view TakeLine(std::string_view& rest) {
 }
 
 void Clean(Wiped& secret) {
+#ifdef _WIN32
     SecureZeroMemory(secret.text.data(), secret.text.size());
+#else
+    if (!secret.text.empty()) ::explicit_bzero(secret.text.data(), secret.text.size());
+#endif
     secret.text.clear();
 }
 
@@ -45,10 +55,18 @@ bool IsLetters(std::string_view text) {
 bool AddRandomHex(size_t bytes, std::string& to) {
     constexpr std::string_view kDigits = "0123456789abcdef";
     std::vector<unsigned char> random(bytes);
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
+#else
+    if (RAND_bytes(random.data(), static_cast<int>(random.size())) != 1) return false;
+#endif
     to.reserve(to.size() + bytes * 2); // so that no copy of a key is left behind
     for (const unsigned char each : random) to += kDigits[each >> 4], to += kDigits[each & 15];
+#ifdef _WIN32
     SecureZeroMemory(random.data(), random.size());
+#else
+    explicit_bzero(random.data(), random.size());
+#endif
     return true;
 }
 

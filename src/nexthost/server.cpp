@@ -14,12 +14,20 @@
 #include <iterator>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <cstdint>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
 
 namespace next {
 namespace {
 
-constexpr DWORD kLongestRest = 1000; // milliseconds
+constexpr unsigned long kLongestRest = 1000; // milliseconds
 /// Seconds that an operation may wait before it is told that it took too long, and what the channel gives on top of it.
 constexpr double kPatience = 600, kBeforeChannel = 5;
 /// Seconds that a window has for an answer.
@@ -69,14 +77,28 @@ struct HostServer::Pending {
 };
 
 HostServer::HostServer(Options options, std::string build)
-    : m_options(std::move(options)), m_build(std::move(build)), m_folder(m_options.store / nexthost::kFolder), m_wake(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
+    : m_options(std::move(options)), m_build(std::move(build)), m_folder(m_options.store / nexthost::kFolder),
+#ifdef _WIN32
+      m_wake(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
+#else
+      m_wake(reinterpret_cast<void*>(static_cast<intptr_t>(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) + 1))),
+#endif
       m_roles(m_options.editor, m_options.owner != 0), m_windows([this](HostEvent event) { Publish(std::move(event)); }) {
+#ifdef _WIN32
     if (m_options.owner) m_owner = OpenProcess(SYNCHRONIZE, FALSE, m_options.owner);
+#else
+    if (m_options.owner) m_owner = reinterpret_cast<void*>(static_cast<intptr_t>(m_options.owner));
+#endif
 }
 
 HostServer::~HostServer() {
+#ifdef _WIN32
     CloseHandle(m_wake);
     if (m_owner) CloseHandle(m_owner);
+#else
+    const int efd = static_cast<int>(reinterpret_cast<intptr_t>(m_wake)) - 1;
+    if (efd >= 0) ::close(efd);
+#endif
 }
 
 // ─── What the parts use ─────────────────────────────────────────────────────
@@ -124,7 +146,15 @@ void HostServer::Log(LogLevel level, std::string_view part, const std::string& t
         stream << std::format("{:%Y-%m-%d %H:%M:%S} {}{}: {}\n", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()), kLevels[static_cast<int>(level)], part, text);
 }
 
-void HostServer::Wake() { SetEvent(m_wake); }
+void HostServer::Wake() {
+#ifdef _WIN32
+    SetEvent(m_wake);
+#else
+    const int efd = static_cast<int>(reinterpret_cast<intptr_t>(m_wake)) - 1;
+    const uint64_t one = 1;
+    if (efd >= 0) (void)::write(efd, &one, sizeof(one));
+#endif
+}
 
 // ─── The parts ──────────────────────────────────────────────────────────────
 
@@ -302,10 +332,23 @@ void HostServer::Turn() {
 }
 
 void HostServer::Rest() {
+#ifdef _WIN32
     std::vector<HANDLE> handles{m_wake};
     if (m_owner) handles.push_back(m_owner);
     std::ranges::copy(m_windows.Handles(), std::back_inserter(handles));
     WaitForMultipleObjects(std::min<DWORD>(static_cast<DWORD>(handles.size()), MAXIMUM_WAIT_OBJECTS), handles.data(), FALSE, kLongestRest);
+#else
+    const int efd = static_cast<int>(reinterpret_cast<intptr_t>(m_wake)) - 1;
+    if (efd >= 0) {
+        struct pollfd pfd{efd, POLLIN, 0};
+        if (::poll(&pfd, 1, static_cast<int>(kLongestRest)) > 0) {
+            uint64_t val = 0;
+            (void)::read(efd, &val, sizeof(val));
+        }
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(kLongestRest));
+    }
+#endif
 }
 
 bool HostServer::Run() {
@@ -315,7 +358,11 @@ bool HostServer::Run() {
     Read();
     Log(LogLevel::Info, "Host", std::format("Started, build {}, process {}", m_build, OwnId()));
     OpenParts();
+#ifdef _WIN32
     const auto isOver = [&] { return m_options.owner && (!m_owner || WaitForSingleObject(m_owner, 0) != WAIT_TIMEOUT); }; // without a handle it ended before this began
+#else
+    const auto isOver = [&] { return m_options.owner && ::kill(static_cast<pid_t>(m_options.owner), 0) != 0; };
+#endif
     for (m_neededAt = SteadySeconds();; Rest()) {
         Turn();
         if (IsNeeded()) m_neededAt = SteadySeconds(); // before the look at the time, which goes on while the computer sleeps
@@ -325,7 +372,7 @@ bool HostServer::Run() {
     FollowSignIn();
     for (Part& part : m_parts) InPart(part, [&](HostPart& each) { each.Close(*this); });
     for (const std::unique_ptr<Pending>& pending : m_pending) pending->request->Answer(Failure("The host is closing")), m_leaving.push_back(pending->request);
-    for (const double giveUp = SteadySeconds() + kLongestGoodbye; !m_leaving.empty() && SteadySeconds() < giveUp; Sleep(1)) std::erase_if(m_leaving, [](const auto& request) { return request->IsSent(); });
+    for (const double giveUp = SteadySeconds() + kLongestGoodbye; !m_leaving.empty() && SteadySeconds() < giveUp; std::this_thread::sleep_for(std::chrono::milliseconds(1))) std::erase_if(m_leaving, [](const auto& request) { return request->IsSent(); });
     Write();
     std::error_code problem;
     std::filesystem::remove(m_folder / nexthost::kRunning, problem);

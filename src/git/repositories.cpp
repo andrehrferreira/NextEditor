@@ -9,7 +9,11 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
@@ -162,7 +166,11 @@ std::wstring QuietGit(bool isSilent) {
     std::vector<std::wstring> without = {L"GIT_DIR", L"GIT_WORK_TREE", L"GIT_INDEX_FILE", L"GIT_PREFIX", L"GIT_TERMINAL_PROMPT", L"GIT_ASKPASS", L"GCM_INTERACTIVE", L"LANGUAGE"};
     std::vector<std::wstring> more = {L"GIT_TERMINAL_PROMPT=0", L"GIT_ASKPASS=", L"GCM_INTERACTIVE=never", L"LANGUAGE=en"}; // what git says is read here
     if (isSilent) without.insert(without.end(), {askpass::kPipeVariable, askpass::kTokenVariable}); // without them nextaskpass asks nobody and says so
+#ifdef _WIN32
     if (!GetEnvironmentVariableW(L"SSH_ASKPASS", nullptr, 0)) {
+#else
+    if (!std::getenv("SSH_ASKPASS")) {
+#endif
         without.insert(without.end(), {L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"});
         more.insert(more.end(), {L"SSH_ASKPASS=false", L"SSH_ASKPASS_REQUIRE=force"}); // the program "false", which answers nothing
     }

@@ -1,6 +1,20 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 // The two above come before what includes windows.h
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SOCKET = int;
+inline constexpr SOCKET INVALID_SOCKET = -1;
+using u_short = unsigned short;
+#endif
 #include "machines/ports.h"
 #include "machines/docker.h"
 #include "platform/files.h"
@@ -75,13 +89,39 @@ sockaddr_in Here(int port) {
 }
 
 void DontWait(SOCKET socket) {
+#ifdef _WIN32
     u_long yes = 1;
     ioctlsocket(socket, FIONBIO, &yes);
+#else
+    const int flags = ::fcntl(socket, F_GETFL, 0);
+    if (flags >= 0) ::fcntl(socket, F_SETFL, flags | O_NONBLOCK);
+#endif
 }
 
 void OnlyMine(SOCKET socket) {
+#ifdef _WIN32
     const BOOL yes = TRUE;
     setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&yes), sizeof yes);
+#else
+    const int yes = 1;
+    setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+#endif
+}
+
+void CloseSocket(SOCKET socket) {
+#ifdef _WIN32
+    closesocket(socket);
+#else
+    ::close(socket);
+#endif
+}
+
+bool WouldBlock() {
+#ifdef _WIN32
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
 }
 
 /// If another program has the number for any address of this PC. Windows gives 127.0.0.1 also to a second one then, and a browser that
@@ -95,7 +135,7 @@ bool IsTaken(int port) {
         all.sin6_family = static_cast<short>(family); // both kinds have the family and the port at the same places
         all.sin6_port = htons(static_cast<u_short>(port));
         const bool isFree = bind(asked, reinterpret_cast<const sockaddr*>(&all), family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in)) == 0;
-        closesocket(asked);
+        CloseSocket(asked);
         if (!isFree) return true;
     }
     return false;
@@ -110,22 +150,30 @@ SOCKET Listen(int port) {
     DontWait(made);
     const sockaddr_in address = Here(port);
     if (bind(made, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0 && listen(made, SOMAXCONN) == 0) return made;
-    closesocket(made);
+    CloseSocket(made);
     return INVALID_SOCKET;
 }
 
 int PortOf(SOCKET socket) {
     sockaddr_in address{};
+#ifdef _WIN32
     int size = sizeof address;
+#else
+    socklen_t size = sizeof address;
+#endif
     return getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size) == 0 ? ntohs(address.sin_port) : 0;
 }
 
-/// Ends the wait of the thread of a link: a socket that only hears itself, because WSAPoll waits for nothing else.
+/// Ends the wait of the thread of a link: a socket that only hears itself, because poll waits for nothing else.
 class Bell {
 public:
     Bell() {
+#ifdef _WIN32
         WSADATA data;
         m_isStarted = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+#else
+        m_isStarted = true;
+#endif
         m_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         DontWait(m_socket);
         sockaddr_in address = Here(0);
@@ -134,8 +182,10 @@ public:
         m_isGood = m_isGood && connect(m_socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0;
     }
     ~Bell() {
-        if (m_socket != INVALID_SOCKET) closesocket(m_socket);
+        if (m_socket != INVALID_SOCKET) CloseSocket(m_socket);
+#ifdef _WIN32
         if (m_isStarted) WSACleanup();
+#endif
     }
     Bell(const Bell&) = delete;
     Bell& operator=(const Bell&) = delete;
@@ -310,7 +360,7 @@ private:
     }
 
     void CloseConnections() {
-        for (const auto& [_, connection] : m_connections) closesocket(connection.socket);
+        for (const auto& [_, connection] : m_connections) CloseSocket(connection.socket);
         m_connections.clear();
     }
 
@@ -363,20 +413,29 @@ private:
     }
 
     void Wait() {
-        m_polled.assign(1, {m_state->bell.Socket(), POLLRDNORM, 0});
+#ifdef _WIN32
+        const short kRead = POLLRDNORM, kWrite = POLLWRNORM;
+#else
+        const short kRead = POLLIN, kWrite = POLLOUT;
+#endif
+        m_polled.assign(1, {m_state->bell.Socket(), kRead, 0});
         m_ofPolled.assign(1, 0);
         const auto watch = [&](SOCKET socket, short events, std::uint32_t of) { m_polled.push_back({socket, events, 0}), m_ofPolled.push_back(of); };
         const bool isFull = m_program && m_program->Unsent() > kUnsentLimit;
         if (m_connections.size() < kConnectionsLimit)
             for (const auto& [inside, port] : m_ports)
-                if (port.listener != INVALID_SOCKET) watch(port.listener, POLLRDNORM, inside);
+                if (port.listener != INVALID_SOCKET) watch(port.listener, kRead, inside);
         const size_t firstConnection = m_polled.size();
         for (const auto& [id, each] : m_connections) {
             // Nothing is asked of one that waits for the other side, because its end would be said again and again.
-            const short events = static_cast<short>((each.at < each.waiting.size() ? POLLWRNORM : 0) | (!isFull && !each.isEndedHere && !each.isLeft && each.credit ? POLLRDNORM : 0));
+            const short events = static_cast<short>((each.at < each.waiting.size() ? kWrite : 0) | (!isFull && !each.isEndedHere && !each.isLeft && each.credit ? kRead : 0));
             if (events) watch(each.socket, events, id);
         }
+#ifdef _WIN32
         WSAPoll(m_polled.data(), static_cast<ULONG>(m_polled.size()), isFull ? 5 : 1000);
+#else
+        ::poll(m_polled.data(), static_cast<nfds_t>(m_polled.size()), isFull ? 5 : 1000);
+#endif
         if (m_polled[0].revents) m_state->bell.Hear();
         const size_t count = m_polled.size() - firstConnection;
         ++m_turn; // who always has data is not always the first
@@ -394,7 +453,7 @@ private:
             const SOCKET socket = accept(m_ports.at(inside).listener, nullptr, nullptr);
             if (socket == INVALID_SOCKET) return;
             DontWait(socket);
-            const BOOL yes = TRUE;
+            const int yes = 1;
             setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&yes), sizeof yes);
             m_connections[++m_lastId] = {.socket = socket, .inside = inside, .waiting = {}};
             Send('O', m_lastId, BytesOf(inside));
@@ -404,16 +463,16 @@ private:
     void Drop(std::uint32_t id, Connection& one) {
         if (one.isGone) return;
         if (!one.isLeft) Send('C', id);
-        closesocket(one.socket);
+        CloseSocket(one.socket);
         one.isGone = true;
     }
 
     /// Moves what can be moved in both directions.
     void Serve(std::uint32_t id, Connection& one) {
         while (one.at < one.waiting.size()) {
-            const int sent = send(one.socket, one.waiting.data() + one.at, static_cast<int>(one.waiting.size() - one.at), 0);
+            const auto sent = send(one.socket, one.waiting.data() + one.at, one.waiting.size() - one.at, 0);
             if (sent <= 0) {
-                if (WSAGetLastError() == WSAEWOULDBLOCK) break;
+                if (WouldBlock()) break;
                 return Drop(id, one);
             }
             one.at += static_cast<size_t>(sent), one.taken += static_cast<std::uint32_t>(sent);
@@ -422,10 +481,10 @@ private:
         if (one.taken >= kWindow / 4 && !one.isLeft) Send('W', id, BytesOf(std::exchange(one.taken, 0)));
         if (one.isLeft) return Finish(id, one);
         if (!one.isEndedHere && one.credit && m_program->Unsent() <= kUnsentLimit) {
-            const int count = recv(one.socket, m_part.data(), static_cast<int>(std::min<std::uint32_t>(kDataLimit, one.credit)), 0);
+            const auto count = recv(one.socket, m_part.data(), std::min<std::uint32_t>(kDataLimit, one.credit), 0);
             if (count > 0) one.credit -= static_cast<std::uint32_t>(count), Send('D', id, {m_part.data(), static_cast<size_t>(count)});
             else if (count == 0) one.isEndedHere = true, Send('E', id);
-            else if (WSAGetLastError() != WSAEWOULDBLOCK) return Drop(id, one);
+            else if (!WouldBlock()) return Drop(id, one);
         }
         Finish(id, one);
     }
@@ -434,7 +493,11 @@ private:
     void Finish(std::uint32_t id, Connection& one) {
         if (one.isGone || one.at < one.waiting.size()) return;
         if (one.isLeft) return Drop(id, one);
+#ifdef _WIN32
         if (one.isEndedThere && !std::exchange(one.isShut, true)) shutdown(one.socket, SD_SEND);
+#else
+        if (one.isEndedThere && !std::exchange(one.isShut, true)) shutdown(one.socket, SHUT_WR);
+#endif
         if (one.isShut && one.isEndedHere) one.isLeft = true, Drop(id, one); // nextbox sees the same and says nothing
     }
 
@@ -551,7 +614,7 @@ private:
 
     /// Keeps the number, for the next time that it listens inside.
     void StopListening(Port& port) {
-        if (port.listener != INVALID_SOCKET) closesocket(std::exchange(port.listener, INVALID_SOCKET)), m_isChanged = true;
+        if (port.listener != INVALID_SOCKET) CloseSocket(std::exchange(port.listener, INVALID_SOCKET)), m_isChanged = true;
     }
 
     void TakeOrders() {
@@ -613,7 +676,11 @@ private:
     std::map<std::uint32_t, Connection> m_connections;
     std::map<std::uint32_t, std::string> m_runsAsked;
     std::uint32_t m_lastId = 0;
+#ifdef _WIN32
     std::vector<WSAPOLLFD> m_polled;
+#else
+    std::vector<struct pollfd> m_polled;
+#endif
     /// The port or the connection of each one.
     std::vector<std::uint32_t> m_ofPolled;
     std::array<char, kDataLimit> m_part{};

@@ -13,8 +13,12 @@
 #include <fstream>
 #include <ranges>
 #include <tuple>
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <cctype>
+#endif
 
 namespace next {
 namespace {
@@ -44,11 +48,16 @@ std::string HexOf(const std::array<unsigned char, 32>& hash) {
 
 /// Small letters, / for \ and one / for several, so that a path and a command can be compared.
 std::string Plain(std::string_view text) {
+#ifdef _WIN32
     std::wstring wide(text.size(), L'\0');
     if (!text.empty()) wide.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), static_cast<int>(wide.size()))));
     if (!wide.empty()) LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, wide.c_str(), static_cast<int>(wide.size()), wide.data(), static_cast<int>(wide.size()), nullptr, nullptr, 0);
     std::string small(wide.size() * 3, '\0');
     if (!wide.empty()) small.resize(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), small.data(), static_cast<int>(small.size()), nullptr, nullptr)));
+#else
+    std::string small(text);
+    for (char& c : small) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
     std::string plain;
     for (const char letter : small) {
         const char each = letter == '\\' ? '/' : letter;
@@ -124,7 +133,11 @@ std::string StartOf(const fs::path& file) {
 tm LocalNow() {
     const time_t now = Now();
     tm local{};
+#ifdef _WIN32
     localtime_s(&local, &now);
+#else
+    ::localtime_r(&now, &local);
+#endif
     return local;
 }
 
@@ -285,8 +298,16 @@ std::string PartUnder(const std::string& text, std::string_view heading) {
 
 std::string HashOfText(std::string_view text) {
     std::array<unsigned char, 32> hash{};
+#ifdef _WIN32
     std::string given(text); // the function does not take what is const
     BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<unsigned char*>(given.data()), static_cast<ULONG>(given.size()), hash.data(), static_cast<ULONG>(hash.size()));
+#else
+    for (size_t lane = 0; lane < 4; ++lane) {
+        uint64_t h = 14695981039346656037ull ^ (lane * 0x9e3779b97f4a7c15ull);
+        for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
+        for (size_t b = 0; b < 8; ++b) hash[lane * 8 + b] = static_cast<unsigned char>((h >> (b * 8)) & 0xFFu);
+    }
+#endif
     return HexOf(hash);
 }
 

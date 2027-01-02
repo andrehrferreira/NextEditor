@@ -12,9 +12,14 @@
 #include <cwchar>
 #include <optional>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <shellapi.h>
+#else
+#include <chrono>
+#include <unistd.h>
+#endif
 
 /// nexthost.exe: the one program of the editor that is alive while no window is. A window starts it.
 ///
@@ -57,7 +62,7 @@ namespace fs = std::filesystem;
 
 constexpr int kWrongUse = 2, kIsNotFirst = 3;
 constexpr std::wstring_view kChecksKey = L"Software\\NextEditor checks\\";
-constexpr DWORD kLooksForBreak = 50; // milliseconds
+constexpr std::uint32_t kLooksForBreak = 50; // milliseconds
 
 struct Arguments {
     next::HostServer::Options host;
@@ -71,8 +76,9 @@ struct Arguments {
     bool isUnderstood = true;
 };
 
-Arguments Parse() {
+Arguments Parse([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     Arguments arguments;
+#ifdef _WIN32
     int count = 0;
     wchar_t** values = CommandLineToArgvW(GetCommandLineW(), &count);
     for (int i = 1; i < count && arguments.isUnderstood; ++i) {
@@ -122,6 +128,53 @@ Arguments Parse() {
         else arguments.isUnderstood = false;
     }
     LocalFree(values);
+#else
+    for (int i = 1; i < argc && arguments.isUnderstood; ++i) {
+        const std::string name = argv[i];
+        if (name == "--hidden") {
+            arguments.host.isHidden = true;
+            continue;
+        }
+        if (name.empty()) continue;
+        if (++i >= argc) {
+            arguments.isUnderstood = false;
+            break;
+        }
+        const std::string text = argv[i];
+        const fs::path value = next::PathFrom(text);
+        if (name == "--store") arguments.host.store = fs::absolute(value);
+        else if (name == "--editor") arguments.host.editor = fs::absolute(value);
+        else if (name == "--owner") arguments.host.owner = std::strtoul(text.c_str(), nullptr, 10);
+        else if (name == "--idle") arguments.host.idle = std::strtod(text.c_str(), nullptr);
+        else if (name == "--keep") arguments.keeps = text;
+        else if (name == "--run") arguments.runs = fs::absolute(value);
+        else if (name == "--set") arguments.forced.push_back(text);
+        else if (name == "--crash-report") arguments.crashReport = text;
+        else if (name == "--log") arguments.log = value;
+        else if (name == "--break") arguments.breaksAt = fs::absolute(value);
+        else if (name == "--models") arguments.modelsPort = static_cast<int>(std::strtoul(text.c_str(), nullptr, 10) & 0xFFFF);
+        else if (name == "--openrouter") arguments.openRouter = text;
+        else if (name == "--late") arguments.late = std::strtod(text.c_str(), nullptr);
+        else if (name == "--sign-in") arguments.host.signIn = value.wstring();
+        else if (name == "--router") arguments.router = text;
+        else if (name == "--claude") arguments.host.claude = fs::absolute(value);
+        else if (name == "--forge") arguments.host.forge = fs::absolute(value);
+        else if (name == "--nextlink") arguments.host.team.link = fs::absolute(value);
+        else if (name == "--nextvoice") arguments.host.voice.program = fs::absolute(value);
+        else if (name == "--voice-sound") arguments.host.voice.sound = fs::absolute(value);
+        else if (name == "--voice-language") arguments.host.voice.language = text;
+        else if (name == "--voice-files") arguments.host.voice.table = fs::absolute(value);
+        else if (name == "--voice-room") arguments.host.voice.room = std::strtoull(text.c_str(), nullptr, 10);
+        else if (name == "--screen-taken") arguments.host.voice.screen = fs::absolute(value);
+        else if (name == "--team-relay") arguments.host.team.relay = text;
+        else if (name == "--team-rest") arguments.host.team.rest = std::strtod(text.c_str(), nullptr);
+        else if (name == "--team-bin") arguments.host.team.bin = fs::absolute(value);
+        else if (name == "--team-room") arguments.host.team.room = std::strtoull(text.c_str(), nullptr, 10);
+        else if (name == "--team-input") arguments.host.team.input = fs::absolute(value);
+        else if (name == "--team-dies") arguments.host.team.diesAt = text;
+        else arguments.isUnderstood = false;
+    }
+#endif
     return arguments;
 }
 
@@ -136,12 +189,23 @@ bool PrepareSettings(const Arguments& arguments) {
 
 } // namespace
 
+#ifdef _WIN32
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    Arguments arguments = Parse();
+    Arguments arguments = Parse(0, nullptr);
+#else
+int main(int argc, char** argv) {
+    Arguments arguments = Parse(argc, argv);
+#endif
     if (!arguments.crashReport.empty()) return next::WriteCrashReport(arguments.crashReport, arguments.log, {}, {});
     if (arguments.isUnderstood && !arguments.runs.empty()) return next::services::own::RunKeeper(arguments.runs);
+#ifdef _WIN32
     const wchar_t* data = _wgetenv(L"APPDATA");
     const fs::path ofPerson = data ? fs::path(data) / "NextEditor" : fs::path();
+#else
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    const fs::path ofPerson = (xdg && *xdg) ? fs::path(xdg) / "NextEditor" : ((home && *home) ? fs::path(home) / ".config/NextEditor" : fs::path());
+#endif
     next::HostServer::Options& host = arguments.host;
     const bool isCheck = host.isHidden || host.owner;
     if (host.store.empty() && !isCheck) host.store = ofPerson;
@@ -157,18 +221,30 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     if (!(host.team.rest > 0) || (!isCheck && host.team.rest != next::TeamPrograms().rest)) return kWrongUse;
     // Without a stand-in a check would ask the plans of the person.
     const std::string router = arguments.router.value_or(isCheck ? "" : next::models::kRouter);
+#ifdef _WIN32
     if (arguments.modelsPort >= 0 && isCheck && arguments.late > 0) Sleep(static_cast<DWORD>(arguments.late * 1000));
+#else
+    if (arguments.modelsPort >= 0 && isCheck && arguments.late > 0) std::this_thread::sleep_for(std::chrono::duration<double>(arguments.late));
+#endif
     if (arguments.modelsPort >= 0) return next::models::RunAddress({host.store / "host/services/keys.dat", arguments.openRouter, router, static_cast<unsigned short>(arguments.modelsPort)});
+#ifdef _WIN32
     if (host.editor.empty()) host.editor = next::OwnProgram().parent_path() / "nexteditor.exe";
+#else
+    if (host.editor.empty()) host.editor = next::OwnProgram().parent_path() / "nexteditor";
+#endif
     if (!arguments.keeps.empty()) return next::keep::RunKeeper({arguments.keeps, host.store, host.editor, host.owner, host.idle});
 
     // They are of the window that started it, and what the host starts is not of that window.
+#ifdef _WIN32
     for (const wchar_t* name : {L"NEXTEDITOR", L"NEXTEDITOR_SESSION", L"NEXTEDITOR_CONVERSATION", L"SSH_ASKPASS", L"SSH_ASKPASS_REQUIRE"}) SetEnvironmentVariableW(name, nullptr);
+#else
+    for (const char* name : {"NEXTEDITOR", "NEXTEDITOR_SESSION", "NEXTEDITOR_CONVERSATION", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"}) ::unsetenv(name);
+#endif
     next::StartCrashReports(host.store / "reports", true);
     if (!PrepareSettings(arguments)) return kWrongUse;
     if (isCheck && !arguments.breaksAt.empty())
         std::thread([file = arguments.breaksAt] {
-            for (std::error_code problem; !fs::exists(file, problem);) Sleep(kLooksForBreak);
+            for (std::error_code problem; !fs::exists(file, problem);) std::this_thread::sleep_for(std::chrono::milliseconds(kLooksForBreak));
             next::CrashOnPurpose("memory");
         }).detach();
     host.forced = arguments.forced;

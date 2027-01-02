@@ -6,12 +6,22 @@
 #include "ui/icons.h"
 #include "ui/secret_field.h"
 #include "ui/widgets.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstring>
+#endif
 
 #include <imgui_internal.h>
 
 namespace next {
 namespace {
+
+#ifndef _WIN32
+inline void SecureZeroMemory(void* ptr, size_t size) {
+    if (ptr && size) ::explicit_bzero(ptr, size);
+}
+#endif
 
 constexpr const char* kTitle = "Key of a service";
 

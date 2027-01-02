@@ -9,7 +9,9 @@
 #include <ctime>
 #include <format>
 #include <imgui.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -82,9 +84,13 @@ void BeginMerge(PullMerge& merge, const std::string& unseen) {
 
 /// If the window in front of the screen is one of the editor.
 bool IsEditorInFront() {
+#ifdef _WIN32
     DWORD process = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &process);
     return process && IsEditor(process);
+#else
+    return false;
+#endif
 }
 
 } // namespace
@@ -587,10 +593,12 @@ void Pulls::Update(App& app, double now) {
     UpdateMerges(app, now);
     if (m_told != m_newsNumber) m_told = m_newsNumber, Tell(app, m_news);
     if (m_notice->WasPressed()) {
+#ifdef _WIN32
         if (void* window = ImGui::GetMainViewport()->PlatformHandleRaw) {
             if (IsIconic(static_cast<HWND>(window))) ShowWindow(static_cast<HWND>(window), SW_RESTORE);
             SetForegroundWindow(static_cast<HWND>(window));
         }
+#endif
         app.ShowSide(SideView::Pulls);
         if (Find(m_noticed)) app.OpenDocument(std::string(kPullDocument) + m_noticed);
     }

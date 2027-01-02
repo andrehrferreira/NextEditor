@@ -6,6 +6,12 @@
 #include <format>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace next::services {
 namespace {
@@ -70,7 +76,12 @@ ProgramQuestion ReadChat(const Json& body, const std::string& project) {
 /// The whole answer, also for a program that wants it in pieces: it is one piece then.
 void Send(SOCKET socket, const ProgramAnswer& answer, bool isStream) {
     const char* end = answer.isCut ? "length" : "stop";
-    Json json = {{"id", std::format("nexteditor-{:x}", GetTickCount64())}, {"object", isStream ? "chat.completion.chunk" : "chat.completion"}, {"created", Now()}, {"model", answer.model}, {"nexteditor", {{"service", answer.service}, {"cost", answer.cost}}}};
+#ifdef _WIN32
+    const unsigned long long ticks = GetTickCount64();
+#else
+    const unsigned long long ticks = static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+    Json json = {{"id", std::format("nexteditor-{:x}", ticks)}, {"object", isStream ? "chat.completion.chunk" : "chat.completion"}, {"created", Now()}, {"model", answer.model}, {"nexteditor", {{"service", answer.service}, {"cost", answer.cost}}}};
     const Json usage = {{"prompt_tokens", answer.tokensIn}, {"completion_tokens", answer.tokensOut}, {"total_tokens", answer.tokensIn + answer.tokensOut}};
     const Json message = {{"role", "assistant"}, {"content", answer.text}};
     if (!isStream) {
@@ -110,7 +121,13 @@ struct ProgramAddress::Door {
 
     ~Door() { Close(); }
     void Close() {
-        if (!isClosed.exchange(true)) closesocket(socket);
+        if (!isClosed.exchange(true)) {
+#ifdef _WIN32
+            closesocket(socket);
+#else
+            ::close(socket);
+#endif
+        }
     }
     /// The project of a token, empty when it is of none.
     std::string ProjectOf(const std::string& token) {
@@ -153,11 +170,15 @@ void ProgramAddress::Accept(const std::shared_ptr<Door>& door) {
     while (!door->isClosed) {
         const SOCKET from = accept(door->socket, nullptr, nullptr);
         if (from == INVALID_SOCKET) {
-            if (!door->isClosed) Sleep(10); // such as too many of them at once
+            if (!door->isClosed) std::this_thread::sleep_for(std::chrono::milliseconds(10)); // such as too many of them at once
             continue;
         }
         if (door->connections >= kMostConnections) {
+#ifdef _WIN32
             closesocket(from);
+#else
+            ::close(from);
+#endif
             continue;
         }
         ++door->connections;

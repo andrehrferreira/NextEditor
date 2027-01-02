@@ -6,7 +6,10 @@
 #include "settings/settings.h"
 #include <algorithm>
 #include <charconv>
+#include <ctime>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -126,9 +129,17 @@ void Voice::EndSpeech(double at) {
 void Voice::Say(HostBase& host, const std::string& text) {
     if (!m_program.IsRunning() || m_state.empty() || m_state == "loading" || m_state == "hearing" || text.empty()) return;
     if (host.SettingText("assistant.voice") != "Listen and talk") return;
+#ifdef _WIN32
     SYSTEMTIME now{};
     GetLocalTime(&now);
-    if (IsQuietHour(host.SettingText("assistant.quiet"), now.wHour)) return;
+    const int hour = now.wHour;
+#else
+    const std::time_t raw = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&raw, &local);
+    const int hour = local.tm_hour;
+#endif
+    if (IsQuietHour(host.SettingText("assistant.quiet"), hour)) return;
     if (!host.Setting("assistant.full-screen") && host.IsScreenTaken()) return;
     const double at = SteadySeconds();
     std::erase_if(m_speeches, [&](const Speech& each) { return each.to && each.to < at - kForgetsSpeech; });

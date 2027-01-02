@@ -27,7 +27,11 @@ std::string UntilWords(int64_t until, int64_t now) {
     const auto local = [](int64_t time) {
         const std::time_t seconds = time;
         std::tm parts{};
+#ifdef _WIN32
         localtime_s(&parts, &seconds);
+#else
+        localtime_r(&seconds, &parts);
+#endif
         return parts;
     };
     const std::tm then = local(until), today = local(now);

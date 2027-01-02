@@ -52,7 +52,8 @@ private:
     bool DrawMissing(App& app, Assistant& assistant, const ProviderSpec& spec);
     /// Asks all of them once more.
     void ReadAgain(Assistant& assistant);
-    void AskAntigravity(Assistant& assistant);
+    void AskAntigravity(Assistant& assistant, const std::string& onlyId = {}, bool onlyOne = false);
+    void StartNextAgyUsage(Assistant& assistant);
     void UpdateAntigravity(Assistant& assistant);
 
     /// Account whose name is being written, or whose login is about to end.
@@ -72,8 +73,19 @@ private:
     std::map<std::string, float, std::less<>> m_heights;
     float m_needed = 0;
 
-    ChildProcess m_agyUsage;
+    struct AgyUsageQuery {
+        ChildProcess process;
+        std::string buffer;
+        std::string accountId;
+        bool isAsking = false;
+    };
+    AgyUsageQuery m_agyUsage;
+    std::vector<std::string> m_agyUsageQueue;
+    std::optional<std::string> m_agySavedBeforeRefresh;
     ChildProcess m_providerLogin;
+    std::string m_providerLoginAccountId;
+    bool m_providerLoginIsLogin = true;
+    bool m_providerLoginRunning = false;
     /// The installation of a provider, by its id, and how it ended.
     struct Installation {
         ChildProcess process;
@@ -84,8 +96,6 @@ private:
     std::string m_loginState = "{}";
     /// The last frame in which the page was there.
     int m_seen = -2;
-    std::string m_agyUsageBuffer;
-    bool m_agyAskingUsage = false;
 };
 
 /// The switch that lets the conversations go on with another account by themselves, with what the person should know first.

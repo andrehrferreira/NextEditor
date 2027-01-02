@@ -49,7 +49,11 @@ bool CanAsk() { return GetSettings().On("remote.enabled"); }
 std::string DayText(const std::string& week) {
     const std::time_t seconds = std::strtoll(week.c_str(), nullptr, 10);
     std::tm day{};
+#ifdef _WIN32
     localtime_s(&day, &seconds);
+#else
+    ::localtime_r(&seconds, &day);
+#endif
     char month[16] = {};
     std::strftime(month, sizeof month, "%b", &day);
     return std::format("{} {}", day.tm_mday, std::string(month)); // the array itself would be written with its zeros

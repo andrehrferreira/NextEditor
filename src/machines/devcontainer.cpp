@@ -48,7 +48,11 @@ bool IsInside(const fs::path& place, const fs::path& folder) {
     std::error_code problem, other;
     const fs::path inner = fs::weakly_canonical(place, problem), outer = fs::weakly_canonical(folder, other);
     if (problem || other) return false;
+#ifdef _WIN32
     const auto [end, _] = std::mismatch(outer.begin(), outer.end(), inner.begin(), inner.end(), [](const fs::path& one, const fs::path& another) { return _wcsicmp(one.c_str(), another.c_str()) == 0; });
+#else
+    const auto [end, _] = std::mismatch(outer.begin(), outer.end(), inner.begin(), inner.end());
+#endif
     return end == outer.end();
 }
 

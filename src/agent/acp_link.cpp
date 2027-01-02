@@ -1,4 +1,5 @@
 #include "agent/acp_link.h"
+#include "agent/agy_link.h"
 #include "platform/agent_ceiling.h"
 #include "platform/files.h"
 #include <algorithm>
@@ -8,22 +9,28 @@
 #include <map>
 #include <ranges>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
 
 namespace fs = std::filesystem;
 
-Json BuildMcpServers(const fs::path& python, const LinkStart& start) {
+Json BuildMcpServers(const fs::path& python, const LinkStart& start, bool fullTools) {
     if (start.server.empty() || python.empty()) return Json::array();
     Json variables = Json::array({{{"name", "NEXTEDITOR"}, {"value", std::to_string(OwnId())}}});
     if (start.handsIn && !start.isAgent) variables.push_back({{"name", "NEXTEDITOR_STEPS"}, {"value", "1"}});
     if (!start.conversation.empty()) variables.push_back({{"name", "NEXTEDITOR_CONVERSATION"}, {"value", start.conversation}});
+    Json args = Json::array({PathText(start.server), "--inside"});
+    if (!fullTools) args.push_back("--looks"); // only the agent knows which of its tools it asks about
     Json servers = Json::array({{
         {"name", "nexteditor"},
         {"command", PathText(python)},
-        {"args", Json::array({PathText(start.server), "--inside", "--looks"})}, // only the agent knows which of its tools it asks about
+        {"args", std::move(args)},
         {"env", std::move(variables)},
     }});
     for (const GivenServer& each : start.given)
@@ -171,6 +178,15 @@ std::string ToolInside(const std::string& name, const Json& input) {
     return name == "use_tool" && PartOf(input, "tool_input").is_object() ? EditorNameOf(TextOf(input, "tool_name")) : "";
 }
 
+/// Antigravity calls lazy MCP tools through `call_mcp_tool` with ServerName, ToolName and Arguments.
+std::string LazyMcpInside(const std::string& /*name*/, const Json& input, Json& argsOut) {
+    if (!input.is_object() || !PartOf(input, "Arguments").is_object()) return "";
+    const std::string server = TextOf(input, "ServerName"), tool = TextOf(input, "ToolName");
+    if (server.empty() || tool.empty()) return "";
+    argsOut = Json(PartOf(input, "Arguments"));
+    return "mcp__" + server + "__" + tool;
+}
+
 /// What an agent asks about when it tells that only as content: a change of a file, or its command and then the words about it.
 Json InputFrom(const Json& content) {
     std::vector<Json> changes;
@@ -277,8 +293,15 @@ std::optional<TaskList> TasksIn(const std::string& text) {
 }
 
 fs::path EnvPath(const wchar_t* name) {
+#ifdef _WIN32
     wchar_t buf[MAX_PATH] = {};
     return GetEnvironmentVariableW(name, buf, MAX_PATH) ? fs::path(buf) : fs::path();
+#else
+    if (!name) return {};
+    const std::string key = PathText(fs::path(name));
+    const char* val = std::getenv(key.c_str());
+    return val && *val ? fs::path(val) : fs::path();
+#endif
 }
 
 } // namespace
@@ -476,6 +499,7 @@ std::string AcpLink::Launch(const LinkStart& start, SessionCallback onSession, M
     std::vector<std::string> arguments = start.args;
     if (m_asksAll) arguments.insert(std::ranges::find(arguments, "stdio"), {"--plugin-dir", PathText(asks)});
     if (arguments.empty()) arguments = m_isAntigravity ? std::vector<std::string>{"acp", "--stdio"} : std::vector<std::string>{"acp"};
+#ifdef _WIN32
     if (m_isAntigravity && !start.account.empty()) {
         arguments.emplace_back("--gemini-dir");
         arguments.push_back(PathText(start.account));
@@ -487,7 +511,23 @@ std::string AcpLink::Launch(const LinkStart& start, SessionCallback onSession, M
     fs::path executable = start.program;
     if (!PrepareProgramLaunch(executable, arguments)) return "Could not prepare ACP agent executable";
 
+    if (m_isAntigravity) {
+        const std::string accountId = start.account.empty() ? std::string() : start.account.filename().string();
+        if (AgyLink::HasSavedSecretFor(accountId)) AgyLink::ActivateSecretFor(accountId);
+    }
     const std::wstring env = VariablesOfAgent(start.program, m_isAntigravity ? "" : m_isGrok ? "GROK_HOME" : start.envHomeVar, start.account, m_isOpenCode && !m_startedFree ? std::pair<std::string, std::string>("OPENCODE_CONFIG_CONTENT", SettingsThatAsk()) : std::pair<std::string, std::string>());
+#else
+    if (m_isAntigravity && m_startedFree) arguments.emplace_back("--dangerously-skip-permissions");
+
+    fs::path executable = start.program;
+    if (!PrepareProgramLaunch(executable, arguments)) return "Could not prepare ACP agent executable";
+
+    if (m_isAntigravity) {
+        const std::string accountId = start.account.empty() ? std::string() : start.account.filename().string();
+        if (AgyLink::HasSavedSecretFor(accountId)) AgyLink::ActivateSecretFor(accountId);
+    }
+    const std::wstring env = VariablesOfAgent(start.program, m_isAntigravity ? "HOME" : m_isGrok ? "GROK_HOME" : start.envHomeVar, start.account, m_isOpenCode && !m_startedFree ? std::pair<std::string, std::string>("OPENCODE_CONFIG_CONTENT", SettingsThatAsk()) : std::pair<std::string, std::string>());
+#endif
     if (!m_process.Start(executable, arguments, start.folder, env, [](void* started) { GetAgentCeiling().Hold(started); }))
         return "ACP agent could not be started";
 
@@ -509,7 +549,7 @@ void AcpLink::OpenSession(const LinkStart& start, SessionCallback onSession, Mod
     const fs::path python = FindPython();
     Json params = {
         {"cwd", PathText(start.folder)},
-        {"mcpServers", BuildMcpServers(python, start)},
+        {"mcpServers", BuildMcpServers(python, start, m_isAntigravity)},
     };
     if (m_isAntigravity) params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", EditorAgentRole()}}}}}};
     if (m_isGrok) params["_meta"] = {{"yoloMode", false}}; // whatever its own settings say
@@ -927,8 +967,14 @@ void AcpLink::FillTool(const std::string& id, const Json& update, std::vector<Js
     if (!tool.input.empty() || !input.is_object() || input.empty()) return;
     // The title of an update is mostly a sentence about the work, so a name that is known stays.
     if (const std::string title = EditorNameOf(TextOf(update, "title")); !title.empty() && (!tool.isNamed || title.starts_with("mcp__"))) tool.name = EditorNameOf(ToolNameOf(update));
-    tool.input = input;
-    TellTool(id, tool.name, input, out); // the same id, so the entry on the screen takes it
+    Json innerArgs;
+    if (const std::string inner = LazyMcpInside(tool.name, input, innerArgs); !inner.empty()) {
+        tool.name = inner;
+        tool.input = std::move(innerArgs);
+    } else {
+        tool.input = input;
+    }
+    TellTool(id, tool.name, tool.input, out); // the same id, so the entry on the screen takes it
 }
 
 void AcpLink::HandleSessionUpdate(const Json& update, std::vector<Json>& out) {
@@ -969,6 +1015,12 @@ void AcpLink::HandleSessionUpdate(const Json& update, std::vector<Json>& out) {
         if (const std::string inside = m_isGrok ? ToolInside(name, input) : ""; !inside.empty()) {
             name = inside;
             input = Json(PartOf(input, "tool_input"));
+        } else {
+            Json innerArgs;
+            if (const std::string inner = LazyMcpInside(name, input, innerArgs); !inner.empty()) {
+                name = inner;
+                input = std::move(innerArgs);
+            }
         }
         TellTool(id, name, input, out);
         if (!id.empty()) m_openTools[id] = {name, !TextOf(update, "title").empty() || !TextOf(update, "name").empty(), std::move(input)};

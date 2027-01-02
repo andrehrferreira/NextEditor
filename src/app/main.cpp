@@ -34,9 +34,11 @@
 #include <optional>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <shellapi.h>
+#endif
 
 namespace {
 
@@ -47,7 +49,7 @@ using next::Host;
 constexpr int kWrongUse = 2;
 /// A build that draws this many frames works well enough to replace the one of before.
 constexpr int kFramesToReady = 10;
-constexpr const wchar_t* kTitle = L"NextEditor";
+[[maybe_unused]] constexpr const wchar_t* kTitle = L"NextEditor";
 constexpr const char* kDefaults = "settings/editor-default.json";
 constexpr const char* kHelp = R"(NextEditor
 
@@ -210,7 +212,11 @@ bool TakeValue(Arguments& arguments, std::wstring_view name, const wchar_t* valu
     else if (name == L"--hang-report") arguments.hangReport = PlainText(value);
     else if (name == L"--windows-log") arguments.windowsLog = value;
     else if (name == L"--guard") arguments.guard = value;
+#ifdef _WIN32
     else if (name == L"--try-every") arguments.pace.probe = _wtof(value);
+#else
+    else if (name == L"--try-every") arguments.pace.probe = std::wcstod(value, nullptr);
+#endif
     else if (name == L"--log") arguments.log = value;
     else if (name == L"--after-crash") arguments.afterCrash = value;
     else if (name == L"--settings") arguments.settings = value;
@@ -220,7 +226,11 @@ bool TakeValue(Arguments& arguments, std::wstring_view name, const wchar_t* valu
     else if (name == L"--set") arguments.forced.push_back(PlainText(value));
     else if (name == L"--root") arguments.root = value;
     else if (name == L"--step") arguments.steps.push_back(PlainText(value));
+#ifdef _WIN32
     else if (name == L"--scale") arguments.window.scale = static_cast<float>(_wtof(value));
+#else
+    else if (name == L"--scale") arguments.window.scale = static_cast<float>(std::wcstod(value, nullptr));
+#endif
     else if (name == L"--size") return arguments.hasSize = swscanf(value, L"%dx%d", &arguments.window.width, &arguments.window.height) == 2;
     else return false;
     return true;
@@ -232,8 +242,9 @@ bool IsOnlyHere(std::wstring_view name) {
     return std::ranges::contains(kNames, name) || next::EmptyNumber(Utf8(name));
 }
 
-Arguments Parse() {
+Arguments Parse([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     Arguments arguments;
+#ifdef _WIN32
     int count = 0;
     wchar_t** values = CommandLineToArgvW(GetCommandLineW(), &count);
     for (int i = 1; i < count; ++i) arguments.given.push_back(PlainText(values[i]));
@@ -253,23 +264,54 @@ Arguments Parse() {
             for (int each = first; each <= i; ++each) arguments.carried.push_back(PlainText(values[each]));
     }
     LocalFree(values);
+#else
+    std::vector<std::wstring> wideArgs;
+    wideArgs.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) wideArgs.push_back(next::PathFrom(argv[i]).wstring());
+    for (int i = 1; i < argc; ++i) arguments.given.emplace_back(argv[i]);
+    for (int i = 1; i < argc && arguments.wrong.empty(); ++i) {
+        const std::wstring_view name = wideArgs[static_cast<size_t>(i)];
+        const int first = i;
+        if (name.empty()) continue;
+        if (!name.starts_with(L"--")) {
+            arguments.targets.emplace_back(argv[i]);
+            continue;
+        }
+        if (!TakeSwitch(arguments, name)) {
+            if (i + 1 < argc && TakeValue(arguments, name, wideArgs[static_cast<size_t>(i + 1)].c_str())) ++i;
+            else arguments.wrong = argv[i];
+        }
+        if (!IsOnlyHere(name))
+            for (int each = first; each <= i; ++each) arguments.carried.emplace_back(argv[each]);
+    }
+#endif
     return arguments;
 }
 
 /// Writes for who called from a terminal. A program with a window starts without one, so it takes the one of its parent.
 /// Returns false when there is none, as after a double click.
 bool Print(const std::string& text) {
+#ifdef _WIN32
     const HANDLE given = GetStdHandle(STD_OUTPUT_HANDLE);
     const bool isRedirected = given && given != INVALID_HANDLE_VALUE && GetFileType(given) != FILE_TYPE_UNKNOWN;
     if (!isRedirected && (!AttachConsole(ATTACH_PARENT_PROCESS) || !freopen("CONOUT$", "w", stdout))) return false;
     std::printf("%s%s\n", isRedirected ? "" : "\n", text.c_str());
     std::fflush(stdout);
+#else
+    std::printf("%s\n", text.c_str());
+    std::fflush(stdout);
+#endif
     return true;
 }
 
 /// Says why the editor does not open, in the terminal or in a message.
 int Refuse(const Arguments& arguments, const std::string& text) {
+#ifdef _WIN32
     if (!Print(text) && !arguments.window.hidden) MessageBoxW(nullptr, next::PathFrom(text).c_str(), kTitle, MB_ICONERROR);
+#else
+    (void)arguments;
+    std::fprintf(stderr, "%s\n", text.c_str());
+#endif
     return kWrongUse;
 }
 
@@ -284,8 +326,15 @@ fs::path FindRoot() {
 /// Folder of what the editor remembers on this computer. Empty in a check, which starts from the defaults and writes nothing.
 fs::path StoreOf(const Arguments& arguments) {
     if (!arguments.settings.empty()) return fs::absolute(arguments.settings);
-    const wchar_t* data = arguments.window.hidden ? nullptr : _wgetenv(L"APPDATA");
+    if (arguments.window.hidden) return {};
+#ifdef _WIN32
+    const wchar_t* data = _wgetenv(L"APPDATA");
     return data ? fs::path(data) / "NextEditor" : fs::path();
+#else
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) return fs::path(xdg) / "NextEditor";
+    if (const char* home = std::getenv("HOME"); home && *home) return fs::path(home) / ".config" / "NextEditor";
+    return {};
+#endif
 }
 
 /// Checks keep their reports apart, so that they never push out the logs of the person.
@@ -300,7 +349,11 @@ next::Registration RegistrationOf(const Arguments& arguments) {
 /// What ends without a window.
 int RunAction(const Arguments& arguments) {
     if (arguments.action == "help") {
+#ifdef _WIN32
         if (!Print(kHelp)) MessageBoxA(nullptr, kHelp, "NextEditor", MB_OK);
+#else
+        Print(kHelp);
+#endif
         return EXIT_SUCCESS;
     }
     if (arguments.action == "operations") return Print(next::DescribeOperations().dump()) ? EXIT_SUCCESS : EXIT_FAILURE;
@@ -363,7 +416,11 @@ std::string PrepareSettings(const Arguments& arguments, const fs::path& store, c
 /// An editor that nobody sees works for a check or for an agent, and never with the accounts of the person.
 next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& store, const next::WindowEntry& entry) {
     next::AssistantPlaces places;
+#ifdef _WIN32
     const wchar_t* home = _wgetenv(L"USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
     places.isOwnHome = !arguments.window.hidden && arguments.accounts.empty();
     places.home = places.isOwnHome && home ? fs::path(home) : arguments.accounts;
     places.hasNoClaude = arguments.claude == "off" || (arguments.window.hidden && arguments.claude.empty());
@@ -397,7 +454,11 @@ next::AssistantPlaces AgentPlaces(const Arguments& arguments, const fs::path& st
 
 /// The accounts are those of the person, by default or by name.
 bool IsHomeOfPerson(const fs::path& accounts) {
+#ifdef _WIN32
     const wchar_t* home = _wgetenv(L"USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
     std::error_code failed;
     return accounts.empty() || (home && fs::equivalent(accounts, home, failed));
 }
@@ -405,9 +466,14 @@ bool IsHomeOfPerson(const fs::path& accounts) {
 /// Steps stand for the person, and never where something of the person is at stake: their accounts, or what their editor remembers.
 bool IsDrivenAsPerson(const Arguments& arguments, const fs::path& store) {
     if (arguments.steps.empty()) return false;
+#ifdef _WIN32
     const wchar_t* data = _wgetenv(L"APPDATA");
+    const fs::path defaultStore = data ? fs::path(data) / "NextEditor" : fs::path();
+#else
+    const fs::path defaultStore = StoreOf({});
+#endif
     std::error_code failed;
-    return IsHomeOfPerson(arguments.accounts) || (data && fs::equivalent(store, fs::path(data) / "NextEditor", failed));
+    return IsHomeOfPerson(arguments.accounts) || (!defaultStore.empty() && fs::equivalent(store, defaultStore, failed));
 }
 
 next::AgentLimits LimitsOfAgents() {
@@ -574,8 +640,13 @@ void RunWindow(Host& host, const Arguments& arguments, const fs::path& store, ne
 
 } // namespace
 
+#ifdef _WIN32
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    Arguments arguments = Parse();
+    Arguments arguments = Parse(0, nullptr);
+#else
+int main(int argc, char** argv) {
+    Arguments arguments = Parse(argc, argv);
+#endif
     if (!arguments.crashReport.empty()) return ReportCrash(arguments);
     if (!arguments.hangReport.empty()) return next::WriteHangReport(arguments.hangReport, arguments.log);
     if (!arguments.wrong.empty()) return Refuse(arguments, arguments.wrong + " was not understood. 'nexteditor --help' shows what can be used");
@@ -617,7 +688,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     next::WriteLog("info", "Host", std::format("{}, scale {}", host.GraphicsCard(), host.Scale()));
     if (const std::optional<next::WindowPlace> place = sessions.Window(); place && !arguments.hasSize) host.PutAt(*place), next::WriteLog("info", "Host", "Window asked at " + next::PlaceText(*place));
     ImGui::GetIO().IniFilename = nullptr; // the session has where everything is
-    next::LoadFonts(PlainText((arguments.root / "assets/icons/lucide.ttf").c_str()).c_str(), PlainText((arguments.root / "assets/icons/logos.ttf").c_str()).c_str());
+    next::LoadFonts(next::PathText(arguments.root / "assets/icons/lucide.ttf").c_str(), next::PathText(arguments.root / "assets/icons/logos.ttf").c_str());
     next::ApplyTheme(host.Scale());
     RunWindow(host, arguments, store, entry, sessions, folder, workspace, files);
     return EXIT_SUCCESS;

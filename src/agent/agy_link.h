@@ -2,6 +2,7 @@
 #include "agent/agent_link.h"
 #include "platform/process.h"
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,12 +63,22 @@ public:
     static std::vector<AgyConversationInfo> ParseConversations(const std::string& text);
     /// Launches `agy conversations list` asynchronously.
     static bool AskConversations(ChildProcess& process, const std::filesystem::path& program, int limit = 50);
-    /// Launches a read-only side question (`agy -p --output-format text /btw <question>`) asynchronously.
+    /// Launches a read-only side question (`agy -p /btw <question> --output-format text`) asynchronously.
     static bool AskAside(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& folder, const std::string& question);
-    /// Launches `agy -p --output-format text --disable-slash-commands --no-server` to generate a short conversation title.
+    /// Launches `agy -p <prompt> --output-format text --disable-slash-commands --no-server` to generate a short conversation title.
     static bool AskTitle(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& folder, const std::string& prompt);
-    /// Launches `agy usage` to fetch quota limits asynchronously.
-    static bool AskUsage(ChildProcess& process, const std::filesystem::path& program);
+    /// Launches `agy usage` to fetch quota limits asynchronously (for an extra account on POSIX, isolates via HOME).
+    static bool AskUsage(ChildProcess& process, const std::filesystem::path& program, const std::filesystem::path& accountFolder = {});
+
+    /// Cross-platform OS keyring helpers for Antigravity's single unified Google OAuth slot
+    /// (libsecret on Linux, Windows Credential Manager on Windows).
+    static std::optional<std::string> ReadActiveSecret();
+    static bool WriteActiveSecret(const std::string& secret);
+    static bool ClearActiveSecret();
+    static bool HasSavedSecretFor(const std::string& accountId);
+    static bool SaveActiveSecretFor(const std::string& accountId);
+    static bool ActivateSecretFor(const std::string& accountId);
+    static bool ForgetSecretFor(const std::string& accountId);
 };
 
 } // namespace next

@@ -13,9 +13,14 @@
 #include <cstring>
 #include <imgui.h>
 #include <string_view>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#include <strings.h>
+#endif
 
 namespace next {
 namespace {
@@ -32,11 +37,19 @@ void Wrapped(const std::string& text, ImU32 tint) {
 bool MakeToken(std::string& token) {
     constexpr std::string_view kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::array<unsigned char, 43> random{};
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
+#else
+    if (::getrandom(random.data(), random.size(), 0) != static_cast<ssize_t>(random.size())) return false;
+#endif
     token.reserve(kTokenBegins.size() + random.size()); // or a copy stays behind when it grows
     token = kTokenBegins;
     for (const unsigned char byte : random) token += kLetters[byte % kLetters.size()];
+#ifdef _WIN32
     SecureZeroMemory(random.data(), random.size());
+#else
+    ::explicit_bzero(random.data(), random.size());
+#endif
     return true;
 }
 
@@ -47,7 +60,13 @@ void StayInRow(const char* icon, const char* text) {
 }
 
 /// Windows has one folder under every spelling of its letters.
-bool IsSameFolder(const std::string& one, const std::string& other) { return _stricmp(one.c_str(), other.c_str()) == 0; }
+bool IsSameFolder(const std::string& one, const std::string& other) {
+#ifdef _WIN32
+    return _stricmp(one.c_str(), other.c_str()) == 0;
+#else
+    return ::strcasecmp(one.c_str(), other.c_str()) == 0;
+#endif
+}
 
 } // namespace
 

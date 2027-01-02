@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -100,7 +102,15 @@ std::string KeepLeft(const fs::path& notes, const std::vector<std::string>& left
 bool CopyNew(const fs::path& from, const fs::path& to, const fs::path& unfinished) {
     std::error_code problem;
     fs::create_directories(to.parent_path(), problem);
+#ifdef _WIN32
     return CopyFileW(from.c_str(), unfinished.c_str(), FALSE) && MoveFileExW(unfinished.c_str(), to.c_str(), 0);
+#else
+    std::error_code ec;
+    fs::copy_file(from, unfinished, fs::copy_options::overwrite_existing, ec);
+    if (ec) return false;
+    fs::rename(unfinished, to, ec);
+    return !ec;
+#endif
 }
 
 /// Name of the second of two different notes: "testing.md" of the account Studio is "testing.Studio.md".

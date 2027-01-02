@@ -4,9 +4,14 @@
 #include "platform/process.h"
 #include "update/update.h"
 #include <cwctype>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <shellapi.h>
+#else
+#include <cstdlib>
+#include <unistd.h>
+#endif
 
 namespace next::browser {
 namespace {
@@ -14,13 +19,21 @@ namespace {
 namespace fs = std::filesystem;
 
 /// The program goes on when this editor closes.
-bool Start(const fs::path& program, const wchar_t* arguments) { return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", program.c_str(), arguments, nullptr, SW_SHOWNORMAL)) > 32; }
+bool Start(const fs::path& program, const wchar_t* arguments) {
+#ifdef _WIN32
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", program.c_str(), arguments, nullptr, SW_SHOWNORMAL)) > 32;
+#else
+    (void)arguments;
+    return OpenProgram(program, {});
+#endif
+}
 
 fs::path OwnBridge() { return OwnProgram().parent_path() / kProgram; }
 
 } // namespace
 
 bool IsConnected() {
+#ifdef _WIN32
     WIN32_FIND_DATAW pipe{};
     const HANDLE search = FindFirstFileW(L"\\\\.\\pipe\\*", &pipe);
     if (search == INVALID_HANDLE_VALUE) return false;
@@ -32,6 +45,17 @@ bool IsConnected() {
     } while (!isThere && FindNextFileW(search, &pipe));
     FindClose(search);
     return isThere;
+#else
+    fs::path dir;
+    if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) dir = fs::path(xdg) / "nexteditor";
+    else dir = fs::path("/tmp") / ("nexteditor-" + std::to_string(::getuid()));
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.starts_with(kPipe) && name.ends_with(".sock")) return true;
+    }
+    return false;
+#endif
 }
 
 void Connect(App& app) {

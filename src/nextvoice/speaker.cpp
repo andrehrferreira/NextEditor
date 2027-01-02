@@ -2,7 +2,9 @@
 #include "nextvoice/windows_voice.h"
 #include "nextvoice/words.h"
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next::voice {
 
@@ -62,7 +64,9 @@ bool Speaker::SaysName() {
 }
 
 void Speaker::Run(const std::string& voice) {
+#ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); // the program itself is below the others
+#endif
     WindowsVoice windows(voice);
     std::unique_lock lock(m_mutex);
     while (true) {

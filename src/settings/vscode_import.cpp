@@ -68,8 +68,15 @@ struct Outcome {
 };
 
 fs::path Environment(const wchar_t* name) {
+#ifdef _WIN32
     const wchar_t* value = _wgetenv(name);
     return value && *value ? fs::path(value) : fs::path();
+#else
+    if (!name) return {};
+    const std::string key = PathText(fs::path(name));
+    const char* value = std::getenv(key.c_str());
+    return value && *value ? fs::path(value) : fs::path();
+#endif
 }
 
 /// Discarded when the file is missing or is not JSON.

@@ -8,9 +8,13 @@
 #include <chrono>
 #include <format>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#endif
 
 namespace next {
 namespace {
@@ -30,7 +34,11 @@ double Clock() { return std::chrono::duration<double>(std::chrono::steady_clock:
 
 std::string NewToken() {
     std::array<unsigned char, 32> random{};
+#ifdef _WIN32
     if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+#else
+    if (::getrandom(random.data(), random.size(), 0) != static_cast<ssize_t>(random.size())) return {};
+#endif
     std::string token = "nexteditor-";
     for (const unsigned char each : random) token += std::format("{:02x}", each);
     return token;

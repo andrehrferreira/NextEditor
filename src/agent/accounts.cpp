@@ -36,8 +36,13 @@ bool IsSame(const fs::path& a, const fs::path& b) {
 
 /// The folder that the program that opened the editor uses.
 fs::path GivenFolder() {
+#ifdef _WIN32
     const wchar_t* given = _wgetenv(L"CLAUDE_CONFIG_DIR");
     return given ? fs::path(given) : fs::path();
+#else
+    const char* given = std::getenv("CLAUDE_CONFIG_DIR");
+    return given && *given ? fs::path(given) : fs::path();
+#endif
 }
 
 /// Letters that a folder can have.
@@ -59,7 +64,11 @@ std::string Joined(std::initializer_list<std::string> parts) {
 tm LocalTime(int64_t time) {
     tm local{};
     const time_t value = time;
+#ifdef _WIN32
     localtime_s(&local, &value);
+#else
+    ::localtime_r(&value, &local);
+#endif
     return local;
 }
 

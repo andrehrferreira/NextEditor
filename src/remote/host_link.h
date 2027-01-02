@@ -84,8 +84,8 @@ private:
     std::map<const Conversation*, Since> m_since;
     /// The states and the questions of the last report.
     std::string m_states;
-    double m_nextLook = 0;
-    double m_nextReport = 0;
+    [[maybe_unused]] double m_nextLook = 0;
+    [[maybe_unused]] double m_nextReport = 0;
 };
 
 } // namespace next

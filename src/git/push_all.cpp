@@ -13,7 +13,11 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace next {
 namespace {
@@ -217,8 +221,13 @@ private:
     /// The ssh of the person, told to say something every half minute. Git connects before the hooks run, and a server
     /// closes a connection that is quiet for the minutes that they take. Empty when it is another program than ssh.
     std::string AwakeSsh(const Repository& repository) const {
+#ifdef _WIN32
         for (const wchar_t* name : {L"GIT_SSH_COMMAND", L"GIT_SSH"})
             if (GetEnvironmentVariableW(name, nullptr, 0)) return "";
+#else
+        for (const char* name : {"GIT_SSH_COMMAND", "GIT_SSH"})
+            if (const char* val = std::getenv(name); val && *val) return "";
+#endif
         const ProgramResult said = RunProgram(m_git, {"config", "--get", "core.sshCommand"}, repository.root, {}, QuietGit());
         std::string command = said.started && !said.code ? said.output.substr(0, said.output.find_first_of("\r\n")) : "";
         if (command.empty()) command = "ssh";

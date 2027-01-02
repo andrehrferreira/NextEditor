@@ -7,7 +7,11 @@
 #include <mutex>
 #include <set>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace next {
 namespace {
@@ -216,7 +220,12 @@ void LanguageClient::Greet(const std::filesystem::path& root) {
                       {"textDocument", std::move(text)},
                       {"workspace", {{"configuration", true}, {"workspaceFolders", true}, {"workspaceEdit", {{"documentChanges", true}}}}},
                       {"window", {{"workDoneProgress", true}}}};
-    Json params{{"processId", GetCurrentProcessId()}, {"clientInfo", {{"name", "NextEditor"}}}, {"rootUri", address}, {"capabilities", std::move(capabilities)}};
+#ifdef _WIN32
+    const auto pid = GetCurrentProcessId();
+#else
+    const auto pid = ::getpid();
+#endif
+    Json params{{"processId", pid}, {"clientInfo", {{"name", "NextEditor"}}}, {"rootUri", address}, {"capabilities", std::move(capabilities)}};
     params["workspaceFolders"] = Json::array({Json{{"uri", address}, {"name", PathText(root.filename())}}});
     Put("initialize", std::move(params), [this](const Answer& answer) {
         if (answer) BeReady(*answer);

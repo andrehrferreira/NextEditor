@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next::team {
 
@@ -224,6 +226,7 @@ std::string KindThatRuns(const std::string& path) {
 }
 
 bool GoesThroughLink(const std::filesystem::path& project, const std::string& path) {
+#ifdef _WIN32
     for (size_t end = 0; end < path.size();) {
         end = std::min(path.find('/', end + 1), path.size());
         WIN32_FIND_DATAW found;
@@ -234,6 +237,16 @@ bool GoesThroughLink(const std::filesystem::path& project, const std::string& pa
         if ((found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(found.dwReserved0)) return true;
     }
     return false;
+#else
+    for (size_t end = 0; end < path.size();) {
+        end = std::min(path.find('/', end + 1), path.size());
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(project / PathFrom(path.substr(0, end)), ec);
+        if (ec) return false;
+        if (std::filesystem::is_symlink(status)) return true;
+    }
+    return false;
+#endif
 }
 
 std::string RefusedHere(const std::string& path, const PathRules& rules) {
@@ -250,9 +263,15 @@ std::string FoldedPath(const std::string& path) {
         for (char& each : large) each = each >= 'a' && each <= 'z' ? static_cast<char>(each - 'a' + 'A') : each;
         return large;
     }
+#ifdef _WIN32
     std::wstring wide = PathFrom(path).generic_wstring(), folded(wide.size(), 0);
     const int size = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, wide.data(), static_cast<int>(wide.size()), folded.data(), static_cast<int>(folded.size()), nullptr, nullptr, 0);
     return size > 0 ? PathText(std::filesystem::path(folded)) : path;
+#else
+    std::string large = path;
+    for (char& each : large) each = each >= 'a' && each <= 'z' ? static_cast<char>(each - 'a' + 'A') : each;
+    return large;
+#endif
 }
 
 std::string PathBeside(const std::string& path, const std::string& person, const std::string& id) {

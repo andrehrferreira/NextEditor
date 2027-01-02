@@ -6,7 +6,9 @@
 #include <format>
 #include <ranges>
 #include <sstream>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -17,6 +19,7 @@ namespace fs = std::filesystem;
 /// new PATH. Never one of the current folder, which can be one that the person only opened to read: Windows also takes an empty folder
 /// in PATH, or one without a drive, for a place in it.
 fs::path FindProgram(bool isGitLab) {
+#ifdef _WIN32
     std::wstring folders(32767, L'\0');
     folders.resize(GetEnvironmentVariableW(L"PATH", folders.data(), static_cast<DWORD>(folders.size())));
     std::wstring whole;
@@ -31,6 +34,9 @@ fs::path FindProgram(bool isGitLab) {
             for (const wchar_t* inside : {isGitLab ? L"glab/glab.exe" : L"GitHub CLI/gh.exe", isGitLab ? L"Programs/glab/glab.exe" : L"Programs/GitHub CLI/gh.exe"})
                 if (const fs::path program = fs::path(folder) / inside; fs::is_regular_file(program, problem)) return program;
     return {};
+#else
+    return next::FindProgram(isGitLab ? L"glab" : L"gh");
+#endif
 }
 
 } // namespace

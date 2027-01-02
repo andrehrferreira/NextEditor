@@ -7,7 +7,9 @@
 #include <format>
 #include <imgui.h>
 #include <set>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {

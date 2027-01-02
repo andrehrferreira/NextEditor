@@ -1,7 +1,12 @@
 #include "nexthost/team/get.h"
 #include "nexthost/windows.h"
 #include "platform/files.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <format>
 
@@ -16,6 +21,7 @@ constexpr uint64_t kStaysFree = 5ull << 30;
 
 /// The same for each name of one file, and for no other file of this disk. Empty when it is not there.
 std::string NumberOf(const fs::path& file) {
+#ifdef _WIN32
     const HANDLE handle = CreateFileW(file.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return "";
     FILE_ID_INFO about{};
@@ -25,6 +31,11 @@ std::string NumberOf(const fs::path& file) {
     std::string number = std::format("{:x}-", about.VolumeSerialNumber);
     for (const BYTE each : about.FileId.Identifier) number += std::format("{:02x}", each);
     return number;
+#else
+    struct stat st{};
+    if (::lstat(file.c_str(), &st) != 0) return "";
+    return std::format("{:x}-{:x}", static_cast<unsigned long long>(st.st_dev), static_cast<unsigned long long>(st.st_ino));
+#endif
 }
 
 /// After a kill: the second name that Place gave to a file on its way to the bin.
@@ -59,7 +70,13 @@ std::string RenameNow(const Place& from, const fs::path& folder, const Deed& dee
     // Only large and small letters differ, so both names are this file
     const auto folderOf = [](const std::string& path) { return path.substr(0, path.rfind('/') + 1); };
     if (folderOf(deed.from) != folderOf(deed.path)) return "the name of its folder differs by large and small letters, and other files are in it";
+#ifdef _WIN32
     return MoveFileExW(from.File().c_str(), (folder / PathFrom(deed.path)).c_str(), 0) ? "" : std::format("It cannot be renamed: Windows answered with code {}", GetLastError());
+#else
+    std::error_code ec;
+    std::filesystem::rename(from.File(), folder / PathFrom(deed.path), ec);
+    return ec ? std::format("It cannot be renamed: {}", ec.message()) : std::string{};
+#endif
 }
 
 bool IsNamed(const std::vector<std::string>& words, const std::string& path) {
@@ -92,7 +109,11 @@ void Get::Close() {
 }
 
 void Get::AtStep(const char* step) const {
+#ifdef _WIN32
     if (m_given.programs.diesAt == step) TerminateProcess(GetCurrentProcess(), 9);
+#else
+    if (m_given.programs.diesAt == step) ::_exit(9);
+#endif
 }
 
 bool Get::IsClean() {

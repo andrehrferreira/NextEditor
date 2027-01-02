@@ -50,10 +50,16 @@ AccountLook LookOf(const Assistant& assistant) {
     const Conversation& tab = assistant.Active();
     if (tab.ProviderId() != "claude") {
         const ProviderAccount& account = assistant.shared.providerAccounts.Active(tab.ProviderId());
-        double used = -1; // only Antigravity tells its limits, and only those of its default account
-        if (tab.ProviderId() == "antigravity" && account.folder.empty())
-            for (const AgyUsageLimit& limit : assistant.shared.agyLimits)
-                if (!limit.disabled) used = std::max(used, limit.used);
+        double used = -1; // Antigravity tells its limits per account on POSIX, and for its default account on Windows
+        if (tab.ProviderId() == "antigravity") {
+            const auto found = assistant.shared.agyLimitsByAccount.find(account.id);
+            if (found != assistant.shared.agyLimitsByAccount.end())
+                for (const AgyUsageLimit& limit : found->second)
+                    if (!limit.disabled) used = std::max(used, limit.used);
+            if (used < 0 && account.folder.empty())
+                for (const AgyUsageLimit& limit : assistant.shared.agyLimits)
+                    if (!limit.disabled) used = std::max(used, limit.used);
+        }
         const bool isOut = tab.ProviderId() == "antigravity" && assistant.shared.agyNeedsLogin;
         const std::string note = isOut ? "not logged in" : used >= 1 ? "limit reached" : used >= 0 ? std::format("{:.0f}%", used * 100) : "";
         const std::string name = tab.ProviderName() + (account.id.empty() ? "" : " (" + account.name + ")");

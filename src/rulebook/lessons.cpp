@@ -5,7 +5,12 @@
 #include <charconv>
 #include <string_view>
 #include <tuple>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+#include <strings.h>
+#endif
 
 namespace next {
 namespace {
@@ -152,7 +157,11 @@ std::vector<Lesson> ReadLessons(const fs::path& folder) {
     if (config.is_object() && config.contains("learning") && config["learning"].is_object()) AddTexts(own, config["learning"], "lessons");
     for (const std::string& each : own)
         for (const fs::path& file : FilesIn(folder / PathFrom(each), ".md"))
+#ifdef _WIN32
             if (const std::string name = PathText(file.filename()); _stricmp(name.c_str(), "readme.md") != 0 && _stricmp(name.c_str(), "index.md") != 0) lessons.push_back(FromProject(file, relative(file)));
+#else
+            if (const std::string name = PathText(file.filename()); ::strcasecmp(name.c_str(), "readme.md") != 0 && ::strcasecmp(name.c_str(), "index.md") != 0) lessons.push_back(FromProject(file, relative(file)));
+#endif
 
     const auto remember = [&](const fs::path& file, const std::string& path, const char* subject) {
         Lesson page;
@@ -162,10 +171,15 @@ std::vector<Lesson> ReadLessons(const fs::path& folder) {
     constexpr std::pair<const char*, const char*> kMemory[] = {{".rulebook/knowledge/patterns", "Pattern"}, {".rulebook/knowledge/anti-patterns", "Anti-pattern"}, {".rulebook/decisions", "Decision"}};
     for (const auto& [place, subject] : kMemory)
         for (const fs::path& file : FilesIn(folder / place, ".md")) remember(file, relative(file), subject);
-    wchar_t home[MAX_PATH] = {};
     std::error_code problem;
+#ifdef _WIN32
+    wchar_t home[MAX_PATH] = {};
     if (const DWORD size = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH); size && size < MAX_PATH)
         if (const fs::path rules = fs::path(home) / ".claude/operator.md"; fs::exists(rules, problem)) remember(rules, PathText(rules), "Your rules, in every project");
+#else
+    if (const char* home = std::getenv("HOME"); home && *home)
+        if (const fs::path rules = fs::path(home) / ".claude/operator.md"; fs::exists(rules, problem)) remember(rules, PathText(rules), "Your rules, in every project");
+#endif
 
     std::ranges::stable_sort(lessons, [](const Lesson& a, const Lesson& b) { return std::tie(a.isRetired, b.cameBack, b.seen, b.date) < std::tie(b.isRetired, a.cameBack, a.seen, a.date); });
     return lessons;

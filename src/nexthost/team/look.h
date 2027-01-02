@@ -126,8 +126,8 @@ private:
     std::shared_ptr<const AssetRules> m_rules;
     About_ m_about;
     size_t m_looks = 0;
-    bool m_isFirst = true, m_looksAgain = true, m_hasMissed = false, m_isUnkept = false;
-    double m_againAt = 0, m_touchedAt = 0, m_keptAt = 0, m_keepTook = 0;
+    [[maybe_unused]] bool m_isFirst = true, m_looksAgain = true, m_hasMissed = false, m_isUnkept = false;
+    [[maybe_unused]] double m_againAt = 0, m_touchedAt = 0, m_keptAt = 0, m_keepTook = 0;
 
     mutable std::mutex m_lock; // for all that follows
     bool m_isOver = false;

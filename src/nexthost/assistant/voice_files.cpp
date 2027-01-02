@@ -9,7 +9,9 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -203,13 +205,17 @@ private:
     void Unpack(const VoicePiece& piece, const fs::path& part, const fs::path& to) const {
         std::error_code failed;
         fs::create_directories(to, failed);
-        wchar_t system[MAX_PATH] = {};
-        GetSystemDirectoryW(system, MAX_PATH);
         // By names from that folder, because tar reads its arguments in the letters of old programs.
         std::vector<std::string> arguments{"-xf", "../" + PathText(part.filename())};
         for (const VoicePiece::File& file : piece.files) arguments.push_back(piece.inside + file.name);
         ChildProcess tar;
+#ifdef _WIN32
+        wchar_t system[MAX_PATH] = {};
+        GetSystemDirectoryW(system, MAX_PATH);
         if (!tar.StartWithChildren(fs::path(system) / "tar.exe", arguments, to)) throw std::runtime_error("The program tar of Windows did not start, and the files of the voice need it");
+#else
+        if (!tar.StartWithChildren(fs::path("tar"), arguments, to)) throw std::runtime_error("The program tar did not start, and the files of the voice need it");
+#endif
         for (; tar.IsRunning(); std::this_thread::sleep_for(kLook)) {
             tar.ReadLines();
             if (stops) {

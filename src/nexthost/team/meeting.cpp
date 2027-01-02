@@ -55,8 +55,13 @@ std::string WrongFolder(const std::filesystem::path& folder) {
     std::error_code problem;
     if (!folder.is_absolute() || !std::filesystem::is_directory(folder, problem)) return "the folder is not there";
     const std::string whole = FoldedPath(PathText(folder.lexically_normal())) + "/";
+#ifdef _WIN32
     const wchar_t* const home = _wgetenv(L"USERPROFILE");
     if (!folder.has_relative_path() || (home && (FoldedPath(PathText(std::filesystem::path(home).lexically_normal())) + "/").starts_with(whole))) return "the folder is a whole disk, or has all the files of your user in it. Pick one inside";
+#else
+    const char* const home = std::getenv("HOME");
+    if (!folder.has_relative_path() || (home && (FoldedPath(PathText(std::filesystem::path(home).lexically_normal())) + "/").starts_with(whole))) return "the folder is a whole disk, or has all the files of your user in it. Pick one inside";
+#endif
     return "";
 }
 

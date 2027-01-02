@@ -176,7 +176,11 @@ Shell* Shown() {
 fs::path StartFolder(const App& app) {
     std::error_code problem;
     if (app.HasFolder() && fs::is_directory(app.folder, problem)) return app.folder;
+#ifdef _WIN32
     const wchar_t* home = _wgetenv(L"USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
     return home ? fs::path(home) : fs::path();
 }
 

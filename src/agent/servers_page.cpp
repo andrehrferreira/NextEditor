@@ -14,13 +14,23 @@
 #include <cctype>
 #include <format>
 #include <utility>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstring>
+#endif
 
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
 namespace next {
 namespace {
+
+#ifndef _WIN32
+inline void SecureZeroMemory(void* ptr, size_t size) {
+    if (ptr && size) ::explicit_bzero(ptr, size);
+}
+#endif
 
 /// Who gets a server: the name that Claude Code has for it, and what people read.
 struct Scope {

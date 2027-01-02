@@ -17,7 +17,7 @@ from test_rulebook import ROOT, zig
 
 PLACE = ROOT / f"zig-out/tests/links-{os.getpid()}"
 PROBE = PLACE / "probe.exe"
-SOURCES = ["tests/link_probe.cpp", *(f"src/agent/{name}.cpp" for name in ("acp_link", "agent_link", "claude_link", "codex_link", "diff", "provider_login")),
+SOURCES = ["tests/link_probe.cpp", *(f"src/agent/{name}.cpp" for name in ("acp_link", "agent_link", "agy_link", "claude_link", "codex_link", "diff", "provider_login")),
            *(f"src/platform/{name}.cpp" for name in ("agent_ceiling", "files", "json_text", "kept_process", "process", "processors", "programs")),
            *(f"src/remote/{name}.cpp" for name in ("channel", "kept_pipe"))]
 FLAGS = ["-target", "x86_64-windows-gnu", "-std=c++23", "-O1", "-Wall", "-Wextra", "-Werror", "-DUNICODE", "-D_UNICODE", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-Isrc", "-isystem", "thirdparty/nlohmann"]

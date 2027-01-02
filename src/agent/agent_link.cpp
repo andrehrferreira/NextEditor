@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
@@ -13,17 +15,26 @@ namespace {
 namespace fs = std::filesystem;
 
 std::wstring ToWide(std::string_view text) {
+#ifdef _WIN32
     if (text.empty()) return {};
     const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
     if (needed <= 0) return {};
     std::wstring wide(static_cast<size_t>(needed), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), needed);
     return wide;
+#else
+    return PathFrom(std::string(text)).wstring();
+#endif
 }
 
 bool IsBatch(const fs::path& program) {
+#ifdef _WIN32
     const std::wstring extension = program.extension().wstring();
     return _wcsicmp(extension.c_str(), L".cmd") == 0 || _wcsicmp(extension.c_str(), L".bat") == 0;
+#else
+    (void)program;
+    return false;
+#endif
 }
 
 std::string Trim(std::string_view sv) {
@@ -169,11 +180,15 @@ bool PrepareProgramLaunch(fs::path& program, std::vector<std::string>& arguments
         return !program.empty();
     }
     if (IsBatch(program)) {
+#ifdef _WIN32
         arguments.insert(arguments.begin(), {"/c", PathText(program)});
         wchar_t comspec[MAX_PATH] = {};
         if (GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH)) program = fs::path(comspec);
         else program = L"C:\\Windows\\System32\\cmd.exe";
         return true;
+#else
+        return false;
+#endif
     }
     return true;
 }
@@ -266,6 +281,7 @@ bool OpenProviderLogin(ChildProcess& process, const ProviderSpec& spec, const fs
     std::vector<std::string> args = isLogin ? spec.loginArgs : spec.logoutArgs;
     if (args.empty() && isLogin) args = {"login"};
     if (args.empty() && !isLogin) args = {"logout"};
+#ifdef _WIN32
     if (spec.id == "antigravity" && !accountFolder.empty()) {
         args.emplace_back("--gemini-dir");
         args.push_back(PathText(accountFolder));
@@ -274,6 +290,15 @@ bool OpenProviderLogin(ChildProcess& process, const ProviderSpec& spec, const fs
     }
     const bool isCheck = !spec.isCustom && spec.program.extension() == ".py"; // which has nobody to read a window
     const std::wstring env = VariablesOfAgent(spec.program, spec.id == "antigravity" ? "" : spec.envHomeVar, accountFolder);
+#else
+    if (spec.id == "antigravity" && !accountFolder.empty()) {
+        std::error_code ec;
+        fs::create_directories(accountFolder, ec);
+        args = {isLogin ? "login" : "logout"};
+    }
+    const bool isCheck = !spec.isCustom && spec.program.extension() == ".py"; // which has nobody to read a window
+    const std::wstring env = VariablesOfAgent(spec.program, spec.id == "antigravity" ? "HOME" : spec.envHomeVar, accountFolder);
+#endif
     if (!PrepareProgramLaunch(program, args)) return false;
     if (isCheck) return process.Start(program, args, HomeOfUser(), env);
     return process.StartInTerminal(program, args, env, HomeOfUser());

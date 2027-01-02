@@ -10,7 +10,12 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <cstdint>
+#endif
 
 namespace next {
 namespace {
@@ -36,9 +41,14 @@ constexpr int kLettersOfAnswer = 2000;
 
 /// A bar of the host of before goes on, and asks this one soon.
 bool HasBar(const HostBase& host) {
+#ifdef _WIN32
     const HANDLE held = OpenMutexW(SYNCHRONIZE, FALSE, (kBarMutex + PathFrom(IdOf(host)).wstring()).c_str());
     if (held) CloseHandle(held);
     return held != nullptr;
+#else
+    (void)host;
+    return false;
+#endif
 }
 
 /// The conversations of a window, or the window alone when it has none.
@@ -200,15 +210,22 @@ void Jarvis::Keep(HostBase& host) const {
 }
 
 void Jarvis::Forget() {
+#ifdef _WIN32
     if (m_bar) CloseHandle(m_bar);
+#endif
     m_bar = nullptr, m_process = 0;
     m_orders.Hide();
 }
 
 void Jarvis::LookAtBar(HostBase& host) {
+#ifdef _WIN32
     DWORD code = 0;
     if (!m_bar || WaitForSingleObject(m_bar, 0) == WAIT_TIMEOUT) return;
     GetExitCodeProcess(m_bar, &code);
+#else
+    if (!m_bar || ::kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(m_bar)), 0) == 0) return;
+    unsigned long code = 0;
+#endif
     Forget();
     if (code == bar_end::kUpdate) m_waitsUntil = SteadySeconds() + kLongestUpdate;
     if (code == bar_end::kUpdate || code == bar_end::kIsAnother || code == bar_end::kNotWanted) return;
@@ -248,7 +265,11 @@ void Jarvis::StartBar(HostBase& host) {
     arguments.insert(arguments.begin(), "--bar");
     m_bar = OpenApart(host.Editor(), arguments, host.Editor().parent_path());
     m_shownSince = SteadySeconds();
+#ifdef _WIN32
     if (m_bar) return void(m_process = GetProcessId(m_bar));
+#else
+    if (m_bar) return void(m_process = static_cast<unsigned long>(reinterpret_cast<intptr_t>(m_bar)));
+#endif
     m_isStopped = true;
     host.Log(LogLevel::Error, kPart, "The bar did not start");
 }
@@ -339,6 +360,7 @@ void Jarvis::Describe(Json& status) const {
 std::optional<Json> Jarvis::GiveState(HostBase& host, HostCall& call) {
     if (call.process != m_process) { // the one of the host of before
         Forget();
+#ifdef _WIN32
         const HANDLE bar = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, call.process);
         // The last question of a bar that ended still waits here, and would make it the bar again in every turn.
         if (bar && WaitForSingleObject(bar, 0) != WAIT_TIMEOUT) {
@@ -346,6 +368,11 @@ std::optional<Json> Jarvis::GiveState(HostBase& host, HostCall& call) {
             throw std::runtime_error("This bar ended");
         }
         if (bar) m_bar = bar, m_process = call.process;
+#else
+        if (call.process == 0 || ::kill(static_cast<pid_t>(call.process), 0) != 0) throw std::runtime_error("This bar ended");
+        m_bar = reinterpret_cast<void*>(static_cast<intptr_t>(call.process));
+        m_process = call.process;
+#endif
     }
     Renew(host);
     if (call.Get<long long>("after", 0) == m_version && call.seconds < kLongestWait) return std::nullopt;

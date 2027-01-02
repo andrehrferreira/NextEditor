@@ -3,7 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <cstdint>
+#endif
 
 namespace next {
 namespace {
@@ -45,7 +50,9 @@ int64_t Now() { return std::chrono::duration_cast<std::chrono::seconds>(std::chr
 double SteadySeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 HostWindows::~HostWindows() {
+#ifdef _WIN32
     for (const auto& [process, known] : m_known) CloseHandle(known.handle);
+#endif
 }
 
 bool HostWindows::HasOther(HostRole role) const {
@@ -54,10 +61,15 @@ bool HostWindows::HasOther(HostRole role) const {
 
 bool HostWindows::Hold(unsigned long process, HostRole role) {
     if (const auto known = m_known.find(process); known != m_known.end()) return known->second.role = role, true;
+#ifdef _WIN32
     const HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, process);
     if (!handle) return false;
     if (WaitForSingleObject(handle, 0) != WAIT_TIMEOUT) return CloseHandle(handle), false;
     m_known[process] = {handle, role};
+#else
+    if (process == 0 || ::kill(static_cast<pid_t>(process), 0) != 0) return false;
+    m_known[process] = {reinterpret_cast<void*>(static_cast<intptr_t>(process)), role};
+#endif
     return true;
 }
 
@@ -113,7 +125,11 @@ void HostWindows::Compare(const HostWindow& window, const HostConversation* befo
 }
 
 void HostWindows::Forget(unsigned long process, const char* kind, const std::string& text) {
+#ifdef _WIN32
     if (const auto known = m_known.find(process); known != m_known.end()) CloseHandle(known->second.handle), m_known.erase(known);
+#else
+    m_known.erase(process);
+#endif
     const auto window = std::ranges::find(m_windows, process, &HostWindow::process);
     if (window == m_windows.end()) return;
     const HostWindow gone = std::move(*window);
@@ -126,7 +142,11 @@ void HostWindows::Bye(unsigned long process, const std::string& why) { Forget(pr
 void HostWindows::LookAtEnded() {
     std::vector<unsigned long> ended;
     for (const auto& [process, known] : m_known)
+#ifdef _WIN32
         if (WaitForSingleObject(known.handle, 0) != WAIT_TIMEOUT) ended.push_back(process);
+#else
+        if (process == 0 || ::kill(static_cast<pid_t>(process), 0) != 0) ended.push_back(process);
+#endif
     for (const unsigned long process : ended) Forget(process, "window.crashed", "");
 }
 

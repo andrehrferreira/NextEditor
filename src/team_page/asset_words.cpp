@@ -10,7 +10,11 @@ namespace {
 std::string TimeText(int64_t time, const char* form) {
     const std::time_t then = time;
     std::tm day{};
+#ifdef _WIN32
     localtime_s(&day, &then);
+#else
+    ::localtime_r(&then, &day);
+#endif
     char text[32] = {};
     std::strftime(text, sizeof text, form, &day);
     return text;
@@ -32,7 +36,11 @@ std::string ShortTime(int64_t time) {
     constexpr int64_t kLongAgo = 300 * 86400LL;
     const std::time_t now = std::time(nullptr);
     std::tm before{};
+#ifdef _WIN32
     localtime_s(&before, &now);
+#else
+    ::localtime_r(&now, &before);
+#endif
     --before.tm_mday, before.tm_hour = 12, before.tm_isdst = -1; // noon, so that a change of the clock moves no day
     const auto isOn = [&](int64_t day) { return TimeText(time, "%Y-%m-%d") == TimeText(day, "%Y-%m-%d"); };
     if (isOn(now)) return TimeText(time, "today %H:%M");

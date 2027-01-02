@@ -149,7 +149,7 @@ PipedProgram::Launch FindServer(const std::string& own, const std::vector<Candid
     if (std::vector<std::string> words = SplitCommandLine(own); !words.empty()) {
         std::filesystem::path program = PathFrom(words.front());
         words.erase(words.begin());
-        if (!program.is_absolute() && program.extension() != ".py") program = program.has_extension() ? FindProgram(program.c_str()) : FindCliOnSystem({PathText(program) + ".exe", PathText(program) + ".cmd"});
+        if (!program.is_absolute() && program.extension() != ".py") program = program.has_extension() ? FindProgram(program.wstring().c_str()) : FindCliOnSystem({PathText(program) + ".exe", PathText(program) + ".cmd"});
         std::error_code problem;
         if (!std::filesystem::is_regular_file(program, problem) || !PrepareProgramLaunch(program, words)) launch.problem = "the program of the settings was not found";
         launch.program = program, launch.arguments = std::move(words);

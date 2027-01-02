@@ -2,7 +2,11 @@
 #include "nexthost/places.h"
 #include "nexthost/windows.h"
 #include "platform/files.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace next::team {
 namespace {
@@ -12,9 +16,14 @@ const HostPartEntry kEntry("team", []() -> std::unique_ptr<HostPart> { return st
 constexpr double kBetweenLooks = 5, kBetweenWrites = 60;
 
 std::string NameOfComputer() {
+#ifdef _WIN32
     wchar_t name[MAX_COMPUTERNAME_LENGTH + 1] = {};
     DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
     return GetComputerNameW(name, &size) ? PathText(name) : "PC";
+#else
+    char name[256] = {};
+    return ::gethostname(name, sizeof(name) - 1) == 0 && name[0] != '\0' ? std::string(name) : "PC";
+#endif
 }
 
 } // namespace

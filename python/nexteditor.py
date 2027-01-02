@@ -14,12 +14,18 @@ that they name. What changes a text can be undone in the editor. Nothing here ne
 """
 import base64
 import ctypes
-from ctypes import wintypes
+import errno
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import threading
 import time
+
+IS_WINDOWS = os.name == "nt"
+if IS_WINDOWS:
+    from ctypes import wintypes
 
 PIPES = r"\\.\pipe"
 PREFIX = "NextEditor-"
@@ -39,9 +45,75 @@ class EditorGone(EditorError):
     was_asked = False
 
 
+def runtime_dir():
+    """Folder holding the Unix domain sockets of NextEditor on POSIX, matching src/remote/channel_linux.cpp."""
+    if xdg := os.environ.get("XDG_RUNTIME_DIR"):
+        return Path(xdg) / "nexteditor"
+    return Path("/tmp") / f"nexteditor-{os.getuid()}"
+
+
+def pipe_path(name):
+    """Windows named pipe path or POSIX Unix domain socket path for a channel name."""
+    if IS_WINDOWS:
+        return f"{PIPES}\\{name}"
+    clean = name.replace("/", "_").replace("\\", "_")
+    return runtime_dir() / f"{clean}.sock"
+
+
+def open_pipe(name, tries=100, delay=0.02):
+    """Opens a bidirectional binary stream to a named pipe (Windows) or Unix domain socket (POSIX)."""
+    target = pipe_path(name)
+    for _ in range(tries):
+        if IS_WINDOWS:
+            try:
+                return open(target, "r+b", buffering=0)
+            except OSError as problem:
+                if getattr(problem, "winerror", None) != BUSY and problem.errno != errno.EINVAL:
+                    raise EditorGone(f"No channel at {name}") from None
+                time.sleep(delay)
+        else:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.connect(str(target))
+                return sock.makefile("rwb", buffering=0)
+            except OSError as problem:
+                sock.close()
+                if problem.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                    raise EditorGone(f"No channel at {name}") from None
+                time.sleep(delay)
+    raise EditorGone(f"The channel {name} does not take connections")
+
+
+def peer_pid(stream):
+    """PID of the process on the other end of a pipe or Unix domain socket, or 0 if unknown."""
+    if IS_WINDOWS:
+        import msvcrt
+        kernel = ctypes.WinDLL("kernel32")
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        process = wintypes.ULONG()
+        if kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(process)):
+            return process.value
+        return 0
+    try:
+        raw = stream.raw._sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, _, _ = struct.unpack("3i", raw)
+        return pid if pid > 0 else 0
+    except (AttributeError, OSError):
+        return 0
+
+
 def pipe_names():
-    """The pipes of all programs. os.listdir gets a long list in parts, and Windows continues after as many names as it gave: when a pipe
-    of any program goes away between two parts, one that is still there is left out. So the place here holds all of them at once."""
+    """The pipes of all programs (or NextEditor Unix domain socket names on POSIX). On Windows, os.listdir gets a long list
+    in parts, and Windows continues after as many names as it gave: when a pipe of any program goes away between two parts,
+    one that is still there is left out. So the place here holds all of them at once."""
+    if not IS_WINDOWS:
+        folder = runtime_dir()
+        if not folder.is_dir():
+            return []
+        try:
+            return sorted(entry.name[:-5] for entry in os.scandir(folder) if entry.name.endswith(".sock"))
+        except OSError:
+            return []
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
@@ -151,14 +223,10 @@ class Editor:
         self._pipe = self._open()
 
     def _open(self):
-        for _ in range(100):
-            try:
-                return open(f"{PIPES}\\{PREFIX}{self.process}", "r+b", buffering=0)
-            except OSError as problem:
-                if getattr(problem, "winerror", None) != BUSY and problem.errno != 22:  # 22 is how Python shows a busy pipe
-                    raise EditorGone(f"No editor runs in process {self.process}") from None
-                time.sleep(0.02)
-        raise EditorGone(f"The editor in process {self.process} does not take connections")
+        try:
+            return open_pipe(f"{PREFIX}{self.process}")
+        except EditorGone:
+            raise EditorGone(f"No editor runs in process {self.process}") from None
 
     def disconnect(self):
         self._pipe.close()

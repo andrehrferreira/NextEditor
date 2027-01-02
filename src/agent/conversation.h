@@ -86,6 +86,8 @@ struct AgentShared {
     std::map<std::string, std::vector<SlashCommand>, std::less<>> providerCommands;
     std::vector<AgyUsageLimit> agyLimits;
     int64_t agyUsageRead = 0;
+    std::map<std::string, std::vector<AgyUsageLimit>, std::less<>> agyLimitsByAccount;
+    std::map<std::string, int64_t, std::less<>> agyUsageReadByAccount;
     /// The conversations that this editor wrote to. Another program can be in the middle of any of the rest.
     std::set<std::string> written;
     /// Something that the file of the editor keeps has changed.

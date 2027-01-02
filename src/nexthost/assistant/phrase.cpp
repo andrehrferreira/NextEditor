@@ -1,11 +1,14 @@
 #include "nexthost/assistant/phrase.h"
 #include "nexthost/part.h"
 #include "platform/files.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace next {
 namespace {
 
+#ifdef _WIN32
 /// Where Windows has its voices, as in src/nextvoice/windows_voice.cpp.
 constexpr const wchar_t* kPlaces[] = {LR"(SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens)", LR"(SOFTWARE\Microsoft\Speech\Voices\Tokens)"};
 constexpr const wchar_t* kChosen = LR"(Software\Microsoft\Speech\Voices)";
@@ -41,6 +44,7 @@ std::wstring LanguageOfChosen() {
     const size_t cut = id.find(L'\\');
     return cut == std::wstring::npos ? L"" : Value(id.starts_with(L"HKEY_CURRENT_USER") ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, id.substr(cut + 1) + L"\\Attributes", L"Language");
 }
+#endif
 
 } // namespace
 
@@ -52,11 +56,21 @@ Phrase& Phrase::operator+=(const Phrase& more) {
 
 bool SpeaksPortuguese(const HostBase& host) {
     if (const std::string language = host.Voice().language; !language.empty()) return language == "pt";
+#ifdef _WIN32
     const std::wstring name = PathFrom(host.SettingText("assistant.voice-name")).wstring();
     std::wstring language = LanguageOf(name);
     if (language.empty() && !name.empty()) language = LanguageOf(L"");
     if (language.empty()) language = LanguageOfChosen();
     return language.starts_with(L"416") || language.starts_with(L"816"); // of Brazil and of Portugal
+#else
+    for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        if (const char* val = std::getenv(var); val && val[0]) {
+            std::string lang(val);
+            return lang.starts_with("pt") || lang.starts_with("PT");
+        }
+    }
+    return false;
+#endif
 }
 
 } // namespace next

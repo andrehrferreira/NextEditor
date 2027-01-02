@@ -1,6 +1,10 @@
 #include "ui/secret_field.h"
 #include "platform/crash_report.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstring>
+#endif
 
 #include <imgui_internal.h>
 
@@ -11,6 +15,12 @@ namespace ImStb {
 
 namespace next {
 namespace {
+
+#ifndef _WIN32
+inline void SecureZeroMemory(void* ptr, size_t size) {
+    if (ptr && size) ::explicit_bzero(ptr, size);
+}
+#endif
 
 void WipeVector(ImVector<char>& text) {
     if (text.Data) SecureZeroMemory(text.Data, static_cast<size_t>(text.Capacity));
