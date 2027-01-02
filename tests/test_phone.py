@@ -121,8 +121,23 @@ class DoorTest(PhoneBase):
         self.assertEqual(self.ask("/api/pair", {"code": "12345678"})[0], 409)
         self.assertFalse([call for call in self.calls() if call[:2] == ["serve", "--bg"]])
 
+    def test_a_port_in_use_changes_nothing_for_the_phone(self):
+        """Windows also keeps whole ranges of ports for its containers, and refuses them in the same way."""
+        taken = free_port()
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", taken))
+            other.listen()
+            self.agent.call("shutdown")
+            self.port = taken
+            page = self.host("--set", "phone.enabled=true", "--set", f"phone.port={taken}", "--set", f"phone.tailscale={TAILSCALE.as_posix()}").playing("window")
+            state = wait_until(lambda: (now := page.call("phone.state"))["tailscale"]["login"] and now, 30, "nothing listens")
+            self.assertNotEqual(state["port"], taken)
+            self.assertEqual((state["problem"], state["tailscale"]["address"]), ("", f"https://{NAME}:{taken}/"))
+            self.port = state["port"]
+            self.assertEqual(self.ask("/")[0], 200)
+
     def test_what_is_wrong_with_tailscale_is_said(self):
-        for known, said in (({"state": "NeedsLogin"}, "Sign in to Tailscale"), ({"state": "Stopped"}, "Tailscale is off"), ({"tags": ["tag:server"]}, "no person"), ({"name": ""}, "MagicDNS")):
+        for known, said in (({"state": "NeedsLogin"}, "not signed in"), ({"state": "Stopped"}, "Tailscale is off"), ({"tags": ["tag:server"]}, "no person"), ({"name": ""}, "MagicDNS")):
             self.tailscale(**known)
             net = wait_until(lambda said=said: (now := self.page.call("phone.state", looks=True)["tailscale"]) and said in now["problem"] and now, 20, said)
             self.assertEqual(net["address"], "")
@@ -135,7 +150,7 @@ class PhoneTest(PhoneBase, AgentTest):
     def open_window(self, script, *more):
         self.forget()
         self.scripts(t=script)
-        pairs = ["run phone.connect", "see New code", "wait 5", 'click "New code"', "see Code for the camera", "see Allow", "wait 5", 'click "Allow"', "wait 30", 'click "Close"']
+        pairs = ["run phone.connect", "see New code", "wait 5", 'click "New code"', "see Code to type", "see Allow", "wait 5", 'click "Allow"', "wait 30", 'click "Close"']
         steps = [part for step in (*OPEN, *pairs, *more, "wait 1000000") for part in ("--step", step)]
         _, editor = self.window(None, "--claude", str(CLAUDE), "--accounts", str(self.home), *self.on, *steps)
         self.page = self.line("window")
@@ -228,8 +243,17 @@ class PhoneTest(PhoneBase, AgentTest):
         self.refuses("Only the person changes phone.enabled", editor.call, "set_settings", values={"phone.enabled": True})
         self.refuses("Only the person changes phone.port", editor.call, "set_settings", values={"phone.port": 5000})
 
+    def test_an_agent_turns_tailscale_on_and_connects_nobody(self):
+        self.tailscale(state="Stopped")
+        _, editor = self.window(None, "--claude", str(CLAUDE), "--accounts", str(self.home), *self.on)
+        done = editor.call("start_phone_page")
+        self.assertEqual((done["isShared"], done["address"]), (True, f"https://{NAME}:{self.port}/"))
+        self.assertIn(["up"], self.calls())
+        state = self.line("window").call("phone.state")
+        self.assertEqual((state["code"], state["devices"]), ("", []))
+
     def test_tailscale_gives_the_page_and_stops_with_it(self):
-        steps = [part for step in (*OPEN, "run phone.connect", "see Give the page to my devices", "wait 5", 'click "Give the page to my devices"', "see Stop giving it", "wait 60", 'click "Turn it off"', "wait 1000000") for part in ("--step", step)]
+        steps = [part for step in (*OPEN, "run phone.connect", "see Share with my devices", "wait 5", 'click "Share with my devices"', "see Stop sharing", "wait 60", 'click "Turn it off"', "wait 1000000") for part in ("--step", step)]
         self.store.mkdir(exist_ok=True)
         (self.store / "settings.json").write_text(json.dumps({"phone.enabled": True}), encoding="utf-8")
         self.window(None, "--claude", str(CLAUDE), "--accounts", str(self.home), *self.on[2:], *steps)

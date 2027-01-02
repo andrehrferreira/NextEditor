@@ -70,26 +70,26 @@ std::string LinkIn(const std::string& text) {
     return from == std::string::npos ? "" : text.substr(from, text.find_first_of(" \t\r\n\"'", from) - from);
 }
 
-/// If it gives this port of this computer, and only that, at the same port of the network.
-bool Gives(const Json& serve, const std::string& name, unsigned short port) {
-    const Json& place = PartOf(PartOf(serve, "Web"), std::format("{}:{}", name, port).c_str());
-    return TextOf(PartOf(PartOf(place, "Handlers"), "/"), "Proxy") == std::format("http://127.0.0.1:{}", port);
+/// If it gives this port of this computer, and only that.
+bool Gives(const Json& serve, const std::string& name, PhonePorts ports) {
+    const Json& place = PartOf(PartOf(serve, "Web"), std::format("{}:{}", name, ports.outside).c_str());
+    return TextOf(PartOf(PartOf(place, "Handlers"), "/"), "Proxy") == std::format("http://127.0.0.1:{}", ports.here);
 }
 
-Json LookNow(const fs::path& program, unsigned short port) {
-    if (program.empty()) return {{"isInstalled", false}, {"problem", "Tailscale is not installed on this computer. Get it at tailscale.com, sign in here and on the phone with the same account"}};
+Json LookNow(const fs::path& program, PhonePorts ports) {
+    if (program.empty()) return {{"isInstalled", false}, {"problem", "Tailscale is not installed on this computer. Install it here and on the phone, and sign in with the same account"}};
     const Json status = JsonIn(Ask(program, {"status", "--json"}, kLooks));
     if (!status.is_object()) return {{"isInstalled", true}, {"problem", "Tailscale does not answer. Is it running?"}};
     const std::string state = TextOf(status, "BackendState");
-    if (state != "Running") return {{"isInstalled", true}, {"problem", state == "NeedsLogin" ? "Sign in to Tailscale on this computer first" : "Tailscale is off on this computer. Connect it first"}};
+    if (state != "Running") return {{"isInstalled", true}, {"problem", state == "NeedsLogin" ? "Tailscale is not signed in on this computer" : "Tailscale is off on this computer"}, {"canStart", true}};
     const Json& self = PartOf(status, "Self");
     std::string name = TextOf(self, "DNSName");
     while (name.ends_with('.')) name.pop_back();
     const std::string login = TextOf(PartOf(PartOf(status, "User"), std::to_string(static_cast<int64_t>(NumberOf(self, "UserID"))).c_str()), "LoginName");
     const Json& tags = PartOf(self, "Tags");
-    if (name.empty()) return {{"isInstalled", true}, {"problem", "Turn on MagicDNS in the settings of your network of Tailscale, so that this computer has a name"}};
-    if (login.empty() || (tags.is_array() && !tags.empty())) return {{"isInstalled", true}, {"problem", "This computer has a tag in Tailscale and no person, so nobody can be known by name"}};
-    return {{"isInstalled", true}, {"name", name}, {"login", login}, {"isShared", Gives(JsonIn(Ask(program, {"serve", "status", "--json"}, kLooks)), name, port)}};
+    if (name.empty()) return {{"isInstalled", true}, {"problem", "Turn on MagicDNS in your Tailscale settings, so that this computer has an address"}};
+    if (login.empty() || (tags.is_array() && !tags.empty())) return {{"isInstalled", true}, {"problem", "This computer is tagged in Tailscale, so it belongs to no person. Sign in with your own account instead"}};
+    return {{"isInstalled", true}, {"name", name}, {"login", login}, {"isShared", Gives(JsonIn(Ask(program, {"serve", "status", "--json"}, kLooks)), name, ports)}};
 }
 
 } // namespace
@@ -110,30 +110,37 @@ void Tailscale::Take(HostBase& host) {
         const bool isShared = now.value("isShared", false);
         // What the last press brought stays until it is done: a look knows nothing of it.
         const std::string link = isShared ? "" : m_state.link, problem = TextOf(now, "problem").empty() && !isShared ? m_state.problem : TextOf(now, "problem");
-        m_state = {now.value("isInstalled", false), TextOf(now, "name"), TextOf(now, "login"), isShared, problem, link};
+        m_state = {now.value("isInstalled", false), now.value("canStart", false), TextOf(now, "name"), TextOf(now, "login"), isShared, problem, link};
     } catch (const std::exception& wrong) { host.Log(LogLevel::Warning, "phone", std::string("Tailscale was not understood: ") + wrong.what()); }
     m_looking = nullptr;
 }
 
-void Tailscale::Update(HostBase& host, unsigned short port) {
+void Tailscale::Update(HostBase& host, PhonePorts ports, bool keeps) {
+    const bool hasLooked = static_cast<bool>(m_looking);
     Take(host);
-    if (!port || m_looking || m_sharing || SteadySeconds() < m_nextLook) return;
+    // Only right after a look, so it is tried at most as often as that.
+    if (ports.here && keeps && hasLooked && !m_looking && !m_sharing && !m_state.name.empty() && !m_state.isShared && m_state.link.empty()) return Share(host, ports, true);
+    if (!ports.here || m_looking || m_sharing || SteadySeconds() < m_nextLook) return;
     m_nextLook = SteadySeconds() + kLookEvery;
-    m_looking = InBackground(host, [program = FindTailscale(host.SettingText("phone.tailscale"), host.IsHidden()), port] { return LookNow(program, port); });
+    m_looking = InBackground(host, [program = FindTailscale(host.SettingText("phone.tailscale"), host.IsHidden()), ports] { return LookNow(program, ports); });
 }
 
-void Tailscale::Share(HostBase& host, unsigned short port, bool isOn) {
+void Tailscale::Share(HostBase& host, PhonePorts ports, bool isOn) {
     if (m_sharing) throw std::runtime_error("Tailscale is still busy with the last press");
     m_state.problem.clear(), m_state.link.clear(), m_isSharing = true;
-    m_sharing = InBackground(host, [program = FindTailscale(host.SettingText("phone.tailscale"), host.IsHidden()), port, isOn]() -> Json {
+    m_sharing = InBackground(host, [program = FindTailscale(host.SettingText("phone.tailscale"), host.IsHidden()), ports, isOn]() -> Json {
         if (program.empty()) throw std::runtime_error("Tailscale is not installed on this computer");
-        const std::string place = std::format("--https={}", port);
-        const std::string said = isOn ? Ask(program, {"serve", "--bg", "--yes", place, std::format("http://127.0.0.1:{}", port)}, kShares) : Ask(program, {"serve", place, "off"}, kShares);
+        if (isOn && LookNow(program, ports).value("canStart", false)) {
+            // Without more it only connects with what the person set before. Who is not signed in gets the page for that.
+            if (const std::string link = LinkIn(Ask(program, {"up"}, kShares)); !link.empty()) return {{"link", link}, {"problem", "Sign in to Tailscale on its page, then share again"}};
+        }
+        const std::string place = std::format("--https={}", ports.outside);
+        const std::string said = isOn ? Ask(program, {"serve", "--bg", "--yes", place, std::format("http://127.0.0.1:{}", ports.here)}, kShares) : Ask(program, {"serve", place, "off"}, kShares);
         const std::string link = LinkIn(said);
-        if (!link.empty()) return {{"link", link}, {"problem", "Tailscale asks you to allow HTTPS in your network once. Open its page, say yes, and press again"}};
-        const Json now = LookNow(program, port);
+        if (!link.empty()) return {{"link", link}, {"problem", "Tailscale needs HTTPS turned on once. Open Tailscale, allow it, then share again"}};
+        const Json now = LookNow(program, ports);
         if (now.value("isShared", false) == isOn) return Json::object();
-        return {{"problem", TextOf(now, "problem").empty() ? "Tailscale did not take it: " + said.substr(0, 300) : TextOf(now, "problem")}};
+        return {{"problem", TextOf(now, "problem").empty() ? "Tailscale could not share the page: " + said.substr(0, 300) : TextOf(now, "problem")}};
     });
 }
 

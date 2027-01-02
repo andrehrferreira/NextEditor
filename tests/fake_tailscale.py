@@ -20,6 +20,9 @@ def main(arguments):
         print(json.dumps({"BackendState": known["state"], "Self": self, "User": {"12345": {"ID": 12345, "LoginName": known["login"]}}}, indent=2))
     elif arguments == ["serve", "status", "--json"]:
         print(json.dumps(known.get("serve", {}), indent=2))
+    elif arguments == ["up"]:
+        known["state"] = "Running"
+        FILE.write_text(json.dumps(known), encoding="utf-8")
     elif arguments[0] == "serve" and arguments[-1] == "off":
         known["serve"] = {}
         FILE.write_text(json.dumps(known), encoding="utf-8")

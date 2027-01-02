@@ -28,6 +28,10 @@ phone ──HTTPS, in the network of Tailscale──► tailscaled of this compu
 
 The host listens on 127.0.0.1 alone. `tailscale serve --bg --https=<port> http://127.0.0.1:<port>` brings the page to the other devices of the person, with a certificate. The host runs that command after a press, and its `off` when the page is turned off. It never uses Tailscale Funnel, which would be the internet.
 
+`phone.port` is the port of the address in the network. On this computer the host takes the same one, then the one of the last time, then any free one: another program can have it, and Windows keeps whole ranges for containers. `host/phone/share.json` has that port and that the page is shared, so the host shares it again after a start.
+
+An agent that the person told to can begin all of this with the tool `start_phone_page`: it turns the page on, runs `tailscale up` when Tailscale is off, shares the page and opens the window. It cannot make a code or press **Allow**, so it connects nobody.
+
 ## Who gets in
 
 All of it has to be right, and the host looks at it again for each request:
@@ -39,7 +43,7 @@ All of it has to be right, and the host looks at it again for each request:
 
 A phone is connected with a code of 8 digits, which counts once, for 10 minutes and for 5 tries, **and** with a press on **Allow** in the editor. An agent can take a picture of the window and read the code, but it cannot press there, and the host asks the window if it was the person ([as for the keys](ai-services.md)).
 
-Who has a connected phone can let an agent run a command on this computer. So the phone never gives more than the one yes: there is no "always", no change of the mode, of the account or of a setting, and no command of the palette. **Take away** ends a phone at once. An agent cannot change `phone.*` with `set_settings`.
+Who has a connected phone can let an agent run a command on this computer. So the phone never gives more than the one yes: there is no "always", no change of the mode, of the account or of a setting, and no command of the palette. **Remove** ends a phone at once. An agent cannot change `phone.*` with `set_settings`.
 
 The page is three files of this project, built into the host. It loads nothing from elsewhere, and its policy forbids that. Everything in it is text of others and is never read as HTML.
 

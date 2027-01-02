@@ -2,11 +2,14 @@
 #include "app/app.h"
 #include "platform/secrets.h"
 #include "remote/host_asks.h"
+#include "settings/settings.h"
 #include <algorithm>
 #include <format>
 #include <functional>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
+#include <utility>
 
 /// What the page of the phone shows of a conversation. Only the host asks for it. See docs/specs/phone.md.
 namespace next {
@@ -139,10 +142,49 @@ std::optional<Json> GiveStep(App& app, RemoteCall& call) {
     return Json{{"state", NameOf(tool.state)}, {"asked", Shown(std::move(asked), kLongestOutput)}, {"change", std::move(change)}, {"isCut", lines.size() > kMostChanged}, {"output", Shown(tool.output, kLongestOutput)}, {"pictures", tool.pictures.size()}};
 }
 
+constexpr double kLongestStart = 90;
+
+/// Waits until Tailscale gives the page, or says what the person has to do. It opens nothing for a phone that is not connected.
+std::optional<Json> StartPage(App& app, RemoteCall& call) {
+    if (!GetSettings().On("remote.enabled")) throw std::runtime_error("The setting remote.enabled is off, and the page needs it");
+    PhoneLink::TurnOn();
+    Json& notes = call.notes;
+    if (!call.take) {
+        // The host may have to start first, and the page a moment after it.
+        if (notes.contains("state") && FlagOf(notes["state"], "isOn") && NumberOf(notes["state"], "port") > 0) {
+            const Json& net = PartOf(notes["state"], "tailscale");
+            const std::string problem = TextOf(net, "problem"), link = TextOf(net, "link");
+            const bool isShared = FlagOf(net, "isShared"), hasLooked = isShared || !problem.empty() || !TextOf(net, "address").empty();
+            if (isShared || !FlagOf(net, "isInstalled")) {
+                if (isShared || !problem.empty()) {
+                    app.phone.Show();
+                    return Json{{"isShared", isShared}, {"address", TextOf(net, "address")}, {"problem", problem}, {"next", isShared ? "The person makes a code in the window that is open now, scans it with the phone and presses Allow. Only the person can" : "The person does what the problem says"}};
+                }
+            } else if (notes.value("hasStarted", false) && !FlagOf(net, "isChanging") && !problem.empty() && call.seconds > notes.value("started", 0.0) + 3) {
+                app.phone.Show();
+                return Json{{"isShared", false}, {"problem", problem}, {"link", link}, {"next", "The person does what the problem says, in the window that is open now"}};
+            }
+            if (hasLooked && !notes.value("hasStarted", false)) {
+                notes["hasStarted"] = true, notes["started"] = call.seconds;
+                app.link.Ask("phone.start", Json::object(), [](const Json&, const std::string&) {});
+            }
+        }
+        if (call.seconds > kLongestStart) throw std::runtime_error("The page did not start in time: " + app.link.Problem());
+        if (call.seconds < notes.value("next", 0.0)) return std::nullopt;
+        notes["next"] = call.seconds + 1;
+        const auto said = std::make_shared<std::pair<bool, Json>>();
+        app.link.Ask("phone.state", Json::object(), [said](const Json& state, const std::string&) { *said = {true, state.is_object() ? state : Json::object()}; });
+        call.take = [said]() -> Json { return said->first ? said->second : Json(); };
+    }
+    if (const Json state = call.take(); !state.is_null()) notes["state"] = state, call.take = nullptr;
+    return std::nullopt;
+}
+
 } // namespace
 
 std::vector<RemoteOperation> PhoneOperations() {
     return {
+        {"start_phone_page", "Turns on the page that shows the editors and agents of the person on their phone, connects Tailscale and shares the page with their own devices. Opens the window where the person connects a phone: only the person can do that. Use it when the person asks for it.", "{}", {}, RemoteEffect::Changes, StartPage},
         {"conversation", "What a conversation says and does, for the page of the phone.", R"({"session": {"type": "string"}, "agent": {"type": "string"}, "after": {"type": "string"}})", {"session"}, RemoteEffect::Reads, GiveConversation, true},
         {"step", "One use of a tool with what it was asked and what it answered, for the page of the phone.", R"({"session": {"type": "string"}, "tool": {"type": "string"}})", {"session", "tool"}, RemoteEffect::Reads, GiveStep, true},
     };

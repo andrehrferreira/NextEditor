@@ -30,8 +30,17 @@ void Wrapped(const std::string& text, ImU32 tint = color::kText) {
     ImGui::PopStyleColor();
 }
 
+/// Between a text and its buttons.
+void Gap() { ImGui::Dummy({0, Px(4)}); }
+
+void Point(const char* text) {
+    Muted("•");
+    ImGui::SameLine();
+    Wrapped(text, color::kMuted);
+}
+
 void Heading(const char* text) {
-    ImGui::Spacing();
+    Gap();
     PushText(GetFonts().bold, metric::kText);
     ImGui::TextUnformatted(text);
     ImGui::PopFont();
@@ -84,16 +93,19 @@ void PhoneLink::Press(App& app, const char* method, Json parameters) {
     });
 }
 
+void PhoneLink::TurnOn() {
+    GetSettings().layers.editor["host.enabled"] = true;
+    GetSettings().layers.editor["phone.enabled"] = true;
+}
+
 void PhoneLink::DrawOff() {
-    Wrapped("A page shows each open editor and what its agents do. From the phone you can answer their questions and write to them.");
+    Wrapped("Follow your agents from your phone: see each step they take, answer their questions and send them messages.");
     ImGui::Spacing();
-    Wrapped("Nothing goes to the internet: only this computer listens, and Tailscale, a free program, brings the page to your own devices. Each phone needs a code and your yes here. Whoever holds a connected phone can let an agent run commands on this computer, so lock it.", color::kMuted);
-    ImGui::Spacing();
-    if (TextButton(icon::kPower, "Turn it on", true) && MayPress()) {
-        GetSettings().layers.editor["host.enabled"] = true;
-        GetSettings().layers.editor["phone.enabled"] = true;
-        m_nextLook = 0;
-    }
+    Point("Only your own devices can open it, through Tailscale, which is free. It is not on the internet.");
+    Point("Nobody sees anything until you allow their device here, not even other people in your network.");
+    Point("A connected phone can approve commands on this computer. Keep a screen lock on it.");
+    Gap();
+    if (TextButton(icon::kPower, "Turn it on", true) && MayPress()) TurnOn(), m_nextLook = 0;
 }
 
 void PhoneLink::DrawAddress(App& app, const Json& net) {
@@ -101,61 +113,66 @@ void PhoneLink::DrawAddress(App& app, const Json& net) {
     const bool isShared = FlagOf(net, "isShared"), isChanging = FlagOf(net, "isChanging");
     Heading("1. Your network");
     if (isShared) {
-        Wrapped("Your devices in Tailscale reach the page at", color::kMuted);
+        Wrapped("Open this address on your phone:", color::kMuted);
         Wrapped(address, color::kGreen);
-        if (TextButton(icon::kCopy, "Copy the address")) ImGui::SetClipboardText(address.c_str());
+        Gap();
+        if (TextButton(icon::kCopy, "Copy address")) ImGui::SetClipboardText(address.c_str());
         ImGui::SameLine();
-        if (TextButton(icon::kPower, "Stop giving it")) Press(app, "phone.share", {{"isOn", false}});
+        if (TextButton(icon::kPower, "Stop sharing")) Press(app, "phone.share", {{"isOn", false}});
         return;
     }
     if (address.empty() && problem.empty()) return Muted("Looking for Tailscale...");
     if (!problem.empty()) Wrapped(problem, color::kGold);
+    Gap();
     if (!FlagOf(net, "isInstalled")) {
         if (TextButton(icon::kExternalLink, "Get Tailscale") && MayPress()) OpenLink(app, kDownload);
         return;
     }
-    if (problem.empty()) Wrapped(std::format("Tailscale is here, for {}. With a press it gives the page to your other devices, and to nobody else.", TextOf(net, "login")), color::kMuted);
+    if (problem.empty()) Wrapped(std::format("Tailscale is ready, signed in as {}. Share the page so that your other devices can open it.", TextOf(net, "login")), color::kMuted);
     if (!link.empty()) {
-        if (TextButton(icon::kExternalLink, "Open the page of Tailscale") && MayPress()) OpenLink(app, link);
+        if (TextButton(icon::kExternalLink, "Open Tailscale") && MayPress()) OpenLink(app, link);
         ImGui::SameLine();
     }
-    ImGui::BeginDisabled(isChanging || address.empty());
-    if (TextButton(icon::kPlug, isChanging ? "Asking Tailscale..." : "Give the page to my devices", link.empty())) Press(app, "phone.share", {{"isOn", true}});
+    const bool canStart = FlagOf(net, "canStart");
+    ImGui::BeginDisabled(isChanging || (address.empty() && !canStart));
+    if (TextButton(icon::kPlug, isChanging ? "Asking Tailscale..." : canStart ? "Turn on Tailscale and share" : "Share with my devices", link.empty())) Press(app, "phone.share", {{"isOn", true}});
     ImGui::EndDisabled();
 }
 
 void PhoneLink::DrawAsks(App& app, const Json& asks) {
     const std::string name = TextOf(asks, "name"), login = TextOf(asks, "login");
-    Heading("2. A device wants to connect");
-    Wrapped(std::format("{} {} has the code. May it see your agents, answer their questions and write to them?", name.empty() ? "A browser" : name, login.empty() ? "on this computer" : "of " + login), color::kGold);
+    Heading("2. Allow this device?");
+    Wrapped(std::format("{} ({}) wants to connect. It will see your agents, and can approve commands and send messages.", name.empty() ? "A browser" : name, login.empty() ? "on this computer" : login), color::kGold);
+    Gap();
     if (TextButton(icon::kCheck, "Allow", true)) Press(app, "phone.allow", {{"isAllowed", true}});
     ImGui::SameLine();
     if (TextButton(icon::kX, "No")) Press(app, "phone.allow", {{"isAllowed", false}});
 }
 
-void PhoneLink::DrawCode(App& app, const std::string& address, bool canPair) {
-    Heading("2. A phone");
+void PhoneLink::DrawCode(App& app, const std::string& address, bool isShared) {
+    Heading("2. Connect a phone");
     const std::string code = TextOf(m_said->state, "code");
     if (code.empty()) {
-        Wrapped("Tailscale has to be on the phone too, with the same account.", color::kMuted);
-        ImGui::BeginDisabled(!canPair);
-        if (TextButton(icon::kPlus, "New code", canPair)) Press(app, "phone.code", Json::object());
-        ImGui::EndDisabled();
+        Wrapped(isShared ? "Install Tailscale on the phone and sign in with the same account. Then make a code." : "Share the page first, in step 1.", color::kMuted);
+        Gap();
+        if (TextButton(icon::kPlus, "New code", isShared)) Press(app, "phone.code", Json::object());
         return;
     }
-    const std::string text = address + "#code=" + code;
+    // Without Tailscale the address is only of this computer, where no phone comes.
+    const std::string text = isShared ? address + "#code=" + code : "";
     if (std::exchange(m_pictured, text) != text) m_picture = QrCodeOf(text);
-    if (m_picture.size) Wrapped("Point the camera of the phone here, or open the address and write the code."), DrawPicture(m_picture);
-    else Wrapped("Open the address on the phone and write the code.");
+    if (isShared && m_picture.size) Wrapped("Scan this with the phone's camera, or open the address and type the code:"), DrawPicture(m_picture);
+    else Wrapped("Open the page and type this code:");
     PushText(GetFonts().bold, metric::kTitleText);
     ImGui::TextUnformatted((code.substr(0, 4) + " " + code.substr(4)).c_str());
     ImGui::PopFont();
-    Muted(std::format("It counts once, for {} more minutes. You say yes here after that.", (static_cast<int>(NumberOf(m_said->state, "codeLeft")) + 59) / 60).c_str());
+    NameItem("Code to type");
+    Muted(std::format("Works once, for {} more min. Then press Allow here.", (static_cast<int>(NumberOf(m_said->state, "codeLeft")) + 59) / 60).c_str());
 }
 
 void PhoneLink::DrawDevices(App& app, const Json& devices) {
     if (!devices.is_array() || devices.empty()) return;
-    Heading("Connected");
+    Heading("Connected devices");
     for (const Json& each : devices) {
         const std::string id = TextOf(each, "id"), login = TextOf(each, "login");
         ImGui::PushID(id.c_str());
@@ -165,7 +182,7 @@ void PhoneLink::DrawDevices(App& app, const Json& devices) {
         Muted(std::format("{}, last seen {}", login.empty() ? "this computer" : login, Day(static_cast<int64_t>(NumberOf(each, "seen")))).c_str());
         Tooltip(std::format("Connected on {}", Day(static_cast<int64_t>(NumberOf(each, "paired")))).c_str());
         ImGui::SameLine();
-        if (TextButton(icon::kTrash2, "Take away") && MayPress()) app.link.Ask("phone.forget", {{"id", id}}, [this](const Json&, const std::string& problem) { m_said->problem = problem, m_nextLook = 0; });
+        if (TextButton(icon::kTrash2, "Remove") && MayPress()) app.link.Ask("phone.forget", {{"id", id}}, [this](const Json&, const std::string& problem) { m_said->problem = problem, m_nextLook = 0; });
         ImGui::PopID();
     }
 }
@@ -181,11 +198,14 @@ void PhoneLink::Draw(App& app) {
         const Settings& settings = GetSettings();
         const bool isOn = settings.On("phone.enabled") && settings.On("host.enabled");
         if (!m_said->problem.empty()) Wrapped(m_said->problem, color::kGold);
+        // The buttons below go on in the row of the last one.
+        bool hasRow = false;
         ImGui::BeginDisabled(!MayPress() || m_said->isWaiting);
         if (!settings.On("remote.enabled")) {
-            Wrapped("This needs the setting \"Let other programs control the editor\". With it off, the page cannot ask this window what its agents do.", color::kGold);
+            Wrapped("Turn on the setting \"Let other programs control the editor\" first. The page needs it to see what the agents do.", color::kGold);
         } else if (!isOn) {
             DrawOff();
+            hasRow = true;
         } else if (Look(app); app.link.Now() == HostLink::State::Stopped) {
             Wrapped(app.link.Problem(), color::kGold);
         } else if (!m_said->state.is_object() || !FlagOf(m_said->state, "isOn")) {
@@ -195,18 +215,21 @@ void PhoneLink::Draw(App& app) {
         } else {
             const Json& net = PartOf(m_said->state, "tailscale");
             const int port = static_cast<int>(NumberOf(m_said->state, "port"));
-            const bool isShared = FlagOf(net, "isShared");
             const std::string local = std::format("http://127.0.0.1:{}/", port);
             DrawAddress(app, net);
             if (const Json& asks = PartOf(m_said->state, "asks"); asks.is_object()) DrawAsks(app, asks);
-            else DrawCode(app, isShared ? TextOf(net, "address") : local, port != 0);
+            else DrawCode(app, TextOf(net, "address"), FlagOf(net, "isShared"));
             DrawDevices(app, PartOf(m_said->state, "devices"));
-            ImGui::Spacing();
-            if (TextButton(icon::kExternalLink, "Open it on this computer") && MayPress()) OpenLink(app, local);
-            Tooltip("It needs a code too");
+            Gap();
+            ImGui::Separator();
+            Gap();
+            if (TextButton(icon::kExternalLink, "Open on this computer") && MayPress()) OpenLink(app, local);
+            Tooltip("This browser needs a code too");
+            hasRow = true;
         }
         ImGui::EndDisabled();
-        ImGui::Spacing();
+        if (hasRow) ImGui::SameLine();
+        else Gap();
         if (isOn) {
             ImGui::BeginDisabled(!MayPress());
             if (TextButton(icon::kPower, "Turn it off")) GetSettings().layers.editor["phone.enabled"] = false;

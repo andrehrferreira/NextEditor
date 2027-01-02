@@ -32,9 +32,14 @@ private:
     std::optional<Json> MakeCode(HostBase& host, HostCall& call);
     std::optional<Json> Allow(HostBase& host, HostCall& call);
     std::optional<Json> Share(HostBase& host, HostCall& call);
+    /// For an agent, which the person told to: it only begins. Each phone still needs the code and the yes of the person.
+    std::optional<Json> Start(HostBase& host, HostCall& call);
     std::optional<Json> Forget(HostBase& host, HostCall& call);
 
     void Listen(HostBase& host);
+    PhonePorts Ports() const { return {m_port, m_door.Port()}; }
+    /// Keeps if the page is to be given to the other devices, and the port of this computer, which Tailscale knows from then on.
+    void Keep();
     /// Does a request as far as it goes now. True when it has its answer.
     bool Advance(HostBase& host, Waiting& waiting);
     void Begin(HostBase& host, Waiting& waiting);
@@ -58,7 +63,13 @@ private:
     Tailscale m_tailscale;
     /// Why nothing listens.
     std::string m_problem;
+    /// In the network of the person, from the settings.
     unsigned short m_port = 0;
+    /// The port that this computer had for it last.
+    unsigned short m_lastHere = 0;
+    /// The person wants the page on the other devices.
+    bool m_isGiven = false;
+    std::filesystem::path m_kept;
     double m_nextTry = 0;
     /// What the page shows of all the windows. It is made only while a page asks.
     Json m_state;

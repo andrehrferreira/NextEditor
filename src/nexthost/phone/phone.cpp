@@ -2,11 +2,13 @@
 #include "agent/claude_link.h"
 #include "nexthost/services/press.h"
 #include "nexthost/windows.h"
+#include "platform/files.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <format>
 #include <memory>
+#include <utility>
 #include <windows.h>
 
 namespace next {
@@ -99,6 +101,7 @@ std::vector<HostOperation> Phone::Operations() {
         {"phone.code", "Makes the code that connects one phone.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Changes, kWindow, of(&Phone::MakeCode), true},
         {"phone.allow", "The person lets the browser that has the code see and answer the agents, or not.", R"({"press": {"type": "string"}, "isAllowed": {"type": "boolean"}})", {"press", "isAllowed"}, RemoteEffect::Changes, kWindow, of(&Phone::Allow), true},
         {"phone.share", "Gives the page to the devices of the person through Tailscale, or stops that.", R"({"press": {"type": "string"}, "isOn": {"type": "boolean"}})", {"press", "isOn"}, RemoteEffect::Changes, kWindow, of(&Phone::Share), true},
+        {"phone.start", "Connects Tailscale and gives the page to the devices of the person, for an agent that was told to.", "{}", {}, RemoteEffect::Changes, kWindow, of(&Phone::Start), true},
         {"phone.forget", "Takes a phone away.", R"({"id": {"type": "string"}})", {"id"}, RemoteEffect::Changes, kWindow, of(&Phone::Forget), true},
     };
 }
@@ -106,6 +109,9 @@ std::vector<HostOperation> Phone::Operations() {
 void Phone::Open(HostBase& host) {
     m_version = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     m_devices.Open(host.Store(kPart) / "devices.json");
+    m_kept = host.Store(kPart) / "share.json";
+    const Json kept = Json::parse(ReadFile(m_kept), nullptr, false);
+    m_isGiven = FlagOf(kept, "isGiven"), m_lastHere = static_cast<unsigned short>(NumberOf(kept, "port"));
 }
 
 // ─── What the window of the editor asks ─────────────────────────────────────
@@ -117,7 +123,7 @@ std::optional<Json> Phone::GiveState(HostBase& host, HostCall& call) {
     const Tailscale::State& net = m_tailscale.Now();
     const Json asks = m_asking ? Json{{"name", m_asking->name}, {"login", m_asking->login}} : Json();
     return Json{{"asks", asks}, {"isOn", host.Setting("phone.enabled") != 0}, {"port", m_door.Port()}, {"problem", m_problem.empty() ? m_devices.Problem() : m_problem}, {"devices", std::move(devices)}, {"code", m_devices.Code()}, {"codeLeft", m_devices.CodeLeft()},
-                {"tailscale", {{"isInstalled", net.isInstalled}, {"login", net.login}, {"address", m_tailscale.Address(m_door.Port())}, {"isShared", net.isShared}, {"isChanging", m_tailscale.IsChanging()}, {"problem", net.problem}, {"link", net.link}}}};
+                {"tailscale", {{"isInstalled", net.isInstalled}, {"login", net.login}, {"address", m_tailscale.Address(m_door.Port() ? m_port : 0)}, {"canStart", net.canStart}, {"isShared", net.isShared}, {"isChanging", m_tailscale.IsChanging()}, {"problem", net.problem}, {"link", net.link}}}};
 }
 
 std::optional<Json> Phone::MakeCode(HostBase& host, HostCall& call) {
@@ -144,8 +150,25 @@ std::optional<Json> Phone::Share(HostBase& host, HostCall& call) {
     if (!m_door.Port()) throw std::runtime_error("The page for the phone is off");
     if (!call.take) call.take = services::AskForPress(host, call, kNotPressed);
     if (call.take().is_null()) return std::nullopt;
-    m_tailscale.Share(host, m_door.Port(), call.Get("isOn", false));
+    m_isGiven = call.Get("isOn", false);
+    Keep();
+    m_tailscale.Share(host, Ports(), m_isGiven);
     return Json::object();
+}
+
+std::optional<Json> Phone::Start(HostBase& host, HostCall&) {
+    if (!m_door.Port()) throw std::runtime_error("The page for the phone is off");
+    if (m_tailscale.Now().isShared || m_tailscale.IsChanging()) return Json::object();
+    m_isGiven = true;
+    Keep();
+    m_tailscale.Share(host, Ports(), true);
+    return Json::object();
+}
+
+void Phone::Keep() {
+    std::error_code failed;
+    std::filesystem::create_directories(m_kept.parent_path(), failed);
+    if (const std::string problem = WriteWhole(m_kept, Json{{"isGiven", m_isGiven}, {"port", m_lastHere}}.dump() + "\n"); !problem.empty()) m_problem = problem;
 }
 
 std::optional<Json> Phone::Forget(HostBase&, HostCall& call) {
@@ -161,25 +184,29 @@ void Phone::Listen(HostBase& host) {
     const auto port = static_cast<unsigned short>(host.Setting("phone.port"));
     const bool isOn = host.Setting("phone.enabled") != 0;
     // Tailscale would go on giving a port at which nobody answers, or another program one day.
-    if (m_door.Port() && (!isOn || m_port != port) && m_tailscale.Now().isShared && !m_tailscale.IsChanging()) m_tailscale.Share(host, m_door.Port(), false);
+    if (m_door.Port() && (!isOn || m_port != port) && m_tailscale.Now().isShared && !m_tailscale.IsChanging()) m_tailscale.Share(host, Ports(), false);
     if (!isOn) return m_door.Close(), m_problem.clear(), void(m_nextTry = 0);
     if (m_door.Port() && m_port == port) return;
     if (m_port == port && SteadySeconds() < m_nextTry) return;
     m_port = port, m_nextTry = SteadySeconds() + kTriesAgain;
-    const bool isOpen = m_door.Open(port, [inbox = m_inbox, &host](std::shared_ptr<PhoneRequest> request) {
+    const PhoneDoor::Take take = [inbox = m_inbox, &host](std::shared_ptr<PhoneRequest> request) {
         {
             const std::scoped_lock lock(inbox->mutex);
             inbox->requests.push_back(std::move(request));
         }
         host.Wake();
-    });
-    m_problem = isOpen ? "" : std::format("Another program has the port {}. Choose another one in the settings", port);
+    };
+    // Another program can have the port, and Windows keeps whole ranges for its containers. Then any free one will do: the address in
+    // the network of the person stays the same.
+    const bool isOpen = m_door.Open(port, take) || (m_lastHere && m_door.Open(m_lastHere, take)) || m_door.Open(0, take);
+    m_problem = isOpen ? "" : "Windows gives the page no port of this computer";
+    if (isOpen && std::exchange(m_lastHere, m_door.Port()) != m_door.Port()) Keep();
     m_tailscale.Look();
 }
 
 void Phone::Update(HostBase& host) {
     Listen(host);
-    m_tailscale.Update(host, m_door.Port());
+    m_tailscale.Update(host, Ports(), m_isGiven);
     std::vector<std::shared_ptr<PhoneRequest>> arrived;
     {
         const std::scoped_lock lock(m_inbox->mutex);

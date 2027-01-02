@@ -13,6 +13,7 @@ class App;
 class PhoneLink {
 public:
     void Show() { m_opens = true; }
+    static void TurnOn();
     /// Over the window, in every frame.
     void Draw(App& app);
     /// If this is the number of the last press. It is used up then.
@@ -37,7 +38,7 @@ private:
     void Press(App& app, const char* method, Json parameters);
     void DrawOff();
     void DrawAddress(App& app, const Json& net);
-    void DrawCode(App& app, const std::string& address, bool canPair);
+    void DrawCode(App& app, const std::string& address, bool isShared);
     void DrawAsks(App& app, const Json& asks);
     void DrawDevices(App& app, const Json& devices);
 
