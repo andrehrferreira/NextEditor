@@ -10,6 +10,7 @@ import unittest
 
 from editor import (
     ROOT,  # it also drops the variables of git, which the hook of a push has
+    remove,
 )
 
 LAUNCHER = ROOT / ".claude/hooks/rulebook-hook-main.js"
@@ -28,9 +29,8 @@ class SettingsTest(unittest.TestCase):
 @unittest.skipUnless(NODE, "Node is not on this computer")
 class LauncherTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir=ROOT / "zig-out")
-        self.addCleanup(folder.cleanup)
-        self.place = Path(folder.name)
+        self.place = Path(tempfile.mkdtemp(dir=ROOT / "zig-out"))
+        self.addCleanup(remove, self.place)  # Windows holds the copy of Node for a moment after its end
         # A copy of Node, or the rulebook beside the real one would be found first.
         self.node = self.place / "node" / Path(NODE).name
         self.node.parent.mkdir()

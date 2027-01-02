@@ -172,7 +172,7 @@ bool Team::TakeWay(const std::string& kind, const std::string& pc, const Json& l
     m_store.kept.seen[pc] = Now();
     SayTo(pc, {{"say", "hello"}, {"build", m_build}, {"number", m_store.Changes().size()}});
     SayCode(pc);
-    m_meeting.SetOn(pc), m_lender.SetOn(pc), m_borrower.SetOn(pc);
+    m_meeting.SetOn(pc), m_lender.SetOn(pc), m_borrower.SetOn(pc), m_serving.SetOn(pc);
     return isFirst;
 }
 

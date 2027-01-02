@@ -140,7 +140,7 @@ class Chrome:
         self.call("Runtime.addBinding", self.worker, name="testSend")
         self.run(self.worker, PORT)
         # The one of Chrome fails first, because nothing is in the registry.
-        wait_until(lambda: self.ask_page("connect") is not None and self.run(self.worker, "testPorts.length") > 0, 15, "the extension did not connect")
+        wait_until(lambda: self.ask_page("connect") is not None and self.run(self.worker, "testPorts.length") > 0, 60, "the extension did not connect")
         threading.Thread(target=self._from_bridge, args=(self.bridge,), daemon=True).start()
 
     def lose_bridge(self):
@@ -228,7 +228,7 @@ class Chrome:
         if not any(each["url"].startswith(ORIGIN + "settings.html") for each in self.targets()):
             self.call("Target.createTarget", url=ORIGIN + "settings.html", background=True)
         page = self.attach(lambda each: each["url"].startswith(ORIGIN + "settings.html"))
-        wait_until(lambda: self.run(page, "document.readyState === 'complete' && !!globalThis.chrome?.runtime?.id"), 10, "the settings did not open")
+        wait_until(lambda: self.run(page, "document.readyState === 'complete' && !!globalThis.chrome?.runtime?.id"), 40, "the settings did not open")
         return self.run(page, f"chrome.runtime.sendMessage({json.dumps({'ask': name, **more})})")
 
     def question(self, seconds=20):

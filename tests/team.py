@@ -125,10 +125,19 @@ class Pc:
         self.store, self.room = test.place / name / "store", test.place / name / "link"
         self.room.mkdir(parents=True)
         self.process = self.page = None
+        self.open_window()
+
+    def open_window(self):
+        """The program that stands for the window of the editor. It is a new one after the last was closed."""
         self.window = subprocess.Popen([sys.executable, "-B", str(WINDOW)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", creationflags=HIDE)
         for close in (self.window.stdout.close, self.window.stdin.close, self.window.wait, self.window.kill):
-            test.addCleanup(close)
-        test.assertEqual(self.window.stdout.readline().strip(), "ready")
+            self.test.addCleanup(close)
+        self.test.assertEqual(self.window.stdout.readline().strip(), "ready")
+
+    def close_window(self):
+        self.page.disconnect()
+        self.window.kill()
+        self.window.wait()
 
     def start(self, *extra, on=True):
         line = [str(HOST), "--store", str(self.store), "--editor", str(PROGRAM), "--owner", str(os.getpid()), "--hidden", *ON, *(("--set", "team.enabled=true") if on else ()), "--nextlink", str(self.link), *extra]
