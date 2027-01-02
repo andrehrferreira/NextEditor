@@ -62,7 +62,6 @@ const char* NameOf(HostRole role) {
     switch (role) {
     case HostRole::Window: return "window";
     case HostRole::Bar: return "bar";
-    case HostRole::Voice: return "voice";
     case HostRole::Assistant: return "assistant";
     case HostRole::Agent: break;
     }

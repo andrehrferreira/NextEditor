@@ -2,8 +2,8 @@
 #include "nexthost/services/project_files.h"
 #include "nexthost/services/replies.h"
 #include "nexthost/services/services.h"
+#include "nexthost/services/work_checks.h"
 #include "platform/files.h"
-#include "platform/secrets.h"
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -17,12 +17,8 @@ namespace {
 
 /// Seconds that a session waits before it gets the name of the job.
 constexpr double kLongestWait = 60;
-constexpr int kMostImages = 10;
-/// Of a sound, as ElevenLabs takes it.
-constexpr double kShortestSound = 0.5, kLongestSound = 30;
 /// Jobs at the same time, of all the sessions.
 constexpr long long kMostJobs = 10;
-constexpr size_t kMostQuestions = 50, kMostOptions = 50, kFewestLevels = 2, kMostLevels = 10, kMostFiles = 20;
 /// Bytes of an answer that a session gets: about 3 thousand tokens, which it reads again with each of its steps.
 constexpr size_t kLongestAnswer = 12 << 10;
 constexpr HostRoles kSessions = kPersonRoles | HostRole::Assistant | HostRole::Agent;
@@ -35,18 +31,8 @@ double Steady() { return std::chrono::duration<double>(std::chrono::steady_clock
 
 const char* StateOf(const Job& job) { return job.question ? "asking" : job.state == Job::State::Working ? "working" : job.state == Job::State::Done ? "done" : "failed"; }
 
-/// The most letters that every service of a kind takes, or nearly every one. A service says itself when it wants less.
-size_t LongestPrompt(Kind kind) { return kind == Kind::Image ? 32000 : kind == Kind::Model3d ? 800 : 10000; }
-
-/// "1024x1024", or nothing.
-bool IsSize(const std::string& size) {
-    const size_t middle = size.find('x');
-    const auto isNumber = [](std::string_view part) { return !part.empty() && part.size() <= 4 && std::ranges::all_of(part, [](char letter) { return letter >= '0' && letter <= '9'; }); };
-    return size.empty() || (middle != std::string::npos && isNumber(std::string_view(size).substr(0, middle)) && isNumber(std::string_view(size).substr(middle + 1)));
-}
-
 /// A job for the session that asked. One that failed is thrown.
-Json ToJson(const std::vector<Service>& services, const Job& job) {
+Json ToJson(const ServiceList& services, const Job& job) {
     if (job.state == Job::State::Failed) {
         std::string files;
         for (const std::string& file : job.files) files += (files.empty() ? "" : ", ") + file;
@@ -107,14 +93,7 @@ std::optional<Json> Services::Make(HostBase& host, HostCall& call, Kind kind) {
     if (!call.notes.contains("id")) {
         Work work{.kind = kind, .prompt = call.Get<std::string>(kind == Kind::Speech ? "text" : "prompt", ""), .size = call.Get<std::string>("size", ""), .voice = call.Get<std::string>("voice", ""), .seconds = call.Get<double>("seconds", 0)};
         Job job{.from = call.Get<std::vector<std::string>>("from", {}), .count = call.Get<int>("count", 1), .to = call.Get<std::string>("to", ""), .session = call.from.session, .asked = call.Get<std::string>("service", "")};
-        const bool isFromPictures = kind == Kind::Model3d && !job.from.empty();
-        if (isFromPictures && !work.prompt.empty()) throw std::runtime_error("Give a prompt or pictures, not both: from pictures the services take no text");
-        if (!isFromPictures && work.prompt.empty()) throw std::runtime_error(std::format("The {} is empty", kind == Kind::Speech ? "text" : "prompt"));
-        if (work.prompt.size() > LongestPrompt(kind)) throw std::runtime_error(std::format("The {} is longer than {} bytes", kind == Kind::Speech ? "text" : "prompt", LongestPrompt(kind)));
-        if (!IsSize(work.size)) throw std::runtime_error("The size has to be as 1024x1024");
-        if (!work.voice.empty() && !IsPlainName(work.voice)) throw std::runtime_error("The voice is its id at the service, only letters and digits");
-        if (work.seconds != 0 && !(work.seconds >= kShortestSound && work.seconds <= kLongestSound)) throw std::runtime_error(std::format("The seconds go from {} to {}", kShortestSound, kLongestSound));
-        if (job.count < 1 || job.count > kMostImages) throw std::runtime_error(std::format("The count goes from 1 to {}", kMostImages));
+        CheckMaking(work, job.from.size(), job.count);
         CheckRoom();
         job.project = TrustedProject(host.Store("").parent_path().parent_path(), call.from.folder);
         CheckPlaces(job.project, kind, job.to, job.count);
@@ -131,20 +110,10 @@ std::optional<Json> Services::AskFor(HostBase& host, HostCall& call, Kind kind) 
         const auto list = [&](const char* name) { return call.Get<std::vector<std::string>>(name, {}); };
         Work work{.kind = kind, .prompt = call.Get<std::string>(kind == Kind::Chat ? "question" : "about", ""), .questions = list("questions"), .options = list("options"), .levels = list("levels")};
         Job job{.from = list("files"), .count = kind == Kind::Chat ? 1 : static_cast<int>(work.questions.size()), .session = call.from.session, .asked = call.Get<std::string>("service", "")};
-        if (kind == Kind::Chat ? work.prompt.empty() : work.questions.empty() || std::ranges::contains(work.questions, "")) throw std::runtime_error("The question is empty");
-        if (work.questions.size() > kMostQuestions) throw std::runtime_error(std::format("At most {} questions in one call", kMostQuestions));
-        if (!work.options.empty() && !work.levels.empty()) throw std::runtime_error("Give options or levels, not both");
-        if (work.options.size() == 1 || work.options.size() > kMostOptions) throw std::runtime_error(std::format("The options are 2 to {}", kMostOptions));
-        if (!work.levels.empty() && (work.levels.size() < kFewestLevels || work.levels.size() > kMostLevels)) throw std::runtime_error(std::format("The levels are {} to {}", kFewestLevels, kMostLevels));
-        if (job.from.size() > kMostFiles) throw std::runtime_error(std::format("At most {} files in one call", kMostFiles));
-        std::string words = work.prompt;
-        for (const std::vector<std::string>* each : {&work.questions, &work.options, &work.levels})
-            for (const std::string& text : *each) words += "\n" + text;
-        if (words.size() > kMostText) throw std::runtime_error(std::format("The text is longer than {} KB", kMostText >> 10));
-        if (HasKey(words)) throw std::runtime_error("The text has something in it that looks like a key, and those never go to a service");
+        const size_t words = CheckAsking(work, job.from.size());
         CheckRoom();
         job.project = TrustedProject(host.Store("").parent_path().parent_path(), call.from.folder);
-        work.files = ReadTexts(job.project, job.from, kMostText - words.size());
+        work.files = ReadTexts(job.project, job.from, kMostText - words);
         job.work = std::make_shared<const Work>(std::move(work));
         call.notes["id"] = m_jobs->Add(std::move(job)).id;
     }
@@ -180,7 +149,9 @@ Json Services::Standings(bool isForSession) const {
             const Service& service = *Find(m_services, id);
             const Standing standing = m_choices.Of(service, words.kind, IsSetUp(service), now);
             if (isForSession && standing == Standing::NotSetUp) continue;
-            Json each = {{"service", id}, {"name", service.name}, {"state", NameOf(standing)}};
+            const std::string why = standing == Standing::Ready && !service.lender.empty() ? m_teamKeys.WhyNot(service, words.kind) : "";
+            Json each = {{"service", id}, {"name", service.name}, {"state", why.empty() ? NameOf(standing) : "not ready"}};
+            if (!why.empty()) each["why"] = why;
             if (const std::optional<Mark> mark = m_choices.MarkOf(id, now); mark && standing != Standing::Ready) each["since"] = mark->since, each["until"] = mark->until;
             if (service.AsksFirst()) each["asksFirst"] = true;
             list.push_back(std::move(each));
@@ -242,7 +213,7 @@ std::vector<HostOperation> Services::Tools() {
         {"job", "How something is that a service makes, such as a picture. Waits up to a minute for its end. Without an id: all that was asked for in this project in the last hour, also before the editor ended.",
          R"({"id": {"type": "string"}, "seconds": {"type": "number", "description": "How long to wait, 60 by default and at most"}})", {}, RemoteEffect::Reads, kPaying,
          [this](HostBase&, HostCall& call) { return WaitForJob(call); }},
-        {"services", "The AI services of the person for each kind of work, in their order, and how each one is: ready, no credit, no key, off or not here yet. Never a key.", "{}", {}, RemoteEffect::Reads, kSessions,
+        {"services", "The AI services of the person for each kind of work, in their order, and how each one is: ready, not ready and why, no credit, no key, off or not here yet. One that a colleague lends has their name. Never a key.", "{}", {}, RemoteEffect::Reads, kSessions,
          [this](HostBase&, HostCall&) -> std::optional<Json> { return Standings(true); }},
     };
 }
@@ -253,9 +224,11 @@ Json Services::Board() const {
     Json kinds = Json::array(), jobs = Json::array(), more = Json::object();
     for (const KindWords& words : Kinds()) kinds.push_back({{"id", words.id}, {"title", words.title}, {"unit", words.kind == Kind::Chat ? "tokens" : words.kind == Kind::Judge ? "decisions" : words.many}});
     for (const Service& service : m_services) {
+        if (service.kinds.empty()) continue; // it is lent no more, and only a job can be at it
         Json& each = more[service.id] = {{"isOn", m_choices.IsOn(service.id)}, {"isBuilt", service.begin || service.isOwn}, {"isOwn", service.isOwn}, {"isOfTeam", service.isOfTeam}, {"hasKey", IsSetUp(service)}, {"isKeyOptional", service.isKeyOptional}, {"models", Json::object()}};
         if (const auto left = m_left.find(service.id); left != m_left.end() && left->second.credit && m_keys.Has(service.id)) each["credit"] = left->second.credit->words;
         if (!service.isOwn) each["limits"] = m_used["limits"].value(service.id, Json::object()), each["tellsDollars"] = service.tellsDollars;
+        if (!service.lender.empty()) each["lent"] = m_teamKeys.StateOf(service);
         for (const Kind kind : service.ready) each["models"][WordsOf(kind).id] = m_choices.ModelOf(service, kind);
     }
     for (const auto& job : m_jobs->All()) {

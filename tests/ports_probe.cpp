@@ -20,13 +20,14 @@ void Tell(const Json& event) {
     std::fflush(stdout);
 }
 
-Json Now(ContainerPorts& ports, const std::set<std::string>& runs) {
+/// `news` was taken before the list, as the window does.
+Json Now(ContainerPorts& ports, const std::set<std::string>& runs, const std::vector<unsigned short>& news) {
     constexpr const char* kEnds[] = {"none", "ending", "ended", "left"};
     Json list = Json::object(), ends = Json::object();
     for (const ContainerPort& each : ports.List())
         list[std::to_string(each.inside)] = {{"here", each.here}, {"label", each.label}, {"isInside", each.isInside}, {"isOfFile", each.isOfFile}, {"problem", each.problem}};
     for (const std::string& run : runs) ends[run] = kEnds[static_cast<int>(ports.EndOf(run))];
-    return {{"isReady", ports.IsReady()}, {"isOver", ports.IsOver()}, {"problem", ports.Problem()}, {"ports", list}, {"news", ports.TakeNews()}, {"runs", ends}};
+    return {{"isReady", ports.IsReady()}, {"isOver", ports.IsOver()}, {"problem", ports.Problem()}, {"ports", list}, {"news", news}, {"runs", ends}};
 }
 
 } // namespace
@@ -44,11 +45,15 @@ int main(int count, char** words) {
     auto ports = std::make_unique<ContainerPorts>();
     ports->Start({.docker = PathFrom(words[1]), .context = count > 5 ? words[5] : "", .container = words[2], .programs = PathFrom(words[3])}, rules);
     std::thread teller([&] {
-        for (unsigned long long told = 0; !isOver; std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+        bool hadNews = false; // without a rest until then: news that came before their port would be there for less than a millisecond
+        for (unsigned long long told = 0; !isOver; std::this_thread::sleep_for(std::chrono::milliseconds(hadNews ? 5 : 0))) {
             const std::scoped_lock lock(mutex);
-            if (!ports || ports->Changes() == told) continue;
+            if (!ports) continue;
+            const std::vector<unsigned short> news = ports->TakeNews();
+            if (news.empty() && ports->Changes() == told) continue;
+            hadNews |= !news.empty();
             told = ports->Changes();
-            Tell(Now(*ports, runs));
+            Tell(Now(*ports, runs, news));
         }
     });
     for (std::string line, word, name; std::getline(std::cin, line);) {

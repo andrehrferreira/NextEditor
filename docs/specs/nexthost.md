@@ -1,6 +1,6 @@
 # The host: one process for all the windows
 
-Built in part: the base (the pipe, its messages, its life and `replace`), the first AI services and the keepers. Of the [assistant](assistant.md) the bar is built. Its talk and its voice are not, so `take_order` is not either. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
+Built in part: the base (the pipe, its messages, its life and `replace`), the first AI services and the keepers. Of the [assistant](assistant.md) the bar, its talk and its voice are built, and `take_order`. The reasons are in [0007](../decisions/0007-one-host-for-the-user.md).
 
 ## Goal
 
@@ -44,11 +44,10 @@ The host takes who asks from Windows (process of the pipe, and its program), and
 | Role | Who | May |
 |------|-----|-----|
 | `window`, `bar` | `nexteditor.exe` of a build that the host knows, not hidden and not played by steps | Everything |
-| `voice` | `nextvoice.exe` that the host started | Tell what was heard |
 | `assistant` | The Claude Code that the host started for the talk, and its MCP server (`nexteditor_mcp.py --host-only`) | The tools of the assistant, `windows` and `services`. Nothing that spends money |
 | `agent` | Any other program of the user | The tools of the services, and `status` |
 
-Only a `bar` and the `voice` bring words of the person, and only a `bar` or a `window` answers a question, confirms or touches a key. The page of the [phone](phone.md) does both too, through the part of the host that looks at who it is. `window_input` is refused for the bar, as it is for the panel of the agent.
+Only a `bar` brings words of the person over the pipe. What the voice heard does not come over it: the host starts `nextvoice.exe` itself and reads its output, so no other program can speak for the person. Only a `bar` or a `window` answers a question, confirms or touches a key. The page of the [phone](phone.md) brings words and answers too, through the part of the host that looks at who it is. `window_input` is refused for the bar, as it is for the panel of the agent.
 
 ## Pipe
 
@@ -66,11 +65,11 @@ Only a `bar` and the `voice` bring words of the person, and only a `bar` or a `w
 
 | Operation | Who | Parameters → answer |
 |-----------|-----|---------------------|
-| `hello` | window, bar, voice | `{"build": "20261227-1812", "protocol": 1, "folder": "C:/Work/Game", "project": "Game"}` → `{"protocol": 1, "build": "20261227-1700", "isOlder": true}` |
+| `hello` | window, bar | `{"build": "20261227-1812", "protocol": 1, "folder": "C:/Work/Game", "project": "Game"}` → `{"protocol": 1, "build": "20261227-1700", "isOlder": true}` |
 | `report` | window | The whole state of the window, sent when it changes and at most once a second. See below → `{}` |
 | `bye` | window | `{"why": "closed"}`, or `restart`, `update`. A window that ends without it crashed → `{}` |
 | `windows` | all | `{}` → `{"windows": [...]}`, each one as its last `report` |
-| `events` | window, bar, voice, assistant | `{"after": 41, "seconds": 30}` → `{"last": 43, "events": [...]}`. It answers at once when there is something, and otherwise waits. Nobody polls |
+| `events` | window, bar, assistant | `{"after": 41, "seconds": 30}` → `{"last": 43, "events": [...]}`. It answers at once when there is something, and otherwise waits. Nobody polls |
 | `describe` | all | `{}` → the operations that this role may use as tools, in the form of `nexteditor --operations` |
 | `replace` | window | `{"program": "C:/…/nexthost.exe"}` → `{}` |
 
@@ -118,7 +117,6 @@ An event:
 | `account.limit` | A state goes to "stopped at the limit of the account" |
 | `job.ended`, `job.failed`, `service.changed`, `service.empty` | From the services |
 | `ci.failed`, `ci.passed` | The runs of GitHub after a push ended, while the assistant watches them. `text` has the names of those that failed |
-| `order.waits`, `order.sent`, `reply`, `say`, `voice` | From the assistant |
 
 An unknown kind is ignored, so a new one needs no new protocol.
 
@@ -225,7 +223,7 @@ A terminal (`PseudoConsole` in the keeper, `KeptTerminal` in the window, with it
 - Without a window a terminal takes input until the end, because a shell has no answer to end after. It is ended after twice `keep.hours`, and leaves the same mark.
 - The program and its children end with the keeper. No ceiling holds them, as in the terminals of today. At most 64 MB of input wait for a program that does not read, and more is refused.
 
-The terminals of the panel, with `keep.programs` on (`ShellConsole`, `src/terminal/draw_terminal.cpp`):
+The terminals of the panel, with `keep.programs` on (`ShellConsole`, `src/terminal/shells.cpp`):
 
 - The session of the folder names the keeper of each terminal, with the process and the start of the window. A restart and a new build let go of them (`EndTerminals`), but only when the file was written. The person closes the terminal or the window: its program ends.
 - The next window begins with an empty screen of the size of then, reads what the keeper has, gives no answers to it, and then tells the size, always, so that a program of the whole screen draws itself again. Until that, the session keeps the lines of before.

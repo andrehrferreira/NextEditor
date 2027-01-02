@@ -193,7 +193,7 @@ void TeamPage::DrawKnocking(App& app, const Json& board) {
 }
 
 void TeamPage::DrawMember(App& app, const Json& board) {
-    const Json can = board["can"], people = board["people"];
+    const Json &can = board["can"], &people = board["people"];
     size_t on = 0, all = 0;
     std::string rows;
     for (const Json& knock : board["knocks"]) rows += knock["knock"].get<std::string>() + " ";

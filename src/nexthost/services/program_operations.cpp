@@ -1,8 +1,8 @@
 #include "nexthost/services/press.h"
 #include "nexthost/services/project_files.h"
 #include "nexthost/services/services.h"
+#include "nexthost/services/work_checks.h"
 #include "platform/files.h"
-#include "platform/secrets.h"
 #include <algorithm>
 #include <format>
 #include <stdexcept>
@@ -20,8 +20,8 @@ std::string Services::ServiceFor(const std::string& model) const {
     if (model == "auto") return {};
     std::string names;
     for (const Service& service : m_services) {
-        if (!service.begin || !service.Can(Kind::Chat)) continue;
-        if (model == service.id || model == m_choices.ModelOf(service, Kind::Chat)) return service.id;
+        if ((!service.begin && service.lender.empty()) || !service.Can(Kind::Chat)) continue;
+        if (model == service.id || (!model.empty() && model == m_choices.ModelOf(service, Kind::Chat))) return service.id;
         names += std::string(", ") + service.id;
     }
     throw std::runtime_error(std::format("The person chooses the models. Write \"auto\" as the model, or the name of a service: {}", names.substr(std::min<size_t>(2, names.size()))));
@@ -36,8 +36,7 @@ void Services::TakeProgram(HostBase& host, const std::shared_ptr<ProgramRequest>
         Work work{.kind = Kind::Chat, .messages = asked.messages, .mostWritten = asked.mostWritten};
         std::string words;
         for (const Work::Message& message : work.messages) words += message.text + "\n";
-        if (words.size() > kMostText) throw std::runtime_error(std::format("The text is longer than {} KB", kMostText >> 10));
-        if (HasKey(words)) throw std::runtime_error("The text has something in it that looks like a key, and those never go to a service");
+        CheckWords(words);
         Job job{.asked = ServiceFor(asked.model), .isOfProgram = true};
         status = 403;
         job.project = TrustedProject(host.Store("").parent_path().parent_path(), asked.project);

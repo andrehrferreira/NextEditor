@@ -50,13 +50,14 @@ void Copy(wchar_t (&to)[N], const std::string& text) {
     to[std::max(size, 0)] = 0; // only sentences of this file and the keys come here, which fit
 }
 
-/// The icon of the program, with a red disc and the number when something waits.
-HICON Draw(int waiting) {
+/// The icon of the program, with a red disc and the number when something waits, and at the top the dot of the microphone when it has
+/// a colour, which is as ImGui has them.
+HICON Draw(int waiting, unsigned tint) {
     HICON plain = nullptr;
     wchar_t program[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, program, MAX_PATH);
     ExtractIconExW(program, 0, &plain, nullptr, 1);
-    if (!waiting || !plain) return plain;
+    if ((!waiting && !tint) || !plain) return plain;
     BITMAPINFO form{};
     BITMAPINFOHEADER& size = form.bmiHeader; // from the top, without compression
     size.biSize = sizeof size, size.biWidth = kSize, size.biHeight = -kSize, size.biPlanes = 1, size.biBitCount = 32;
@@ -68,26 +69,34 @@ HICON Draw(int waiting) {
     DrawIconEx(canvas, 0, 0, plain, kSize, kSize, 0, nullptr, DI_NORMAL);
     GdiFlush();
     auto* pixels = static_cast<DWORD*>(bits);
-    constexpr int kLeft = 8, kRadius = 12; // a disc from there to the corner at the bottom right
-    const auto isInside = [](int x, int y) { return (2 * x - 2 * (kLeft + kRadius) + 1) * (2 * x - 2 * (kLeft + kRadius) + 1) + (2 * y - 2 * (kLeft + kRadius) + 1) * (2 * y - 2 * (kLeft + kRadius) + 1) <= 4 * kRadius * kRadius; };
-    const auto each = [&](const auto& change) {
+    /// Changes each point of a disc that begins so far from the left and from the top.
+    const auto disc = [&](int from, int radius, const auto& change) {
+        const auto apart = [&](int at) { return (2 * (at - from - radius) + 1) * (2 * (at - from - radius) + 1); };
         for (int y = 0; y < kSize; ++y)
             for (int x = 0; x < kSize; ++x)
-                if (isInside(x, y)) change(pixels[y * kSize + x]);
+                if (apart(x) + apart(y) <= 4 * radius * radius) change(pixels[y * kSize + x]);
     };
-    each([](DWORD& pixel) { pixel = 0xFFB3261E; });
-    LOGFONTW letters{};
-    letters.lfHeight = waiting > 9 ? -16 : -21, letters.lfWeight = FW_BOLD, letters.lfQuality = ANTIALIASED_QUALITY;
-    Copy(letters.lfFaceName, "Segoe UI");
-    const HFONT font = CreateFontIndirectW(&letters);
-    const HGDIOBJ fontBefore = SelectObject(canvas, font);
-    SetBkMode(canvas, TRANSPARENT), SetTextColor(canvas, RGB(255, 255, 255));
-    RECT place{kLeft - 2, kLeft - 1, kSize + 2, kSize};
-    const std::wstring number = waiting > 9 ? L"9+" : std::to_wstring(waiting);
-    DrawTextW(canvas, number.c_str(), -1, &place, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
-    GdiFlush();
-    each([](DWORD& pixel) { pixel |= 0xFF000000; }); // letters of Windows leave no opacity
-    SelectObject(canvas, fontBefore), DeleteObject(font);
+    if (waiting) {
+        constexpr int kLeft = 8, kRadius = 12; // from there to the corner at the bottom right
+        disc(kLeft, kRadius, [](DWORD& pixel) { pixel = 0xFFB3261E; });
+        LOGFONTW letters{};
+        letters.lfHeight = waiting > 9 ? -16 : -21, letters.lfWeight = FW_BOLD, letters.lfQuality = ANTIALIASED_QUALITY;
+        Copy(letters.lfFaceName, "Segoe UI");
+        const HFONT font = CreateFontIndirectW(&letters);
+        const HGDIOBJ fontBefore = SelectObject(canvas, font);
+        SetBkMode(canvas, TRANSPARENT), SetTextColor(canvas, RGB(255, 255, 255));
+        RECT place{kLeft - 2, kLeft - 1, kSize + 2, kSize};
+        const std::wstring number = waiting > 9 ? L"9+" : std::to_wstring(waiting);
+        DrawTextW(canvas, number.c_str(), -1, &place, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+        GdiFlush();
+        disc(kLeft, kRadius, [](DWORD& pixel) { pixel |= 0xFF000000; }); // letters of Windows leave no opacity
+        SelectObject(canvas, fontBefore), DeleteObject(font);
+    }
+    if (tint) {
+        const DWORD color = 0xFF000000 | (tint & 0xFF) << 16 | (tint & 0xFF00) | (tint >> 16 & 0xFF);
+        disc(0, 7, [](DWORD& pixel) { pixel = 0xFF1E1E1E; }); // an edge, so that it can be seen on any icon
+        disc(1, 6, [color](DWORD& pixel) { pixel = color; });
+    }
     SelectObject(canvas, before);
     const HBITMAP mask = CreateBitmap(kSize, kSize, 1, 1, nullptr);
     ICONINFO parts{.fIcon = TRUE, .xHotspot = 0, .yHotspot = 0, .hbmMask = mask, .hbmColor = picture};
@@ -109,6 +118,13 @@ struct BarCall::State {
     std::string name;
     int id = 1;
     std::string problem;
+    /// The keys that mute, while they work, and why they do not.
+    std::string muteName, muteProblem;
+    std::string word;
+    unsigned tint = 0;
+    bool canMute = false;
+    /// What the person reads of both.
+    std::string told;
     int waiting = 0;
     bool isThere = false;
 
@@ -129,20 +145,40 @@ struct BarCall::State {
         keys.reset(), name.clear();
     }
 
+    /// The keys of the bar with Shift, as they are now.
+    void RegisterMute() {
+        const size_t last = name.rfind('+');
+        const std::string wants = canMute && keys && !(keys->with & MOD_SHIFT) ? name.substr(0, last + 1) + "Shift+" + name.substr(name.find_first_not_of(' ', last + 1)) : "";
+        if (muteProblem.empty() && wants == muteName) return;
+        if (!muteName.empty() && !check) UnregisterHotKey(window, kMuteKeys);
+        muteName.clear(), muteProblem.clear();
+        if (!wants.empty() && (check ? std::ranges::contains(check->taken, wants) : !RegisterHotKey(window, kMuteKeys, keys->with | MOD_SHIFT | MOD_NOREPEAT, keys->key))) muteProblem = std::format("Another program has {} already, so these keys do not mute the voice", wants);
+        else muteName = wants;
+        Note({{"did", "mute_keys"}, {"keys", muteName}, {"problem", muteProblem}});
+    }
+
+    /// True when the person reads another problem than before.
+    bool Tell() {
+        std::string now = problem.empty() ? muteProblem : problem;
+        return std::exchange(told, now) != now;
+    }
+
     std::string Text() const {
         const std::string how = name.empty() ? "" : std::format(" ({})", name);
-        return waiting ? std::format("NextEditor, assistant{}: {} new", how, waiting) : "NextEditor, assistant" + how;
+        std::string text = waiting ? std::format("NextEditor, assistant{}: {} new", how, waiting) : "NextEditor, assistant" + how;
+        if (word.empty()) return text;
+        return std::format("{}\n{}{}", text, word, muteName.empty() ? "" : std::format(" ({})", muteName));
     }
 
     /// `news` comes as a notice of Windows.
     void Show(const std::string& news = {}) {
         if (!window) return;
-        if (check) return Note({{"did", "icon"}, {"waiting", waiting}, {"text", Text()}, {"news", news}});
+        if (check) return Note({{"did", "icon"}, {"waiting", waiting}, {"text", Text()}, {"tint", tint}, {"news", news}});
         NOTIFYICONDATAW icon{};
         icon.cbSize = sizeof icon, icon.hWnd = window, icon.uID = kIcon;
         icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | (news.empty() ? 0 : NIF_INFO);
         icon.uCallbackMessage = kFromIcon, icon.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME;
-        icon.hIcon = Draw(waiting);
+        icon.hIcon = Draw(waiting, tint);
         Copy(icon.szTip, Text()), Copy(icon.szInfo, news), Copy(icon.szInfoTitle, news.empty() ? "" : "NextEditor, assistant");
         isThere = Shell_NotifyIconW(isThere ? NIM_MODIFY : NIM_ADD, &icon) != FALSE;
         if (icon.hIcon) DestroyIcon(icon.hIcon);
@@ -160,6 +196,7 @@ void BarCall::Open(void* window, const Check* check) {
 
 void BarCall::Close() {
     State& state = *m_state;
+    state.canMute = false, state.RegisterMute();
     state.Unregister();
     NOTIFYICONDATAW icon{};
     icon.cbSize = sizeof icon, icon.hWnd = state.window, icon.uID = kIcon;
@@ -171,7 +208,7 @@ bool BarCall::SetKeys(const std::string& keys) {
     State& state = *m_state;
     if (state.wanted == keys) return false;
     state.wanted = keys;
-    const std::string before = std::exchange(state.problem, "");
+    state.problem.clear();
     const std::optional<Keys> now = KeysFrom(keys);
     if (keys.find_first_not_of(' ') == std::string::npos) state.Unregister();
     else if (!now) state.problem = std::format("\"{}\" are no keys for the assistant. Write them as Ctrl+Alt+J", keys.substr(0, 30));
@@ -179,11 +216,21 @@ bool BarCall::SetKeys(const std::string& keys) {
     else if (!state.Register(*now, keys)) state.problem = std::format("Another program has {} already. Choose other keys in the settings of the assistant", keys);
     if (!state.problem.empty() && state.keys) state.problem += std::format(". {} goes on", state.name);
     state.Note({{"did", "keys"}, {"keys", state.name}, {"problem", state.problem}});
+    state.RegisterMute();
     state.Show(state.problem);
-    return state.problem != before;
+    return state.Tell();
 }
 
-const std::string& BarCall::Problem() const { return m_state->problem; }
+bool BarCall::SetMicrophone(const std::string& word, unsigned tint, bool canMute) {
+    State& state = *m_state;
+    if (state.word == word && state.tint == tint && state.canMute == canMute) return false;
+    state.word = word, state.tint = tint;
+    if (std::exchange(state.canMute, canMute) != canMute) state.RegisterMute();
+    state.Show();
+    return state.Tell();
+}
+
+const std::string& BarCall::Problem() const { return m_state->told; }
 
 void BarCall::SetWaiting(int waiting) {
     if (std::exchange(m_state->waiting, waiting) != waiting) m_state->Show();

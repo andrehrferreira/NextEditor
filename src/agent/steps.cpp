@@ -1,6 +1,7 @@
 #include "agent/steps.h"
 #include "agent/accounts.h"
 #include "agent/lessons.h"
+#include "platform/file_hash.h"
 #include "platform/files.h"
 #include "platform/process.h"
 #include "remote/keepers.h"
@@ -281,23 +282,6 @@ std::string PartUnder(const std::string& text, std::string_view heading) {
 }
 
 // ─── Marks and days ─────────────────────────────────────────────────────────
-
-std::string HashOfFile(const fs::path& file) {
-    std::ifstream stream(file, std::ios::binary);
-    if (!stream) return {};
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0) != 0) return {};
-    std::vector<char> room(1024 * 1024);
-    bool isGood = true;
-    while (isGood && stream) {
-        stream.read(room.data(), static_cast<std::streamsize>(room.size()));
-        if (stream.gcount() > 0) isGood = BCryptHashData(hash, reinterpret_cast<unsigned char*>(room.data()), static_cast<ULONG>(stream.gcount()), 0) == 0;
-    }
-    std::array<unsigned char, 32> result{};
-    isGood = isGood && stream.eof() && BCryptFinishHash(hash, result.data(), static_cast<ULONG>(result.size()), 0) == 0;
-    BCryptDestroyHash(hash);
-    return isGood ? HexOf(result) : "";
-}
 
 std::string HashOfText(std::string_view text) {
     std::array<unsigned char, 32> hash{};

@@ -30,6 +30,12 @@ double Number(const Json& json, const char* name, double most) {
     return found != json.end() && found->is_number() ? std::clamp(found->get<double>(), 0.0, most) : 0;
 }
 
+/// The limit of a file, where a person may have changed it.
+Minutes LimitFrom(const Json& json, const std::string& kind) {
+    if (!IsOfService(kind)) return {Number(json, "day", kMostDay), Number(json, "week", kMostWeek)};
+    return {std::floor(Number(json, "day", kMostOfService)), std::floor(Number(json, "week", kMostOfService))};
+}
+
 /// Tenths, so that the page and the sentences have the same number.
 double Rounded(double minutes) { return std::round(minutes * 10) / 10; }
 
@@ -51,7 +57,7 @@ std::vector<Uses::Line> LinesOf(const fs::path& file) {
         const Json json = Json::parse(std::string_view(part), nullptr, false);
         if (!json.is_object()) continue;
         try {
-            lines.push_back({.time = json.at("time"), .id = json.at("id"), .person = json.at("person"), .name = json.at("name"), .pc = json.at("pc"), .kind = json.at("kind"), .minutes = json.at("minutes"), .end = json.at("end")});
+            lines.push_back({.time = json.at("time"), .id = json.at("id"), .person = json.at("person"), .name = json.at("name"), .pc = json.at("pc"), .kind = json.at("kind"), .minutes = json.at("minutes"), .end = json.at("end"), .more = json.value("more", Json::object())});
         } catch (const Json::exception&) {
             continue; // of a later build, or not ours
         }
@@ -75,7 +81,9 @@ std::string Append(const fs::path& file, const std::string& line) {
 } // namespace
 
 Json ToJson(const Uses::Line& line) {
-    return {{"time", line.time}, {"id", line.id}, {"person", line.person}, {"name", line.name}, {"pc", line.pc}, {"kind", line.kind}, {"minutes", line.minutes}, {"end", line.end}};
+    Json json = {{"time", line.time}, {"id", line.id}, {"person", line.person}, {"name", line.name}, {"pc", line.pc}, {"kind", line.kind}, {"minutes", line.minutes}, {"end", line.end}};
+    if (line.more.is_object() && !line.more.empty()) json["more"] = line.more;
+    return json;
 }
 
 fs::path Uses::MonthOf(int64_t time) const { return MonthFile(m_folder, MonthNumber(time)); }
@@ -92,7 +100,7 @@ std::string Uses::Read(const fs::path& folder, int64_t now) {
         Uses read;
         read.m_isOnlyAway = kept.at("onlyAway");
         for (const auto& [person, kinds] : kept.at("rights").items())
-            for (const auto& [kind, limit] : kinds.items()) read.m_rights[person][kind] = {Number(limit, "day", kMostDay), Number(limit, "week", kMostWeek)};
+            for (const auto& [kind, limit] : kinds.items()) read.m_rights[person][kind] = LimitFrom(limit, kind);
         for (const Json& each : kept.at("open")) read.m_open.push_back(OpenFrom(each));
         // The host fell between the line and the end of the request.
         std::erase_if(read.m_open, [&](const Open& open) { return std::ranges::contains(m_lines, open.id, &Line::id); });
@@ -132,7 +140,12 @@ Minutes Uses::LimitOf(const std::string& person, const std::string& kind) const 
 
 std::string Uses::SetLimit(const std::string& person, const std::string& kind, Minutes limit, double most) {
     const bool isTaken = limit.day == 0 && limit.week == 0;
-    if (!isTaken) {
+    if (!isTaken && IsOfService(kind)) {
+        const auto isNumber = [](double number) { return number >= 0 && number <= kMostOfService && std::floor(number) == number; };
+        if (!isNumber(limit.day) || !isNumber(limit.week)) return std::format("A day and a week have a whole number, of at most {:.0f}", kMostOfService);
+        if (limit.week < limit.day) return "A week has at least as much as a day";
+        if (limit.day < most) return std::format("A day needs at least {:.0f}", most);
+    } else if (!isTaken) {
         if (!(limit.day >= 0 && limit.day <= kMostDay && limit.week <= kMostWeek)) return std::format("A day has at most {} minutes and a week {}", kMostDay, kMostWeek);
         if (!(limit.week >= limit.day)) return "The minutes of a week are at least those of a day";
         if (limit.day < most) return std::format("One run can take {} minutes, so a day needs at least that many", most);
@@ -180,8 +193,11 @@ Minutes Uses::Used(const std::string& person, const std::string& kind, int64_t n
 std::string Uses::WhyNot(const std::string& person, const std::string& kind, double most, int64_t now) const {
     const Minutes limit = LimitOf(person, kind), used = Used(person, kind, now);
     if (limit.day <= 0) return "It is not lent to you";
-    if (std::ranges::count_if(m_open, [&](const Open& open) { return open.person == person && !open.spent; }) >= static_cast<std::ptrdiff_t>(kMostOpen)) return std::format("{} of your requests are there already", kMostOpen);
-    const auto left = [&](double of, double spent, const char* when) { return std::format("One run can take {} minutes, and {} of {} are left {}", most, std::max(0.0, Rounded(of - spent)), of, when); };
+    if (std::ranges::count_if(m_open, [&](const Open& open) { return open.person == person && GroupOf(open.kind) == GroupOf(kind) && !open.spent; }) >= static_cast<std::ptrdiff_t>(kMostOpen)) return std::format("{} of your requests are there already", kMostOpen);
+    const auto left = [&](double of, double spent, const char* when) {
+        if (IsOfService(kind)) return std::format("This can take {:.0f}, and {:.0f} of {:.0f} are left {}", most, std::max(0.0, of - spent), of, when);
+        return std::format("One run can take {} minutes, and {} of {} are left {}", most, std::max(0.0, Rounded(of - spent)), of, when);
+    };
     if (used.week + most > limit.week) return left(limit.week, used.week, "until Monday");
     if (used.day + most > limit.day) return left(limit.day, used.day, "today");
     return {};
@@ -229,7 +245,7 @@ std::string Uses::Keep(const std::string& id, Json more) {
 }
 
 Uses::Line Uses::LineOf(const Open& open, double minutes, const std::string& end) {
-    return {.time = open.began ? open.began : open.asked, .id = open.id, .person = open.person, .name = open.name, .pc = open.pc, .kind = open.kind, .minutes = open.began ? Rounded(minutes) : 0, .end = end};
+    return {.time = open.began ? open.began : open.asked, .id = open.id, .person = open.person, .name = open.name, .pc = open.pc, .kind = open.kind, .minutes = open.began ? Rounded(minutes) : 0, .end = end, .more = open.more.is_object() ? open.more.value("line", Json::object()) : Json::object()};
 }
 
 std::string Uses::End(const std::string& id, double minutes, Json more) {
@@ -250,7 +266,7 @@ std::string Uses::Close(const std::string& id, double minutes, const std::string
     return Write();
 }
 
-std::vector<Uses::Line> Uses::Newest(size_t most, const std::string& person) const {
+std::vector<Uses::Line> Uses::Newest(size_t most, const std::string& person, Lent group) const {
     std::error_code problem;
     std::set<fs::path, std::greater<>> months;
     for (const auto& each : fs::directory_iterator(m_folder / kLines, problem))
@@ -261,18 +277,19 @@ std::vector<Uses::Line> Uses::Newest(size_t most, const std::string& person) con
         std::ranges::stable_sort(lines, {}, &Line::time);
         for (Line& line : lines | std::views::reverse) {
             if (newest.size() == most) return newest;
-            if (person.empty() || line.person == person) newest.push_back(std::move(line));
+            if (GroupOf(line.kind) == group && (person.empty() || line.person == person)) newest.push_back(std::move(line));
         }
     }
     return newest;
 }
 
-std::vector<Uses::Sum> Uses::Sums(int64_t now) const {
+std::vector<Uses::Sum> Uses::Sums(int64_t now, Lent group) const {
     const int64_t day = MidnightBefore(now, 0), week = WeekOf(now);
-    std::map<std::string, Sum> sums;
+    std::map<std::pair<std::string, std::string>, Sum> sums;
     const auto count = [&](const Line& line) {
-        Sum& sum = sums[line.person];
-        sum.person = line.person, sum.name = line.name; // the name of the last one
+        if (GroupOf(line.kind) != group) return;
+        Sum& sum = sums[{line.person, line.kind}];
+        sum.person = line.person, sum.kind = line.kind, sum.name = line.name; // the name of the last one
         if (line.time >= day) sum.day += line.minutes;
         if (line.time >= week) sum.week += line.minutes;
         if (MonthNumber(line.time) == MonthNumber(now)) sum.month += line.minutes;
@@ -281,7 +298,7 @@ std::vector<Uses::Sum> Uses::Sums(int64_t now) const {
     for (const Open& open : m_open)
         if (open.spent) count(LineOf(open, *open.spent, ""));
     std::vector<Sum> all;
-    for (Sum& sum : sums | std::views::values) all.push_back({std::move(sum.person), std::move(sum.name), Rounded(sum.day), Rounded(sum.week), Rounded(sum.month)});
+    for (Sum& sum : sums | std::views::values) all.push_back({std::move(sum.person), std::move(sum.name), std::move(sum.kind), Rounded(sum.day), Rounded(sum.week), Rounded(sum.month)});
     return all;
 }
 

@@ -15,6 +15,7 @@ from editor import nexteditor, wait_until
 from host import HOST, ON, HostTest, is_open, pipe_of
 import nexteditor_mcp
 from test_agent import BASH, CLAUDE, OPEN, AgentTest, say
+from test_release_files import VOICE_FILE
 from test_update import NOT_COPIED, InstalledTest
 
 
@@ -51,6 +52,10 @@ HostLine({str(self.store)!r}, "window").call("hello")
         for store in ([], ["--store", str(self.place / "NextEditor")]):
             done = subprocess.run([str(HOST), *store, "--owner", str(os.getpid()), "--hidden", *ON], env=environment, timeout=30, check=False)
             self.assertEqual(done.returncode, 2)
+
+    def test_a_check_never_opens_the_microphone(self):
+        line = [str(HOST), "--store", str(self.store), "--owner", str(os.getpid()), "--hidden", "--nextvoice", str(HOST.with_name("nextvoice.exe"))]
+        self.assertEqual(subprocess.run(line, timeout=30, check=False).returncode, 2)
 
 
 class ReportTest(HostTest, AgentTest):
@@ -241,6 +246,14 @@ class BuildTest(HostTest, InstalledTest):
         wait_until(lambda: self.build_now() == new, 40, "the new build did not take the place")
         self.assertIn("Gives its place", self.log())
         self.assertTrue((self.store / "host" / old).exists(), "the one of before has to stay")
+
+    def test_the_voice_goes_with_the_host(self):
+        build = self.host_of(self.current, 3)
+        self.window(program=self.current / "nexteditor.exe")
+        wait_until(lambda: self.build_now() == build, 30, "the host did not start")
+        copied = self.store / "host" / build
+        self.assertEqual((copied / "nextvoice.exe").read_bytes(), HOST.with_name("nextvoice.exe").read_bytes())
+        self.assertEqual([file.name for file in copied.rglob("*") if VOICE_FILE.fullmatch(file.name)], [], "the person downloads these")
 
     def test_a_build_that_ends_at_once_is_left(self):
         old = self.host_of(self.current, 3)

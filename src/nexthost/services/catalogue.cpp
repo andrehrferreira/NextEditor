@@ -17,7 +17,9 @@ const std::vector<KindWords>& Kinds() {
 
 const KindWords& WordsOf(Kind kind) { return *std::ranges::find(Kinds(), kind, &KindWords::kind); }
 
-std::vector<Service> KnownServices() {
+const char* UnitOf(Kind kind) { return kind == Kind::Chat ? "tokens" : WordsOf(kind).many; }
+
+ServiceList KnownServices() {
     return {
         OpenAi(),
         {.id = "higgsfield", .name = "Higgsfield", .kinds = {Kind::Image, Kind::Model3d}},
@@ -34,7 +36,7 @@ std::vector<Service> KnownServices() {
     };
 }
 
-const Service* Find(const std::vector<Service>& services, std::string_view id) {
+const Service* Find(const ServiceList& services, std::string_view id) {
     const auto found = std::ranges::find_if(services, [&](const Service& each) { return id == each.id; });
     return found == services.end() ? nullptr : &*found;
 }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <format>
+#include <limits>
 
 namespace next {
 namespace {
@@ -17,6 +18,11 @@ constexpr const char* kOtherFolders = ".claude-accounts";
 constexpr const char* kOfServices = ".claude-";
 /// Seconds between two readings of the limits of an account.
 constexpr int64_t kUsageEvery = 300;
+/// The same while something works below a ceiling, by how many points are left to it.
+constexpr int64_t kUsageNear = 60, kUsageAtCeiling = 30;
+constexpr double kNear = 10, kAtCeiling = 3;
+/// A week that says no end is looked at again after this time.
+constexpr int64_t kUnknownEnd = 3600;
 
 bool IsFolder(const fs::path& folder) {
     std::error_code problem;
@@ -55,6 +61,12 @@ tm LocalTime(int64_t time) {
     const time_t value = time;
     localtime_s(&local, &value);
     return local;
+}
+
+/// A number for each day of the clock on the wall, in the order of the days.
+int64_t DayOf(int64_t time) {
+    const tm local = LocalTime(time);
+    return local.tm_year * 366LL + local.tm_yday;
 }
 
 } // namespace
@@ -110,6 +122,52 @@ std::string StatusText(const Account& account) {
     return text;
 }
 
+// ─── The ceiling of the person ──────────────────────────────────────────────
+
+namespace {
+
+constexpr std::string_view kWeek = "seven_day", kWeekOf = "seven_day_", kWeekOfModel = "Week, ";
+
+std::string Lower(std::string_view text) {
+    std::string lower(text);
+    std::ranges::transform(lower, lower.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    return lower;
+}
+
+/// If this week counts a request with that model. Of a week for something else than a model, such as other programs, the editor uses nothing.
+bool Counts(const AccountLimit& limit, std::string_view model) {
+    if (limit.kind == kWeek) return true;
+    const bool isNamed = limit.kind.starts_with(kWeekOfModel);
+    std::string family = Lower(std::string_view(limit.kind).substr(isNamed ? kWeekOfModel.size() : kWeekOf.size()));
+    family = family.substr(0, family.find(' '));
+    if (!isNamed && family != "opus" && family != "sonnet" && family != "haiku" && family != "fable") return false;
+    return model.empty() || Lower(model).contains(family);
+}
+
+/// In points from 0 to 100, without the last bits of a part such as 0.6.
+double Points(const AccountLimit& limit) { return limit.used * 100 + 1e-6; }
+
+} // namespace
+
+bool IsOfWeek(const AccountLimit& limit) { return limit.kind == kWeek || limit.kind.starts_with(kWeekOf) || limit.kind.starts_with(kWeekOfModel); }
+
+int64_t CeilingUntil(const std::vector<AccountLimit>& limits, int ceiling, std::string_view model, int64_t now) {
+    int64_t until = 0;
+    if (ceiling >= kNoCeiling) return until;
+    for (const AccountLimit& limit : limits)
+        if (IsOfWeek(limit) && Counts(limit, model) && Points(limit) >= ceiling && (!limit.returns || limit.returns > now)) until = std::max(until, limit.returns ? limit.returns : now + kUnknownEnd);
+    return until;
+}
+
+int64_t PaceAtCeiling(const std::vector<AccountLimit>& limits, int ceiling) {
+    double left = kNoCeiling;
+    for (const AccountLimit& limit : limits) // one that is there already holds back what it counts for, so nothing has to hurry for it
+        if (IsOfWeek(limit) && Counts(limit, "") && Points(limit) < ceiling && (!limit.returns || limit.returns > Now())) left = std::min(left, ceiling - Points(limit));
+    return left <= kAtCeiling ? kUsageAtCeiling : left <= kNear ? kUsageNear : kUsageEvery;
+}
+
+std::string CeilingText(int ceiling) { return std::format("the {}% that you allow for a week", ceiling); }
+
 // ─── One account ────────────────────────────────────────────────────────────
 
 std::string Account::Id() const { return PathText(folder); }
@@ -121,11 +179,32 @@ const AccountLimit* Account::Fullest(int64_t now) const {
     return fullest;
 }
 
-int64_t Account::FullUntil(int64_t now) const {
+int64_t Account::LimitUntil(int64_t now) const {
     int64_t until = 0;
     for (const AccountLimit& limit : limits)
         if (limit.used >= 1 && limit.returns > now) until = std::max(until, limit.returns);
     return until;
+}
+
+int64_t Account::WeekEnds(int64_t now) const {
+    int64_t ends = 0;
+    for (const AccountLimit& limit : limits)
+        if (IsOfWeek(limit) && Counts(limit, "") && limit.returns > now) ends = ends ? std::min(ends, limit.returns) : limit.returns;
+    return ends;
+}
+
+int64_t Account::FullUntil(int64_t now) const { return std::max(LimitUntil(now), CeilingUntil(limits, ceiling, "", now)); }
+
+double Account::Fill(int64_t now) const {
+    double fill = 0;
+    for (const AccountLimit& limit : limits)
+        if (!limit.returns || limit.returns > now) fill = std::max(fill, IsOfWeek(limit) && Counts(limit, "") ? limit.used * kNoCeiling / ceiling : limit.used);
+    return fill;
+}
+
+std::string HeldText(const Account& account, std::string_view model) {
+    const int64_t until = CeilingUntil(account.limits, account.ceiling, model == "default" ? "" : model, Now());
+    return until ? std::format("The account {} reached {}, so it rests until {}, or until you allow more", account.name, CeilingText(account.ceiling), ClockText(until)) : "";
 }
 
 // ─── The list ───────────────────────────────────────────────────────────────
@@ -325,6 +404,7 @@ void Accounts::AskUsage(Account& account) {
         if (const std::string text = Joined({TextOf(who, "email"), TextOf(who, "organization"), TextOf(who, "subscriptionType")}); !text.empty()) account.detail = text;
         if (const std::string plan = TextOf(who, "subscriptionType"); !plan.empty()) account.plan = plan;
     });
+    ++account.lostAsks; // until the answer is there
     account.usage.Ask({{"subtype", "get_usage"}}, [&account](const Json& answer, const std::string&) {
         TakeUsage(account, answer);
         account.isAskingUsage = false;
@@ -333,6 +413,13 @@ void Accounts::AskUsage(Account& account) {
 
 void Accounts::Freshen(Account& account) {
     if (account.state == Account::State::In && !account.IsBusy() && Now() - std::max(account.limitsRead, account.limitsAsked) >= kUsageEvery) AskUsage(account);
+}
+
+void Accounts::FreshenAtWork(Account& account) {
+    if (account.ceiling >= kNoCeiling || !account.service.empty()) return Freshen(account);
+    // A service that does not answer is not asked the more often for it.
+    const int64_t every = std::min(kUsageEvery, PaceAtCeiling(account.limits, account.ceiling) << std::min(account.lostAsks, 4));
+    if (!account.IsBusy() && Now() - std::max(account.usageRead, account.limitsAsked) >= every) AskUsage(account);
 }
 
 void Accounts::TakeUsage(Account& account, const Json& usage) {
@@ -344,7 +431,7 @@ void Accounts::TakeUsage(Account& account, const Json& usage) {
         if (PartOf(limit, "utilization").is_number()) account.limits.push_back({kind, NumberOf(limit, "utilization") / 100, TimeOf(TextOf(limit, "resets_at"))});
     for (const Json& limit : PartOf(all, "model_scoped"))
         if (PartOf(limit, "utilization").is_number()) account.limits.push_back({"Week, " + TextOf(limit, "display_name"), NumberOf(limit, "utilization") / 100, TimeOf(TextOf(limit, "resets_at"))});
-    account.limitsRead = Now();
+    account.limitsRead = account.usageRead = Now(), account.lostAsks = 0;
 }
 
 void Accounts::TakeLimit(Account& account, const Json& info) {
@@ -362,7 +449,7 @@ void Accounts::TakeLimit(Account& account, const Json& info) {
 
 void Accounts::TakeRefusal(Account& account) {
     account.isSpent = true;
-    account.spentUntil = account.FullUntil(Now());
+    account.spentUntil = account.LimitUntil(Now());
     ++m_refusals;
 }
 
@@ -381,7 +468,7 @@ void Accounts::Login(Account& account, bool isLogin) {
 }
 
 void Accounts::AskAfterLogin(Account& account) {
-    account.limits.clear(), account.limitsRead = 0;
+    account.limits.clear(), account.limitsRead = account.usageRead = 0;
     account.isSpent = account.isLoginLost = false;
     AskStatus(account);
 }
@@ -409,7 +496,7 @@ void Accounts::Update(const fs::path& program) {
             AskAfterLogin(*account);
         }
         if (!account->isSpent) continue;
-        if (!account->spentUntil) account->spentUntil = account->FullUntil(Now()); // told only after the refusal
+        if (!account->spentUntil) account->spentUntil = account->LimitUntil(Now()); // told only after the refusal
         else if (account->spentUntil <= Now()) account->isSpent = false;
     }
 }
@@ -425,15 +512,28 @@ std::vector<Account*> Accounts::WithRoom(const Account& other) const {
     return rested;
 }
 
-const Account* Accounts::Roomiest(const Account& other) const {
-    const auto used = [](const Account& account) {
-        const AccountLimit* fullest = account.Fullest(Now());
-        return fullest ? fullest->used : account.limitsRead ? 0.0 : 2.0; // over any that told
+Accounts::Choice Accounts::NextAfter(const Account& other) const {
+    const int64_t now = Now();
+    struct Rank {
+        bool isUnknown;
+        int64_t day;
+        double fill;
+        auto operator<=>(const Rank&) const = default;
     };
-    const Account* roomiest = nullptr;
+    const auto rankOf = [&](const Account& account) {
+        const int64_t ends = account.WeekEnds(now);
+        return Rank{!account.Fullest(now) && !account.limitsRead, ends ? DayOf(ends) : std::numeric_limits<int64_t>::max(), account.Fill(now)};
+    };
+    std::vector<const Account*> able;
     for (const Account* account : WithRoom(other))
-        if (account->state == Account::State::In && !account->isAskingStatus && !account->isSpent && (!roomiest || used(*account) < used(*roomiest))) roomiest = account;
-    return roomiest;
+        if (account->state == Account::State::In && !account->isAskingStatus && !account->isSpent) able.push_back(account);
+    const auto best = std::ranges::min_element(able, {}, [&](const Account* account) { return rankOf(*account); });
+    if (best == able.end()) return {};
+    const int64_t ends = (*best)->WeekEnds(now);
+    Choice choice{*best};
+    if (ends && std::ranges::none_of(able, [&](const Account* account) { const int64_t its = account->WeekEnds(now); return its && its < ends; })
+        && std::ranges::any_of(able, [&](const Account* account) { return rankOf(*account).day > rankOf(**best).day && !rankOf(*account).isUnknown; })) choice.resetsFirst = ends;
+    return choice;
 }
 
 int64_t Accounts::FirstReturn() const {

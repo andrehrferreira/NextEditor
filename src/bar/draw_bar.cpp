@@ -1,4 +1,4 @@
-#include "bar/bar_state.h"
+#include "bar/bar_parts.h"
 #include "settings/settings.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
@@ -14,62 +14,18 @@
 namespace next {
 namespace {
 
-/// Text of the bar at 100 percent, in pixels. Nothing in it is smaller.
-constexpr float kBarText = 16;
-constexpr float kDot = 5, kRowHeight = 32;
+constexpr float kRowHeight = 32;
 constexpr size_t kLinesOfTalk = 6;
 constexpr const char *kWorking = "working", *kWaits = "waits for the person";
 
-BarLook g_look;
 /// The end of the order is on the screen, with its buttons. A long one has no room to be there whole.
 bool g_seesSend = false;
 
-/// Of a part of a colour, by the rule of WCAG 2.
-float Light(ImU32 color) {
-    const auto part = [&](int shift) {
-        const float value = static_cast<float>(color >> shift & 0xFF) / 255;
-        return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
-    };
-    return 0.2126f * part(IM_COL32_R_SHIFT) + 0.7152f * part(IM_COL32_G_SHIFT) + 0.0722f * part(IM_COL32_B_SHIFT);
-}
-
-/// Each text of the bar goes through here, so that the checks know how well it can be read.
-void Note(ImU32 text, ImU32 behind) {
-    const float one = Light(text) + 0.05f, other = Light(behind) + 0.05f;
-    g_look.lowestContrast = std::min(g_look.lowestContrast, std::max(one, other) / std::min(one, other));
-    g_look.smallestText = std::min(g_look.smallestText, ImGui::GetFontSize() * Px(kBarText) / TextPx(kBarText));
-}
-
-void Write(const std::string& text, ImU32 color, ImU32 behind = color::kPanel) {
-    Note(color, behind);
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopStyleColor();
-}
-
-void Dot(ImU32 tint) {
-    const float line = ImGui::GetTextLineHeight(), radius = Px(kDot);
-    const ImVec2 from = ImGui::GetCursorScreenPos();
-    const float text = ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset; // beside a button the text is lower
-    ImGui::GetWindowDrawList()->AddCircleFilled({from.x + radius, from.y + text + line / 2 + Px(1)}, radius, tint);
-    ImGui::Dummy({radius * 2, line});
-    ImGui::SameLine(0, Px(metric::kMargin));
-}
-
+/// A dot and a word, because a colour alone says nothing to who does not see it.
 struct Word {
     const char* text;
     ImU32 tint;
 };
-
-/// A dot and a word, because a colour alone says nothing to who does not see it.
-Word WordOfMicrophone(const std::string& state) {
-    if (state == "listening") return {"Waiting for its name", color::kGreen};
-    if (state == "hearing") return {"Hearing you", color::kRed};
-    if (state == "muted") return {"Microphone muted", color::kGold};
-    return {"Microphone off", color::kMuted};
-}
 
 Word WordOfState(const std::string& state) {
     if (state == kWorking) return {"Working", color::kBlue};
@@ -88,10 +44,8 @@ void DrawHeader(const BarState& state, float width, const BarAct& act) {
     Write(std::string(icon::kSparkles) + "  Assistant", color::kText);
     ImGui::PopFont();
     if (state.microphone != "none") {
-        const Word word = WordOfMicrophone(state.microphone);
         ImGui::SameLine(0, Px(metric::kDialogMargin));
-        Dot(word.tint);
-        Write(word.text, color::kText);
+        DrawMicrophone(state, buttons - ImGui::GetStyle().ItemSpacing.x, act);
     }
     const float zoom = GetSettings().Number("assistant.zoom");
     ImGui::SetCursorPos({buttons, y});
@@ -100,20 +54,8 @@ void DrawHeader(const BarState& state, float width, const BarAct& act) {
     if (IconButton("larger", icon::kPlus, "Larger (Ctrl +)", false, zoom < 3)) act({{"do", "zoom"}, {"by", 1}});
     ImGui::SameLine();
     if (IconButton("hide", icon::kX, "Hide (Esc)")) act({{"do", "hide"}});
-    g_look.grip = ImGui::GetCursorPosY(), g_look.gripEnd = buttons;
+    FrameLook().grip = ImGui::GetCursorPosY(), FrameLook().gripEnd = buttons;
     ImGui::Dummy({0, 0});
-}
-
-/// A text on one line, cut with an ellipsis where the next thing begins.
-void OneLine(ImVec2 at, float end, const std::string& text, ImU32 color, ImU32 behind) {
-    if (at.x >= end) return;
-    Note(color, behind);
-    ImGui::PushClipRect(at, {end, at.y + ImGui::GetTextLineHeight()}, true);
-    ImGui::PushStyleColor(ImGuiCol_Text, color);
-    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
-    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, {end, at.y + size.y}, end, text.c_str(), nullptr, &size);
-    ImGui::PopStyleColor();
-    ImGui::PopClipRect();
 }
 
 /// One conversation. A press brings its window to the front.
@@ -137,19 +79,6 @@ void DrawProject(const BarState::Project& each, const BarAct& act) {
     ImGui::PopFont();
     OneLine({x, y}, words - margin, each.title, color::kMuted, behind);
     if (isPressed) act({{"do", "open"}, {"process", each.process}, {"session", each.session}});
-}
-
-/// A block with a line around it, for what waits for the person.
-template <typename Content>
-void Block(const char* id, ImU32 edge, Content content) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, color::kSurface);
-    ImGui::PushStyleColor(ImGuiCol_Border, edge);
-    ImGui::PushStyleColor(ImGuiCol_Button, color::kSelection); // the usual one is the colour of the block
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Px(metric::kCorner));
-    if (ImGui::BeginChild(id, {0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding)) content();
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
 }
 
 void DrawQuestion(const BarState::Question& question, const BarAct& act) {
@@ -202,7 +131,7 @@ void DrawOrder(const BarState::Order& order, const BarAct& act) {
         if (TextButton("", "Do not send")) act({{"do", "cancel"}, {"id", order.id}});
     });
     const ImRect& seen = ImGui::GetCurrentWindow()->InnerRect;
-    g_look.isOrderWhole = ImGui::GetItemRectMin().y >= seen.Min.y && ImGui::GetItemRectMax().y <= seen.Max.y;
+    FrameLook().isOrderWhole = ImGui::GetItemRectMin().y >= seen.Min.y && ImGui::GetItemRectMax().y <= seen.Max.y;
     g_seesSend = ImGui::GetItemRectMin().y < seen.Max.y && ImGui::GetItemRectMax().y <= seen.Max.y && ImGui::GetItemRectMax().y > seen.Min.y;
 }
 
@@ -220,7 +149,7 @@ void SetBarSizes(float scale) {
 }
 
 BarLook DrawBar(const BarState& state, float width, float most, bool takesKeyboard, const BarAct& act) {
-    g_look = {.smallestText = 1000, .lowestContrast = 21};
+    FrameLook() = {.smallestText = 1000, .lowestContrast = 21};
     static std::string written;
     ImGui::SetNextWindowPos({0, 0});
     // Not the size that ImGui finds, which stays inside of the window of now and so never lets it grow.
@@ -236,6 +165,7 @@ BarLook DrawBar(const BarState& state, float width, float most, bool takesKeyboa
     if (!state.problem.empty()) Write(state.problem, color::kRed);
     if (state.question) DrawQuestion(*state.question, act);
     if (state.order) DrawOrder(*state.order, act);
+    if (state.voiceFiles) DrawVoiceFiles(*state.voiceFiles, state.microphone, act); // under what a press answers, which it would move
     if (state.projects.empty()) Write("No window is open", color::kMuted);
     for (size_t i = 0; i < state.projects.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
@@ -260,11 +190,11 @@ BarLook DrawBar(const BarState& state, float width, float most, bool takesKeyboa
     }
     ImGui::PopFont();
     whole = std::ceil(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y);
-    g_look.height = std::min(whole, most);
+    FrameLook().height = std::min(whole, most);
     ImGui::End();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
-    return g_look;
+    return FrameLook();
 }
 
 } // namespace next

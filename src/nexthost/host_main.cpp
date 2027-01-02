@@ -38,6 +38,14 @@
 ///   --forge <script>       a script in Python that stands for gh. A check without it has none
 ///   --nextlink <program>   connects this computer with those of a team, or a script in Python that stands for it. A check
 ///                          without it has none
+///   --nextvoice <program>  hears and speaks for the assistant, or a script in Python that stands for it. A check without it has
+///                          none, so it never opens the microphone
+///   --voice-sound <file>   what the microphone of it hears, a WAV file, in a check. What it says goes beside that file. Without
+///                          this a check takes only a script as --nextvoice
+///   --voice-language <id>  the language of the voice, such as pt, in a check
+///   --voice-files <file>   the table of what the voice downloads, with addresses on this computer, in a check
+///   --voice-room <bytes>   what the disk has left for it, in a check
+///   --screen-taken <file>  another program has the whole screen while this file is there, in a check
 ///   --team-relay <address> the relay of a team whose door is on this computer
 ///   --team-rest <seconds>  how long nobody may have changed a shared file before it counts, in a check
 ///   --team-bin <folder>    stands for the Recycle Bin in a check, where nothing goes to the true one
@@ -99,6 +107,12 @@ Arguments Parse() {
         else if (name == L"--claude") arguments.host.claude = fs::absolute(value);
         else if (name == L"--forge") arguments.host.forge = fs::absolute(value);
         else if (name == L"--nextlink") arguments.host.team.link = fs::absolute(value);
+        else if (name == L"--nextvoice") arguments.host.voice.program = fs::absolute(value);
+        else if (name == L"--voice-sound") arguments.host.voice.sound = fs::absolute(value);
+        else if (name == L"--voice-language") arguments.host.voice.language = text;
+        else if (name == L"--voice-files") arguments.host.voice.table = fs::absolute(value);
+        else if (name == L"--voice-room") arguments.host.voice.room = std::wcstoull(values[i], nullptr, 10);
+        else if (name == L"--screen-taken") arguments.host.voice.screen = fs::absolute(value);
         else if (name == L"--team-relay") arguments.host.team.relay = text;
         else if (name == L"--team-rest") arguments.host.team.rest = std::wcstod(values[i], nullptr);
         else if (name == L"--team-bin") arguments.host.team.bin = fs::absolute(value);
@@ -137,7 +151,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     // The key goes to another address only in a check, and there it is not the one of the person.
     if (arguments.openRouter != next::models::kOpenRouter && (!isCheck || !next::IsOwnComputer(arguments.openRouter))) return kWrongUse;
     if (arguments.router && (!isCheck || !next::IsOwnComputer(*arguments.router))) return kWrongUse;
-    if ((!host.claude.empty() || !host.forge.empty() || !host.team.link.empty()) && !isCheck) return kWrongUse;
+    if ((!host.claude.empty() || !host.forge.empty() || !host.team.link.empty() || !host.voice.program.empty() || !host.voice.language.empty() || !host.voice.screen.empty() || !host.voice.table.empty() || !host.voice.sound.empty() || host.voice.room) && !isCheck) return kWrongUse;
+    if (!host.voice.program.empty() && host.voice.program.extension() != L".py" && host.voice.sound.empty()) return kWrongUse; // it would open the microphone
     if (!host.team.relay.empty() && (!isCheck || !next::IsOwnComputer(host.team.relay))) return kWrongUse;
     if (!(host.team.rest > 0) || (!isCheck && host.team.rest != next::TeamPrograms().rest)) return kWrongUse;
     // Without a stand-in a check would ask the plans of the person.

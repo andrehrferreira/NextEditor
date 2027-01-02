@@ -95,7 +95,7 @@ class ProjectTest(TeamTest):
 
     def until(self, pc, wanted):
         """This is what is to do there, and no more."""
-        end = time.monotonic() + 15
+        end = time.monotonic() + 40  # a computer of GitHub runs other tests beside this one
         while (now := seen(pc)) != wanted:
             self.assertLess(time.monotonic(), end, f"{pc.name} has {now}, and {project(pc)}")
             time.sleep(0.05)

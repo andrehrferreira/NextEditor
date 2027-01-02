@@ -39,6 +39,8 @@ private:
     void DrawEnd(Assistant& assistant);
     void DrawOne(App& app, Assistant& assistant, size_t index);
     void DrawName(Assistant& assistant, Account& account);
+    /// How much of the week the editor may use of this account, below its limits. `key` is that of AccountCeilings.
+    void DrawCeiling(App& app, const std::string& key, const std::string& name, const std::vector<AccountLimit>& limits, int64_t read);
     bool DrawButtons(App& app, Assistant& assistant, Account& account);
     void DrawMenu(App& app, Assistant& assistant, Account& account, size_t index);
     void DrawOffers(App& app, Assistant& assistant);
@@ -64,6 +66,8 @@ private:
     std::string m_new;
     std::string m_newOf = "claude";
     std::string m_problem;
+    /// The account whose part of the week is being written and the text, and the one where that failed and why.
+    std::string m_ceilingOf, m_ceiling, m_ceilingFailed, m_ceilingProblem;
     /// How high each card has to be, by its key, and the one that is being drawn.
     std::map<std::string, float, std::less<>> m_heights;
     float m_needed = 0;
@@ -90,6 +94,13 @@ bool DrawAutomatic(Assistant& assistant, const char* label);
 /// The buttons of a login that waits: to open its page again, and to end it. Returns if it ended now, and then the account
 /// can be gone.
 bool DrawWaitingLogin(Assistant& assistant, Account& account);
+/// "full until Tue 14:00", or "at your 60% until Tue 14:00" when only the part of the week that the person allows is used. Empty with room.
+std::string FullText(const Account& account);
+/// The only place that changes how much of a week the editor may use, for a press of the person: while an agent has the mouse and the keys of the
+/// window it changes nothing. Returns what went wrong.
+std::string SetCeiling(App& app, const std::string& key, int percent, const std::vector<AccountLimit>& limits, int64_t read);
+/// The button "Raise to 70%" of an account that reached its ceiling, with the line going on after it. Nothing when the whole week is used.
+void DrawRaise(App& app, const std::string& key, const std::vector<AccountLimit>& limits, int64_t read);
 /// Who it is, or what it needs.
 std::string AccountStateText(const Account& account);
 

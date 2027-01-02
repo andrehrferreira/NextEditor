@@ -19,6 +19,8 @@ public:
     static bool IsKnown(const Json& board, const std::string& service);
     /// Why no limit can be set now, and the button for it. Nothing when it can.
     static void DrawWhyOff();
+    /// "$4.70", "940", "12,345" or "1.23M", which is never more than what it was.
+    static std::string NumberText(double number, bool isMoney);
     /// If this is the number of the last press. It is used up then.
     bool TakePress(const std::string& number);
     /// What is on the screen, for a check.

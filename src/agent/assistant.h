@@ -289,6 +289,8 @@ private:
     bool IsTrusted(const std::filesystem::path& folder) const;
     Note& NoteOf(const std::string& session);
     void UseAccountOf(const Json& project, const Json& store);
+    /// Gives the accounts their ceilings, and the newest reading of their limits to this window and to the others.
+    void FollowCeilings(double now);
     void ReadStore();
     /// Takes what another window saved of the accounts, and reads the file only after somebody wrote it.
     void FollowAccounts();
@@ -307,6 +309,8 @@ private:
     void FollowNews(App& app);
     /// Asks how much of the plan of the conversation that is shown is used: at its first sight, and after an answer.
     void FollowPlans(App& app);
+    /// Reads how much of a plan with a ceiling is used while a conversation works with it, also one that is not shown.
+    void ReadPlansAtWork(App& app);
     /// Claude answers there, or goes on by itself in a moment.
     bool GoesOn(const Conversation& tab) const { return tab.IsWorking() || (tab.IsBlocked() && m_change.IsLooking()); }
     AccountFolders AllFolders() const;

@@ -35,6 +35,8 @@ public:
         std::filesystem::path forge = {};
         /// Stand for the network of a team in a check.
         TeamPrograms team = {};
+        /// Stands for the voice of the assistant in a check.
+        VoicePrograms voice = {};
     };
 
     HostServer(Options options, std::string build);
@@ -55,6 +57,8 @@ public:
     std::filesystem::path Claude() const override;
     ForgePrograms Forge() const override;
     TeamPrograms Team() const override;
+    VoicePrograms Voice() const override;
+    bool IsScreenTaken() const override;
     double Setting(std::string_view name) const override;
     std::string SettingText(std::string_view name) const override;
     void Log(LogLevel level, std::string_view part, const std::string& text) override;

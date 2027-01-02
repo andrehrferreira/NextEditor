@@ -34,7 +34,7 @@ struct EnvLook {
 
 /// Looks in the folder and three levels below it, but in no link, no package, no build and no repository inside of it. Throws when
 /// there is no such folder.
-EnvLook LookForKeys(const std::filesystem::path& folder, const std::vector<Service>& services);
+EnvLook LookForKeys(const std::filesystem::path& folder, const ServiceList& services);
 /// Puts the key of the service in `key`. Throws, with names only, when it is not where LookForKeys would find it.
 void ReadEnvKey(const std::filesystem::path& folder, const std::string& file, const std::string& variable, const Service& service, Wiped& key);
 

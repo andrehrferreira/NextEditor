@@ -35,8 +35,8 @@ std::optional<Right> RightFrom(const Json& json) {
 bool IsAddress(const std::string& git) {
     if (git.size() > kMostAddress || git.starts_with('-') || std::ranges::any_of(git, [](char letter) { return letter <= ' ' || letter == 0x7F; })) return false;
     const auto hostOf = [&](size_t start) { return git.substr(start, git.find('/', start) - start); };
-    if (git.starts_with("https://")) return hostOf(8).size() > 0 && !hostOf(8).contains('@'); // what is before the @ can be a key
-    if (git.starts_with("ssh://")) return hostOf(6).size() > 0 && !hostOf(6).starts_with('-') && !hostOf(6).substr(0, hostOf(6).find('@')).contains(':');
+    if (git.starts_with("https://")) return !hostOf(8).empty() && !hostOf(8).contains('@'); // what is before the @ can be a key
+    if (git.starts_with("ssh://")) return !hostOf(6).empty() && !hostOf(6).starts_with('-') && !hostOf(6).substr(0, hostOf(6).find('@')).contains(':');
     const size_t at = git.find('@'), colon = git.find(':'); // git@github.com:owner/game.git
     return at != std::string::npos && at > 0 && colon != std::string::npos && colon > at + 1 && git[at + 1] != '-' && colon + 1 < git.size() && git.find('/') > colon;
 }

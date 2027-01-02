@@ -210,14 +210,21 @@ PlanUsage::Answer PlanUsage::Ask(const ProviderSpec& spec, const fs::path& folde
 void PlanUsage::Update(const ProviderSpec& spec, const fs::path& folder, const ProviderLogin& login) {
     if (login.IsWaiting() || login.Now() == ProviderLogin::State::Out) return void(*this = PlanUsage()); // the next login can be of another person
     if (std::optional<Answer> answer = m_asked.Take()) {
-        m_problem = std::move(answer->problem);
+        m_problem = std::move(answer->problem), m_triedAt = Now();
         if (m_problem.empty()) m_limits = std::move(answer->limits), m_plan = std::move(answer->plan), m_readAt = Now();
     }
-    const bool isDue = !m_askedAt || (m_isWanted && Now() - m_askedAt >= (spec.id == "kimi" ? kPauseOfKimi : kPauseOfOthers));
+    const int64_t usual = spec.id == "kimi" ? kPauseOfKimi : kPauseOfOthers;
+    const bool isDue = !m_askedAt || (m_isWanted && Now() - m_askedAt >= (m_pause ? std::min(m_pause, usual) : usual));
     if (!isDue || m_asked.IsWorking() || spec.program.empty() || login.Now() != ProviderLogin::State::In) return;
-    m_isWanted = false;
+    m_isWanted = false, m_pause = 0;
     m_askedAt = Now();
     m_asked.Start([spec, folder] { return Ask(spec, folder); });
+}
+
+bool PlanUsage::IsOld(int64_t pace, int64_t read) const { return Now() - std::max(read, m_triedAt) >= (m_problem.empty() ? pace : std::max(pace, kPauseOfOthers)); }
+
+void PlanUsage::WantAfter(int64_t pace, int64_t read) {
+    if (!IsAsking() && IsOld(pace, read)) m_isWanted = true, m_pause = pace;
 }
 
 std::string PlanUsage::Text() const {

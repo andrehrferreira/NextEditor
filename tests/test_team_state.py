@@ -68,6 +68,8 @@ RESTORED_FURTHER = (*RESTORED[:4], ["A", "changed", D, "2b"], *RESTORED[4:])
 RESTORED_BUILT_ON = (*RESTORED[:5], ["B", "took", D, "2"], ["B", "changed", D, "4"], *RESTORED[5:])
 RESTORED_SAME = (*RESTORED[:6], ["A", "changed", D, "2", 5], ["A", "meet", "B"], ["A", "have", "B"])
 MADE_BY_TWO = (["A", "changed", D, "1"], ["C", "changed", D, "1"], ["A", "meet", "B"], ["C", "meet", "B"], ["B", "changed", D, "1"], ["B", "deleted", D], ["B", "see"], ["B", "meet", "A"], ["A", "see"])
+MET_WITH_THE_SAME = (["A", "changed", D, "1"], ["B", "changed", D, "1"], ["A", "meet", "B"])
+STARTED_ANEW = (["A", "deleted", D], ["A", "renamed", D, "art/gate.fbx"])
 SEEDS_OF_BEFORE = (549081081114, 7000000361, 7004000517, 31007006041, 82012006513, 155003002669, 300003001137)
 SCALE = 1 << 24  # a count has the mark of its change in its last bits
 # 17 versions of one PC that do not know of each other: what it counted for others is invented
@@ -159,6 +161,29 @@ class Stories(unittest.TestCase):
     def test_renamed(self):
         said = story(["A", "changed", D, "1"], ["A", "meet", "B"], ["B", "took", D, "1"], ["A", "renamed", D, "art/gate.fbx"], ["A", "meet", "B"], ["B", "see"], ["B", "took", D, ""], ["B", "took", "art/gate.fbx", "1"], ["B", "see"])
         self.assertEqual(said, [2, {"art/gate.fbx": ["renamed", ["A"], D]}, {"art/gate.fbx": ["same", ["A"]]}])
+
+    def test_a_start_before_the_others_are_met(self):
+        """Two made the same. One deletes or renames it, and the other looks at its files anew before it hears of that: that is no change."""
+        gate = "art/gate.fbx"
+        for which in (0, 1):
+            end = (STARTED_ANEW[which], ["B", "changed", D, "1"], ["B", "heads", D], ["A", "meet", "B"], ["A", "see"], ["B", "see"])
+            said = story(*MET_WITH_THE_SAME, *end)[-3:]
+            self.assertEqual(said, [[2, {}, {D: ["deleted", ["A"]]}], [2, {gate: ["same", ["A"]]}, {gate: ["renamed", ["A"], D]}]][which])
+        # one of the two versions is gone by then, as somebody deleted it who did not know of the other, and deletes that one too
+        late = (["A", "changed", D, "1"], ["B", "changed", D, "1"], ["A", "meet", "C"], ["C", "took", D, "1"], ["C", "deleted", D], ["A", "meet", "B"], ["C", "meet", "B"])
+        said = story(*late, ["B", "heads", D], ["B", "changed", D, "1"], ["B", "heads", D], ["A", "meet", "C"], ["A", "deleted", D], ["A", "meet", "B"], ["A", "see"], ["B", "see"])
+        self.assertEqual(said, [2, 2, {}, {D: ["deleted", ["A"]]}])
+
+    def test_a_change_before_the_others_are_met(self):
+        """The work of a person that nobody knows of wins over a deletion, also when the line of it is lost."""
+        for gone in STARTED_ANEW:
+            said = story(*MET_WITH_THE_SAME, gone, ["B", "changed", D, "2"], ["A", "meet", "B"], ["A", "see"], ["B", "see"])[-2:]
+            self.assertEqual([each[D] for each in said], [["not here", ["B"]], ["same", ["B"]]])
+        text = story(*MET_WITH_THE_SAME, ["B", "changed", D, "2"], ["B", "text"])[-1]
+        broken = "".join(line for line in text.splitlines(keepends=True) if '"by":"2.' not in line)
+        self.assertNotEqual(broken, text)
+        said = story(*MET_WITH_THE_SAME, STARTED_ANEW[0], ["B", "load", broken], ["B", "changed", D, "2"], ["A", "meet", "B"], ["A", "see"], ["B", "see"])
+        self.assertEqual(said, [False, {D: ["not here", ["B"]]}, {D: ["same", ["B"]]}])
 
     def test_who_only_gets(self):
         said = story(["A", "changed", D, "1"], ["A", "meet", "B"], ["B", "may not change"], ["B", "took", D, "1"], ["B", "changed", D, "2"], ["B", "see"], ["B", "newest", D, "2"], ["B", "meet", "A"], ["A", "heads", D], ["B", "took", D, "1"], ["B", "see"])

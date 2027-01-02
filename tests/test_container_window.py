@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from editor import FOLDERS, ROOT, FolderTest, nexteditor, remove, wait_until
-from test_container import FLAGS, PROGRAMS
+from test_container import DOCKER_OF_WINDOWS, FLAGS, PROGRAMS
 from test_kept_chat import process_of_keeper
 from test_kept_terminal import KeptTest
 
@@ -76,7 +77,7 @@ class WindowTest(FolderTest):
 
     def settle(self, docker):
         """The PATH never has the true docker."""
-        paths = mock.patch.dict(os.environ, {"PATH": os.pathsep.join(str(each) for each in (docker, f"{os.environ['SystemRoot']}\\System32", os.path.dirname(shutil.which("git"))) if each), "FAKE_DOCKER": str(self.fake)})
+        paths = mock.patch.dict(os.environ, {"PATH": os.pathsep.join(str(each) for each in (docker, f"{os.environ['SystemRoot']}\\System32", os.path.dirname(shutil.which("git"))) if each), "FAKE_DOCKER": str(self.fake), "MSYSTEM": "MINGW64"})  # so that the prompt of the shell of git says it, from wherever this is started
         paths.start()
         self.addCleanup(paths.stop)
         self.assertEqual(shutil.which("docker.exe"), str(docker / "docker.exe") if docker else None)
@@ -350,6 +351,7 @@ class KeptInContainerTest(WindowTest, KeptTest):
 class MissingTest(WindowTest):
     """What stands in the way is said by name."""
 
+    @unittest.skipIf(DOCKER_OF_WINDOWS.exists(), "Docker is in the folder of Windows itself here, as on a computer of GitHub")
     def test_docker_is_not_installed(self):
         self.settle(None)
         self.file()

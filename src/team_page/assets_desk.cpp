@@ -55,7 +55,7 @@ std::string SignOf(Json project, const Json& board) {
 
 ProjectOrigin OriginOf(const std::filesystem::path& folder) {
     ProjectOrigin origin;
-    const auto git = [&](std::vector<std::string> words) {
+    const auto git = [&](const std::vector<std::string>& words) {
         const ProgramResult said = RunProgram(FindGit(), words, folder);
         return said.started && said.code == 0 ? said.output : "";
     };

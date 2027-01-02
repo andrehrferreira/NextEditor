@@ -4,6 +4,7 @@
 #include "nexthost/services/jobs.h"
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,11 +26,12 @@ public:
     /// Asks the team for the next run of a job, or finds what a host before this one asked. Never waits.
     Outcome Begin(const Job& job);
     Outcome Look(const Job& job) { return LookAt(job, job.handle); }
-    /// Gives up what belongs to no job any more. Call it when that is on the disk.
-    void Tidy(const std::vector<std::unique_ptr<Job>>& jobs);
+    /// Gives up what belongs to no job any more, and is not one of `wanted` of TeamKeys. Call it when that is on the disk.
+    void Tidy(const std::vector<std::unique_ptr<Job>>& jobs, std::set<std::string> wanted);
+    /// Null while the part with the network is not there.
+    lend::Borrower* Borrower() const { return m_standIn ? m_standIn.get() : lend::TheDesk().borrower; }
 
 private:
-    lend::Borrower* Borrower() const { return m_standIn ? m_standIn.get() : lend::TheDesk().borrower; }
     Outcome LookAt(const Job& job, const std::string& name);
 
     std::unique_ptr<lend::Borrower> m_standIn;

@@ -1,4 +1,5 @@
 #include "ui/bars.h"
+#include "agent/accounts_page.h"
 #include "agent/model_menu.h"
 #include "app/app.h"
 #include "app/commands.h"
@@ -252,19 +253,20 @@ size_t CountProblems(const App& app, ProblemLevel level) {
 /// "55% used", or when it can be used again.
 std::string RoomOf(const Account& account) {
     if (account.state == Account::State::Out) return "not logged in";
-    if (const int64_t until = account.FullUntil(Now())) return "full until " + ClockText(until);
+    if (const std::string full = FullText(account); !full.empty()) return full;
     const AccountLimit* fullest = account.Fullest(Now());
     return fullest ? std::format("{:.0f}% used", fullest->used * 100) : "";
 }
 
 /// Each limit on a line of its own, and when they were read.
-std::string LimitLines(const std::vector<AccountLimit>& limits, int64_t readAt, bool isAsking) {
+std::string LimitLines(const std::vector<AccountLimit>& limits, int64_t readAt, bool isAsking, int ceiling) {
     std::string lines;
     for (const AccountLimit& limit : limits) {
         const bool isOver = limit.returns && limit.returns <= Now();
         lines += std::format("\n{}: {:.0f}% used", LimitName(limit.kind), isOver ? 0.0 : std::clamp(limit.used, 0.0, 1.0) * 100);
         if (limit.returns && !isOver) lines += ", starts again " + ClockText(limit.returns);
     }
+    if (ceiling < kNoCeiling) lines += std::format("\nYou allow {}% of the week", ceiling);
     if (isAsking) lines += "\nAsking for the limits...";
     else if (readAt) lines += Now() - readAt < 60 ? "\nRead now" : "\nRead " + AgoText(readAt) + " ago";
     return lines;
@@ -273,7 +275,7 @@ std::string LimitLines(const std::vector<AccountLimit>& limits, int64_t readAt, 
 std::string AccountTip(const Account& account) {
     std::string tip = "Account of Claude Code in this project: " + account.name;
     if (!account.detail.empty()) tip += "\n" + account.detail;
-    return tip + LimitLines(account.limits, account.limitsRead, account.isAskingUsage) + "\n\nClick to go on with another account";
+    return tip + LimitLines(account.limits, account.limitsRead, account.isAskingUsage, account.ceiling) + "\n\nClick to go on with another account";
 }
 
 /// The account of the conversation that is shown, as "Claude: work · Team · 55%", and a menu to change it.
@@ -285,11 +287,13 @@ void DrawAccountStatus(App& app) {
         bool warns = false;
         if (const auto usage = assistant.planUse.find(shown.ProviderId() + "/" + account.id); usage != assistant.planUse.end()) {
             const PlanUsage& plan = usage->second;
-            if (const std::string used = plan.Text(); !used.empty()) text += " \u00b7 " + used;
+            const AccountCeilings::Entry* kept = assistant.shared.ceilings.Find(shown.ProviderId() + "/" + account.id);
+            const int64_t until = kept ? CeilingUntil(kept->read > plan.ReadAt() ? kept->limits : plan.Limits(), kept->most, "", Now()) : 0;
+            if (const std::string used = until ? std::format("at your {}% until {}", kept->most, ClockText(until)) : plan.Text(); !used.empty()) text += " \u00b7 " + used;
             if (!plan.Plan().empty()) tip += "\nPlan: " + plan.Plan();
-            tip += LimitLines(plan.Limits(), plan.ReadAt(), plan.IsAsking());
+            tip += LimitLines(plan.Limits(), plan.ReadAt(), plan.IsAsking(), kept ? kept->most : kNoCeiling);
             if (!plan.Problem().empty()) tip += "\n" + plan.Problem();
-            warns = plan.IsNearlyFull();
+            warns = until || plan.IsNearlyFull();
         }
         if (warns) ImGui::PushStyleColor(ImGuiCol_Text, color::kGold);
         const bool opens = StatusButton("account", Labeled(icon::kUser, text), tip + "\n\nClick to see the accounts");
@@ -305,7 +309,7 @@ void DrawAccountStatus(App& app) {
     const AccountLimit* fullest = used.Fullest(Now());
     const bool warns = used.state == Account::State::Out || used.FullUntil(Now()) || (fullest && fullest->used >= 0.9);
     if (warns) ImGui::PushStyleColor(ImGuiCol_Text, color::kGold);
-    const bool opens = isOther ? StatusButton("account", Labeled(icon::kSparkles, OtherModelText(tab)), OtherModelTip(assistant, tab)) : StatusButton("account", Labeled(icon::kUser, "Claude: " + StatusText(used)), AccountTip(used));
+    const bool opens = isOther ? StatusButton("account", Labeled(icon::kSparkles, OtherModelText(tab)), OtherModelTip(assistant, tab)) : StatusButton("account", Labeled(icon::kUser, "Claude: " + (used.ceiling < kNoCeiling && used.FullUntil(Now()) ? used.name + " \u00b7 " + FullText(used) : StatusText(used))), AccountTip(used));
     NameItem("Account in use");
     if (warns) ImGui::PopStyleColor();
     if (opens) {

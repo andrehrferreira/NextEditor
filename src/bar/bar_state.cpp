@@ -24,6 +24,11 @@ std::optional<BarState> BarStateFrom(const Json& json) {
             const Json& order = json["order"];
             state.order = {TextIn(order, "id"), TextIn(order, "project"), TextIn(order, "text"), TextIn(order, "note"), order.value("needsConfirm", true), order.value("goesIn", 0)};
         }
+        if (json.contains("voiceFiles")) {
+            const Json& files = json["voiceFiles"];
+            state.voiceFiles = {.size = files.value("size", 0), .done = files.value("done", 0), .percent = files.value("percent", 0), .from = TextIn(files, "from"), .pieces = {}, .problem = TextIn(files, "problem"), .hasProgram = files.value("hasProgram", true)};
+            for (const Json& each : files.value("pieces", Json::array())) state.voiceFiles->pieces.push_back({TextIn(each, "name"), TextIn(each, "licence")});
+        }
         return state;
     } catch (const Json::exception&) {
         return std::nullopt;

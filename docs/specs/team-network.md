@@ -28,7 +28,6 @@ A team that makes games shares large files, projects, AI services and graphics c
 |---------|-----|---------------|
 | `nexthost.exe`, part `team` | The rules: who may, which version is current, what is missing, what the page shows | Bytes of assets |
 | `nextlink.exe`, started by the host | The connections, the key of this PC, the check of signatures, the cutting and the pieces | Names of projects, limits, keys of services. It opens only files that the host named |
-| `nexthost.exe --lend`, started for the first request of a member | Requests of others to services of this PC, with their limits | Windows, projects, conversations |
 | `nextdoor` and the program `iroh-relay`, on the server | The door (who is a member, who knocks) and the relay | Assets, requests, names of projects and files |
 
 The host and `nextlink` speak in lines of JSON over its input and output (`PipedProgram`): `open`, `members`, `sign`, `send`, `hash`, `offer`, `withdraw`, `fetch`, `stop`, `limit`, and back `is-on`, `is-off`, `came`, `hashed`, `piece-count`, `whole`, `gone`, `gave`, `wrong-piece`, `failed`. The fields are in `link/README.md`. The bytes of a file never go through there.
@@ -303,17 +302,29 @@ The host part is built (`catalogue.*`, `rules.*`, `Meeting::Share` and `TakeProj
 
 ## AI services of others
 
-**Not built, and not lent now.** The terms of the services with a key do not clearly allow that a team uses one key: some say no, and others say nothing of it. So the editor has no code that lends one. What is below stays as the plan for a service whose terms allow it. The [3D script of a PC](#hardware-of-others) is the only thing that is lent, and limits, history and requests name their kind, so that another one can come.
+**Built:** the PC that lends (`src/nexthost/lend/lender.cpp`, and `src/nexthost/services/key_runs.cpp`, which asks the service): a right for each person and service, what counts, the history and the falls. And of who asks, what others lend, how much of it is used, and the own history (`lend/their_services.cpp`). The tools ask for it too (`services/team_keys.cpp`, `lend/borrow_keys.cpp`), and the page AI Services shows it. **Not built yet:** the page of the one who lends, with the limits and the history of each person. Limits, history and requests name their kind, such as `openai:image`.
 
-Bia asks for a picture. Her host sends the request to the PC of Rui, and that PC asks the service with his key and gives back the file. The key never leaves his PC: no message has a place for it.
+Bia asks for a picture. Her host sends the request to the PC of Rui, and that PC asks the service with his key and gives back the file. The key never leaves his PC: no message has a place for it, and a reason of the service that repeats it is changed.
 
-- **What can be lent:** services with a key or a credit in `src/nexthost/services`: OpenAI, OpenRouter, Kimi with a key, Meshy, Tripo, ElevenLabs, Jev. `Service` gets `mayBeLent`, off until somebody read in the terms of that service that a team may use one key, with the link in the catalogue.
+- **What can be lent:** services with a key or a credit in `src/nexthost/services`: OpenAI, OpenRouter, Kimi with a key, Meshy, Tripo, ElevenLabs, Jev. The terms of some of them do not clearly allow that a team uses one key. Nothing is lent to begin with, and the person whose key it is decides it with a press.
 - **What cannot:** the logins of Claude Pro and Max, ChatGPT and Codex, Kimi and Grok, and the local router, which answers with such logins. Their terms, as found, do not let another person use the account, and a request that passes through the PC of its owner is still use by another person, so the network has no way for them.
+
+| Operation | What it has of services |
+|-----------|-------------------------|
+| `team.lend` with `kind` | The limit of a day and a week for a person, in the unit of the kind. Both 0 takes it away. Only the person, with a press |
+| `team.lending` | `mine.services`: `all` that can be lent, `people` with limit and use, and `now`. `services`: what others lend to this person, with `day` and `week` as [used, limit], `unit`, `isReady` and `why`, also while their PC is off |
+| `team.lend-uses` | `services` with `lines` and `sums`. With `pc`, the own lines on that PC, when it lends a service |
+
+**The request** is `lend-make` with the kind, the most that it takes, up to 4 pictures, and a file with the work of at most 1 MB. That file has fixed members, and one with a model, an address or a key is refused: the person who lends chose the model. The PC that lends counts again from the file what it can take. What another PC says that it lends is checked too: a thing with a wrong member changes nothing, and a kind that this version does not know is passed over.
+
+**After a fall** the service is asked once at most. What had not gone out yet begins again. What was on its way fails with `may have been made` and counts with the most. A person who is taken out, a press on stop and the network turned off end a request in the same way: what went out is paid, so it counts, and its answer goes to nobody.
 
 ### For who asks
 
-- The page AI Services has `Meshy of Rui` in the order, below the own services. The tools and their parameters stay as they are. The note of an answer names it: `Made by Meshy of Rui`.
-- The host does not ask Bia before it, because it is not her money. She sees what is left, `12 of 20 today, 40 of 60 this week`, and once: `Rui's PC sees what you ask for. It writes down that you asked, and not what.`
+Built. Only the last point has no test of its own yet.
+
+- The page AI Services has `Meshy of Rui` in the order, below the own services until Bia moves it. It has no key, no model and no limit there, because those are of Rui. The tool `services` lists it to a session that asks, with why it is not ready. It wakes no conversation and adds nothing to one but the note of an answer. The tools and their parameters stay as they are. The note of an answer names it: `Made by Meshy of Rui`.
+- The host does not ask Bia before it, because it is not her money. She sees what she used, `12 of 20 today, 40 of 60 this week`, that his PC is off or why it is not ready, and once below the list: `Rui's PC sees what you ask for. It writes down that you asked, and not what.`
 - Rui is off, or the limit is reached: the next service of the order, as with a credit that ended. A request that may have been made is not asked for again.
 - A program of Bia with the [address on her PC](ai-services.md#programs-of-the-developer) can use it too. The listener of `local_http.cpp` stays on `127.0.0.1` on both PCs: nothing of it opens to the network.
 
@@ -329,26 +340,24 @@ Rui sets them for each person and each service: a number for a day and a number 
 
 - Things and tokens and not money, because the price is not always known. A limit of money at the service is the sure one, and the page says so with its link.
 - The PC with the key counts, so nobody can change the number elsewhere. It counts before the request goes out, with the most that it can take, and corrects it with the answer. After a crash the larger number stays.
-- A day begins at midnight of that PC, and a week on Monday. All PCs of a person count together. **Keep for me:** when the service tells its balance, a number that is left for Rui.
-- Setting a limit is the yes to pay. So the notice "this costs money" does not come up on his PC for these requests.
+- A day begins at midnight of that PC, and a week on Monday. All PCs of a person count together. The limit of a week that Rui set for himself holds for both together. **Keep for me** (not built): when the service tells its balance, a number that is left for Rui.
+- Setting a limit is the yes to pay. At most 4 requests of a person wait or run at once, apart from those of the graphics card. So the notice "this costs money" does not come up on his PC for these requests.
 
 ### The history
 
 `team/<network>/uses/2026-12.lines` on the PC that lends, one line for each request: time, person, PC, service, kind, model, how many, tokens, cost as the service told it, seconds and how it ended. **Never** the prompt, the answer, a picture, or a name of a project or file. 12 months are kept.
 
-The page shows a day, a week and a month by person and service, and the last 200 requests. Who lends sees their own services, each member sees their own use, and the owners get the sums of each day from every PC that is on. The same sums have the bytes of assets that each one gave and got.
+The page shows a day, a week and a month by person and service, and the last 200 requests. Who lends sees their own services, each member sees their own use, and the owners get the sums of each day from every PC that is on (not built). A line is written when the other PC took the result, or after 24 hours. The same sums have the bytes of assets that each one gave and got.
 
 ### It does not disturb the PC that serves
 
+It runs inside of the host, as a request of the person themselves does, and no conversation and no notice hears of it. Only a credit that ended is told to the person whose key it is.
+
 | What | How |
 |------|-----|
-| Apart from the editor | `nexthost.exe --lend`, a process of its own as `--models` is. When it falls, no window and no host notices, and the member gets an error |
-| Processor and memory | A job of Windows: 10% of the processors, 512 MB, priority of the background, and it can start no program. `nextlink` has one with 15% and 512 MB |
-| No files, no screen | What came and what was made is in memory, at most 64 MB for each request, and gone when it was given. No path of the member is used, no notice is shown, and no project or conversation is touched |
-| The own work first | At most 2 requests of members at the same service. After a `slow` of the service only those of members wait |
+| No files, no project | The work, its pictures and the result are in the folder of the request, and go with it. No path of the member is used |
+| The own work first | At most 2 requests of members at the same service, and the others wait |
 | Network | `team.upload` is 5 MB/s together for PCs outside of the house, and requests go before assets. In the same house there is no limit |
-
-It ends after 2 minutes without a request. **Stop lending** is on the page and in the status bar; what went out is finished.
 
 ## Hardware of others
 

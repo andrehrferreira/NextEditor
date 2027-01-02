@@ -26,6 +26,10 @@ public:
     static bool IsTold(std::string_view providerId) { return providerId == "kimi" || providerId == "codex" || providerId == "grok"; }
     /// To ask as soon as the pause since the last question allows it.
     void Want() { m_isWanted = true; }
+    /// The same for an account with a ceiling, where `pace` seconds after the last reading are enough. `read` is when another window read it.
+    void WantAfter(int64_t pace, int64_t read);
+    /// Nobody looked for longer than that. After a question without an answer the next one waits for the usual pause.
+    bool IsOld(int64_t pace, int64_t read) const;
     /// To call in every frame where the account is shown. Asks when nothing was asked yet or it is wanted, and only with a login.
     void Update(const ProviderSpec& spec, const std::filesystem::path& folder, const ProviderLogin& login);
 
@@ -51,6 +55,10 @@ private:
     Later<Answer> m_asked;
     int64_t m_readAt = 0;
     int64_t m_askedAt = 0;
+    /// When the last question ended, with an answer or without one.
+    int64_t m_triedAt = 0;
+    /// Seconds between two questions when that is less than usual, or 0.
+    int64_t m_pause = 0;
     bool m_isWanted = false;
 };
 

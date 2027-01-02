@@ -1,6 +1,7 @@
 #include "machines/port_rules.h"
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <string_view>
 
 namespace next {
@@ -57,7 +58,7 @@ PortRules::Attributes AttributesFrom(const Json& json, const std::string& name, 
         if (key == "label" && value.is_string()) attributes.label = Seen(text);
         // What opens a page by itself is told as the others: the person opens it.
         else if (key == "onAutoForward" && value.is_string()) attributes.news = text == "ignore" ? PortNews::Ignore : text == "silent" ? PortNews::Silent : PortNews::Tell;
-        else AddNew(notUsed, name + "." + key);
+        else AddNew(notUsed, std::format("{}.{}", name, key));
     }
     return attributes;
 }

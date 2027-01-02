@@ -1,6 +1,7 @@
 #pragma once
 #include "platform/web_send.h"
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -31,6 +32,8 @@ struct KindWords {
 };
 const std::vector<KindWords>& Kinds();
 const KindWords& WordsOf(Kind kind);
+/// What a limit of this kind counts, several of them, such as "pictures", or "tokens" for an answer.
+const char* UnitOf(Kind kind);
 /// The answer goes to the session, and no file is made.
 constexpr bool IsAnswer(Kind kind) { return kind == Kind::Chat || kind == Kind::Judge; }
 
@@ -119,6 +122,8 @@ struct Outcome {
     std::vector<Result> results = {};
     /// The answer to a question. Of decisions: a list in JSON, one for each question.
     std::string text = {};
+    /// The model that made it, when that is not the choice of the person of this PC.
+    std::string model = {};
     /// Of a question, 0 when the service does not say.
     int64_t tokensIn = 0, tokensOut = 0;
     /// The answer ends at the limit of what is written.
@@ -152,6 +157,10 @@ struct Service {
     bool isOwn = false;
     /// With isOwn: the one that somebody of the team lends. See team_script.h.
     bool isOfTeam = false;
+    /// With isOfTeam: the PC that lends this service with a key. See team_keys.h.
+    std::string lender = {};
+    /// It asks with the logins of the person at other services, and those are theirs alone: it is never lent to the team.
+    bool isOfLogins = false;
     /// It works without a key too.
     bool isKeyOptional = false;
     /// The kinds that want the key also then.
@@ -192,9 +201,12 @@ struct Service {
     bool AsksFirst() const { return isPaidByUse || (takesCredit && kCreditAsksFirst); }
 };
 
+/// One that is there never moves, because a thread can hold it while others are added at the end.
+using ServiceList = std::deque<Service>;
+
 /// All that the editor knows of, with and without an adapter.
-std::vector<Service> KnownServices();
-const Service* Find(const std::vector<Service>& services, std::string_view id);
+ServiceList KnownServices();
+const Service* Find(const ServiceList& services, std::string_view id);
 
 /// The name of the key of a service, as in `{key}` of a header.
 inline constexpr const char* kKeyName = "key";

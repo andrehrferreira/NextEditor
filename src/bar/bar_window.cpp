@@ -66,7 +66,7 @@ struct BarWindow::State {
             if (wide == kClosesToReopen) closesToReopen = true;
             else acts.push_back({{"do", "hide"}});
             return 0;
-        case WM_HOTKEY: return acts.push_back({{"do", "call"}, {"by", "keys"}}), 0;
+        case WM_HOTKEY: return acts.push_back(wide == kMuteKeys ? Json{{"do", "mute"}} : Json{{"do", "call"}, {"by", "keys"}}), 0;
         case kFromIcon:
             if (low == WM_LBUTTONUP || low == WM_RBUTTONUP || low == NIN_BALLOONUSERCLICK) acts.push_back({{"do", "call"}, {"by", "icon"}});
             return 0;
@@ -78,7 +78,8 @@ struct BarWindow::State {
         case WM_NCHITTEST: {
             POINT point{GET_X_LPARAM(low), GET_Y_LPARAM(low)};
             ScreenToClient(window, &point);
-            return static_cast<float>(point.y) < look.grip && static_cast<float>(point.x) < look.gripEnd ? HTCAPTION : HTCLIENT;
+            const float x = static_cast<float>(point.x);
+            return static_cast<float>(point.y) < look.grip && x < look.gripEnd && (x < look.holeFrom || x >= look.holeEnd) ? HTCAPTION : HTCLIENT;
         }
         case WM_NCLBUTTONDBLCLK: return 0; // the bar has no whole screen
         case WM_EXITSIZEMOVE: hasMoved = true; break;

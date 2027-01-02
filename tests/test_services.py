@@ -841,13 +841,18 @@ class ImageTest(ServicesTest):
         self.assertEqual(self.standing("router")["state"], "ready")
 
     def test_a_service_that_gives_the_key_back(self):
-        for status in (400, 401, 500):
-            self.router.answers = [error(status, f"You sent {self.key} and it is wrong")]
+        # JSON can write each letter as a number, and only who reads the answer sees the key in that.
+        other_way = error(400, f"You sent {self.key} and it is wrong")
+        other_way["body"] = json.dumps(other_way["body"]).replace(self.key, f"\\u{ord(self.key[0]):04x}{self.key[1:]}").encode()
+        for status, answer in ((400, None), (401, None), (500, None), ("400-other", other_way)):
+            self.router.answers = [answer or error(status, f"You sent {self.key} and it is wrong")]
             self.other.answers = [error(400, "no")]
             if status == 400:
                 self.ready()
             with self.assertRaises(nexteditor.EditorError) as raised:
                 self.call("generate_image", prompt="a door", to=f"door-{status}.png", service="router")
+            if answer:
+                self.assertIn("Its answer had the key in it", str(raised.exception))
             self.page.call("services.retry", service="router")
             self.assert_never_written(str(raised.exception), self.call("services"), self.page.call("services.list"))
 
@@ -1333,7 +1338,7 @@ class ProgramTest(ServicesTest):
         self.start(openrouter=chat("Yes."))
         self.assertEqual(self.programs(), {"address": "", "problem": "", "projects": []})
         self.assertFalse((self.services / "programs.json").exists())
-        for role in (None, "assistant", "voice", "bar"):
+        for role in (None, "assistant", "bar"):
             self.refuses("may not ask for services.programs", self.line(role).call, "services.programs", folder=self.folder.as_posix(), sealed="00", press="00" * 32)
         self.refuses("could not say that its button was pressed", self.page.call, "services.programs", folder=self.folder.as_posix(), sealed=self.sealed(new_key()), press="00" * 32)
         self.assertEqual((self.programs()["projects"], (self.services / "programs.dat").exists()), ([], False))
@@ -1615,7 +1620,7 @@ class WeekTest(ServicesTest):
     def test_only_the_person_sets_it(self):
         self.limits(openai={"image": 2})
         self.start(openai=picture())
-        for role in (None, "assistant", "voice", "bar"):
+        for role in (None, "assistant", "bar"):
             self.refuses("may not ask for services.limit", self.line(role).call, "services.limit", service="openai", kind="image", press="00" * 32)
         for more in ({}, {"press": "00" * 32}, {"most": 9, "press": "00" * 32}):
             self.refuses("button", self.page.call, "services.limit", service="openai", kind="image", **more)
@@ -1667,7 +1672,7 @@ class PaidTest(ServicesTest):
     def test_only_the_person_answers(self):
         making = self.ask()
         question = self.question()
-        for line in (self.agent, self.line("assistant"), self.line("voice")):
+        for line in (self.agent, self.line("assistant")):
             self.refuses("may not ask for services.asks", line.call, "services.asks")
             self.refuses("may not ask for services.allow", line.call, "services.allow", id=question["id"], answer="once")
         self.answer("no")
@@ -1882,7 +1887,7 @@ class PageTest(ServicesTest):
         self.refuses("AI Services", editor.window_input, steps=['click "Bring keys from .env files"'])
         given = {"folder": self.folder.as_posix(), "press": "00" * 32}
         keys = [{"service": "meshy", "file": ".env", "variable": "MESHY_API_KEY"}]
-        for role in (None, "assistant", "voice", "bar"):
+        for role in (None, "assistant", "bar"):
             line = self.line(role)
             self.refuses("may not ask for services.look", line.call, "services.look", **given)
             self.refuses("may not ask for services.import", line.call, "services.import", keys=keys, **given)

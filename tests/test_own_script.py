@@ -307,7 +307,7 @@ class RunTest(RunTestBase):
         self.plan()
         self.start()
         given = {"press": "00" * 32, "entry": {**entry(), "program": Path(sys.executable).as_posix(), "folder": self.tools.as_posix()}}
-        for role in (None, "assistant", "voice", "bar"):
+        for role in (None, "assistant", "bar"):
             self.refuses("may not ask for services.own", self.line(role).call, "services.own", **given)
         self.refuses("could not say that its button was pressed", self.page.call, "services.own", **given)
         self.refuses("could not say that its button was pressed", self.page.call, "services.own", press=given["press"])

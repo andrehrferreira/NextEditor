@@ -1,4 +1,5 @@
 #pragma once
+#include "agent/account_ceiling.h"
 #include "agent/accounts.h"
 #include "agent/agent_link.h"
 #include "agent/agy_link.h"
@@ -49,6 +50,8 @@ struct ModelChoice {
 
 /// What all the conversations of the editor share.
 struct AgentShared {
+    /// How much of the week of each account the editor may use.
+    AccountCeilings ceilings;
     /// The models of other companies.
     ModelService others;
     /// Claude Code, empty on a computer without it.
@@ -271,6 +274,8 @@ public:
 
     bool IsWorking() const { return m_isWorking || m_briefing.IsWorking(); }
     bool IsStopping() const { return m_stopBy > 0; }
+    /// Its answer, or an agent behind it, uses this account of Claude now.
+    bool WorksWith(const std::string& account) const { return m_link && m_processAccount == account && (m_isWorking || m_timeline.HasAgentAtWork()); }
     /// Ends its answer before it goes on with the account in use.
     bool WillLeave() const { return m_leaves; }
     /// The limit of the account ended in the middle of a request, or its login was lost.
@@ -281,6 +286,10 @@ public:
     bool CanContinue() const { return !IsWorking() && !m_open.empty(); }
     /// The last request ended with a problem that can pass by itself.
     bool HasEndedBadly() const { return m_endedBadly; }
+    /// The editor itself holds it back, because its account reached the ceiling of the person. It goes on by itself when that ends.
+    bool IsAtCeiling() const { return m_isAtCeiling; }
+    /// Until when the ceiling of the person holds back a request that it would begin now, with its account and its model. 0 when nothing does.
+    int64_t CeilingUntil(const App& app) const;
     /// It goes on when a limit ends, or when the login is back.
     bool IsAtLimit() const { return m_isAtLimit || m_isBlocked; }
     /// When it last told something, by TaskClock.
@@ -337,8 +346,11 @@ public:
     /// A model of another company answers it.
     bool HasOtherModel() const { return m_providerId == "claude" && !GoesOnWith().service.empty(); }
     bool IsModelStarting() const;
-    /// What was said waits for the way to that model and goes by itself.
+    /// What was said waits for the way to that model, or for how much of the plan is used, and goes by itself.
     bool WaitsForModel() const { return m_modelBy > 0; }
+    /// The account of Codex, Kimi or Grok with a ceiling, such as "codex/", of which the use has to be read: this works with it, or waits for the
+    /// reading, or for a week of which nobody said the end. Else empty.
+    std::string PlanToRead() const;
     /// The process of now has a model of another company, also while the conversation leaves it.
     bool IsProcessOfOthers() const;
     /// Which one, as its service names it.
@@ -379,6 +391,8 @@ public:
         bool isHeld = false;
         /// What came from other windows and goes in with it: the project and the whole text. The draft is empty when the person wrote nothing.
         std::vector<std::pair<std::string, std::string>> relayed = {};
+        /// It has the briefing already, or needs none.
+        bool isBriefed = false;
     };
     const std::vector<Queued>& Queue() const { return m_queue; }
     /// Removes a queued message from the queue and timeline (cancelling async delivery on Claude when needed).
@@ -437,6 +451,18 @@ private:
     /// If an agent of another maker asks nothing in this mode.
     bool IsFree(const std::string& mode) const;
     void Send(App& app, std::vector<Queued> messages);
+    /// Keeps messages that the ceiling of the account does not let go, after what it stopped before.
+    void KeepForCeiling(App& app, std::vector<Queued> messages);
+    /// Says that it waits for the ceiling, and lets the editor look for another account.
+    void StopAtCeiling(App& app);
+    /// Ends the work of an account that reached its ceiling meanwhile, between two requests.
+    void HoldAtCeiling(App& app);
+    /// Goes on when the week is new, the person allows more, or another account or model takes it.
+    void LeaveCeiling(App& app);
+    /// A tool of the answer itself works or waits for a yes, so no request of it runs now.
+    bool IsInTool() const;
+    /// The account that its requests go to, such as "work", and the percent of its week that the editor may use.
+    std::pair<std::string, int> CeilingOf() const;
     void Take(App& app, const Json& message);
     void TakePast(const ReadConversation& read);
     void BeginTurn();
@@ -482,7 +508,10 @@ private:
     /// Continue, with a word about what changed.
     void Repeat(App& app, const std::string& notice);
     /// Also opens the way, when nothing did that yet. False after the longest wait, so that the start tells the problem.
-    bool HasToWaitForModel();
+    bool HasToWaitForModel(const App& app);
+    /// Codex, Kimi and Grok say with no answer how much of the plan is used, and other people use it too. So with a ceiling the editor looks before
+    /// it sends, unless somebody looked a short time ago. The file of the ceilings and the page of the accounts get the same reading.
+    bool HasToReadPlan(const App& app) const;
     void SendWaited(App& app);
     /// Leaves the process of the old account and does what waited for that.
     /// With `hasWord` the message that waits says what to do there, so what was cut off is not taken up again.
@@ -494,6 +523,8 @@ private:
     void SendHeld(App& app);
     void AskMeters();
     void AskTitle(const std::string& text);
+    /// The same for the first message, when it was sent or waits for the ceiling.
+    void TitleFrom(const App& app, const std::string& text);
     void Changed() { m_shared.hasChanged = true; }
 
     AgentShared& m_shared;
@@ -538,6 +569,8 @@ private:
     std::vector<Queued> m_queue;
     /// Until when they wait for the way to the model of another company, or 0.
     double m_modelBy = 0;
+    /// No reading came in that time, so what waited goes by the last one.
+    bool m_goesUnread = false;
     /// Agents that ended with their process in the middle of the work. The next message tells it to Claude.
     std::vector<LostAgent> m_lostAgents;
     Work m_work;
@@ -548,6 +581,16 @@ private:
     bool m_endedBadly = false;
     /// The limit of a model of another company, also in Claude Code, for which m_isBlocked is not set.
     bool m_isAtLimit = false;
+    bool m_isAtCeiling = false;
+    /// What is open waits for the ceiling and was never sent.
+    bool m_isUnsent = false;
+    /// The editor ended meanwhile, so the draft has it, and goes by itself.
+    bool m_sendsDraft = false;
+    /// Until when the request of now may end by itself at the ceiling, 0 while there is none to wait for, and if one ended since then.
+    double m_holdBy = 0;
+    bool m_isBetween = false;
+    /// The words for a title that the ceiling did not let ask for.
+    std::string m_titleFrom;
     /// Those that the message of this turn tells about. They count as lost until Claude took it, which `m_isTaken` says.
     std::vector<LostAgent> m_toldAgents;
     bool m_isTaken = true;

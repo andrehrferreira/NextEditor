@@ -24,9 +24,9 @@ uint64_t NowOfWindows() {
 
 /// False for a name that is no whole text, which no record can have.
 bool TextOf(std::wstring_view name, std::string& text) {
-    const int length = static_cast<int>(name.size()), size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), length, nullptr, 0, nullptr, nullptr);
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), nullptr, 0, nullptr, nullptr);
     text.assign(static_cast<size_t>(std::max(size, 0)), 0);
-    if (size > 0) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), length, text.data(), size, nullptr, nullptr);
+    if (size > 0) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), text.data(), size, nullptr, nullptr);
     std::ranges::replace(text, '\\', '/');
     return size > 0;
 }
@@ -304,10 +304,11 @@ void Look::Visit(const std::string& start, AssetRules::Named named, double at) {
             if (!TextOf(found.cFileName, path) || path == "." || path == ".." || IsLink(found)) continue;
             const bool isFolder = found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
             if (isFolder && path.starts_with('.')) continue;
-            if (!folder.empty()) path = folder + "/" + path;
+            if (!folder.empty()) path.insert(0, folder + "/");
             const AssetRules::Named each = m_rules->Look(of, path, isFolder);
-            if (isFolder && !each.byOthers && m_rules->MayHold(path) && path.size() < 3 * kMostLetters) folders.emplace_back(std::move(path), each);
-            if (!isFolder && each.IsAsset()) LookAtFile(path, Whole(found.nFileSizeHigh, found.nFileSizeLow), Whole(found.ftLastWriteTime.dwHighDateTime, found.ftLastWriteTime.dwLowDateTime), at);
+            if (isFolder) {
+                if (!each.byOthers && m_rules->MayHold(path) && path.size() < 3 * kMostLetters) folders.emplace_back(std::move(path), each);
+            } else if (each.IsAsset()) LookAtFile(path, Whole(found.nFileSizeHigh, found.nFileSizeLow), Whole(found.ftLastWriteTime.dwHighDateTime, found.ftLastWriteTime.dwLowDateTime), at);
         }
         const DWORD problem = GetLastError();
         if (search != INVALID_HANDLE_VALUE) FindClose(search);

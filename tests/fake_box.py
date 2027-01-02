@@ -135,7 +135,11 @@ class Box:
             if has("gone"):
                 fail("", 137)
             if has("die"):
-                (FOLDER / "die").unlink()
+                try:
+                    (FOLDER / "die").unlink()
+                except PermissionError:  # the test writes it still
+                    time.sleep(0.02)
+                    continue
                 fail("nextbox: a fault", 3)
             if (now := sorted(inside())) != before:
                 before = now

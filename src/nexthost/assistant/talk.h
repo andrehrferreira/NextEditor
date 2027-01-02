@@ -24,6 +24,8 @@ public:
     ~Talk() { End(); }
     /// Goes with the next request. While an answer is made, sentences wait and go together.
     void Say(std::string text);
+    /// The same for what the voice heard. `confidence` says how sure its program is of the words.
+    void Hear(std::string text, double confidence);
     /// Ends the answer that is being made. False when there is none.
     bool Stop();
     /// `tellNow` gives the lines of the program for a request: the windows, and what became of the orders.
@@ -48,6 +50,7 @@ public:
     Json Describe() const;
 
 private:
+    void Add(Sentence sentence);
     void Read(HostBase& host);
     void TakeMessage(HostBase& host, const Json& message);
     void Finish(const std::string& answer, const std::string& wrong);

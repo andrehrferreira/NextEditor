@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 import urllib.request
 
-from editor import ROOT, nexteditor, wait_until
+from editor import ROOT, free_port, nexteditor, wait_until
 import test_container_window
 from test_container_window import KEYS, MAY_ANSWER, OPEN, SEEN, TYPED
 from test_kept_terminal import KeptTest
@@ -56,12 +56,6 @@ class Server(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
-
-
-def free_port():
-    with socket.socket() as asked:
-        asked.bind(("127.0.0.1", 0))
-        return asked.getsockname()[1]
 
 
 def is_open(port):

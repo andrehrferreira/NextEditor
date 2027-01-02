@@ -1,4 +1,5 @@
 #pragma once
+#include "nexthost/assistant/phrase.h"
 #include "nexthost/part.h"
 #include <map>
 #include <string>
@@ -17,6 +18,8 @@ public:
     void Take(const HostBase& host, const HostEvent& event);
     struct Said {
         std::string text;
+        /// Shorter, and only of the kinds that bring the bar.
+        Phrase aloud;
         /// The bar comes to the screen for it.
         bool comes = false;
         int count = 0;

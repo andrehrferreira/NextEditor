@@ -115,14 +115,14 @@ bool SaysServer(std::string_view name) {
     return std::ranges::any_of(kWords, [&](std::string_view word) { return Holds(name, word); });
 }
 
-const Service* WithVariable(const std::vector<Service>& services, std::string_view name) {
+const Service* WithVariable(const ServiceList& services, std::string_view name) {
     const auto found = std::ranges::find_if(services, [&](const Service& service) { return std::ranges::contains(service.variables, name, [](const char* each) { return std::string_view(each); }); });
     return found == services.end() ? nullptr : &*found;
 }
 
 } // namespace
 
-EnvLook LookForKeys(const fs::path& folder, const std::vector<Service>& services) {
+EnvLook LookForKeys(const fs::path& folder, const ServiceList& services) {
     std::error_code problem;
     if (!folder.is_absolute() || !fs::is_directory(folder, problem)) throw std::runtime_error("There is no such folder. Write its whole path, such as C:/projects/game");
     const auto end = std::chrono::steady_clock::now() + kLongestLook;

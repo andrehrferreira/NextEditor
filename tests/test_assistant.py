@@ -64,11 +64,14 @@ def processor_time(process):
     return sum((each.dwHighDateTime << 32 | each.dwLowDateTime) for each in times[2:]) / 1e7
 
 
-class BarTest(FolderTest):
+class BarBase(FolderTest):
+    """A bar that shows what is in a file."""
+    PICTURES = PICTURES
+
     def setUp(self):
         super().setUp()
         self.file = self.folder / "bar.json"
-        PICTURES.mkdir(exist_ok=True)
+        self.PICTURES.mkdir(exist_ok=True)
 
     def bar(self, name, *extra, **state):
         self.show(name, **state)
@@ -79,7 +82,7 @@ class BarTest(FolderTest):
         return self.picture(name)
 
     def show(self, name, **state):
-        picture = PICTURES / f"bar-{name}.png"
+        picture = self.PICTURES / f"bar-{name}.png"
         picture.unlink(missing_ok=True)
         self.file.write_text(json.dumps({"opens": 1, "isShown": True, "picture": picture.as_posix(), **state}), encoding="utf-8")
 
@@ -100,6 +103,8 @@ class BarTest(FolderTest):
             user.PostMessageW(self.window, message, 0, place)
             time.sleep(0.15)
 
+
+class BarTest(BarBase):
     def test_every_state_can_be_read(self):
         """No text under 16 pixels, and none with a contrast under 7 to 1."""
         states = {
@@ -743,8 +748,9 @@ print(place.with_name("runs.json").read_text())"""
         self.assertNotIn("Segredo-xyzzy", self.log())
 
 
-class OrderTest(TalkBase, AgentTest):
+class OrderBase(TalkBase, AgentTest):
     """An order that arrives in a real window, whose conversation is the fake Claude too."""
+    FIRST = "The person typed this to the assistant"
 
     def open_window(self, *more):
         steps = [part for step in (*OPEN, *more, "wait 1000000") for part in ("--step", step)]
@@ -762,8 +768,10 @@ class OrderTest(TalkBase, AgentTest):
                 content = record.get("message", {}).get("content")
                 if record.get("type") == "user":
                     texts += [content] if isinstance(content, str) else [part.get("text", "") for part in content]
-        return next((text for text in texts if text.startswith("The person typed this to the assistant")), None)
+        return next((text for text in texts if text.startswith(self.FIRST)), None)
 
+
+class OrderTest(OrderBase):
     def test_a_confirmed_order_arrives_word_for_word_with_the_mark(self):
         editor = self.open_window()
         project = self.agent.call("windows")["windows"][0]["project"]

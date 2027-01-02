@@ -241,8 +241,8 @@ void SharedDeletion::Tell(App& app) {
     std::string few, all;
     size_t count = 0;
     for (const auto& [path, why] : m_stays) {
-        if (count++ < kNamed) few += (few.empty() ? "" : "; ") + path + ": " + why;
-        all += "\n" + path + ": " + why;
+        if (count++ < kNamed) few += std::format("{}{}: {}", few.empty() ? "" : "; ", path, why);
+        all += std::format("\n{}: {}", path, why);
     }
     if (!m_isFolder) return app.Notify(LogLevel::Warning, "Explorer", "Not deleted for the team. " + few);
     if (count > kNamed) app.Log(LogLevel::Warning, "Explorer", "Not deleted for the team:" + all), few += std::format("; and {} more, which are in the log", count - kNamed);

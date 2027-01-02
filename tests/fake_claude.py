@@ -8,7 +8,7 @@ not taken: it asks if the conversation may go on with this login, and the next m
 With "waits" a login never ends, as when the person closed the page, and it writes its process in logins.txt for as long as it is alive.
 What the program was asked is added to asked.jsonl there, the name of each request to requests.txt, and how far each process came to steps.txt.
 With "old" it is a version that cannot begin a message in the middle of an answer, and that stops the agents at every interrupt.
-With "refills" there is room again when "returns" is over. "goes_on" is a list of scripts, one for each time that the editor
+With "refills" there is room again when "returns" is over. "week" is the part used of the week, which ends at "week_returns" when that is another time, and 0 there tells no end. "goes_on" is a list of scripts, one for each time that the editor
 says that work is left, and the last one stays. Without it nothing is done then.
 While there is a file "holds" there, it has a message and does not take it, for a minute at most. With "sleeps" it does not say that it is ready.
 
@@ -562,7 +562,9 @@ class Claude:
         if "used" not in who or who.get("expired"):
             return {"rate_limits_available": False, "rate_limits": None}
         returns = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(who.get("returns", time.time() + 7200)))
-        return {"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": min(100, 100 * who["used"]), "resets_at": returns}, "seven_day": {"utilization": 100 * who.get("week", 0.1), "resets_at": returns}}}
+        week_ends = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(who["week_returns"])) if who.get("week_returns") else None if "week_returns" in who else returns
+        return {"rate_limits_available": True, "rate_limits": {"five_hour": {"utilization": min(100, 100 * who["used"]), "resets_at": returns}, "seven_day": {"utilization": 100 * who.get("week", 0.1), "resets_at": week_ends},
+                                                                    **({"seven_day_opus": {"utilization": 100 * who["opus"], "resets_at": week_ends}} if "opus" in who else {})}}
 
     def on_generate_session_title(self, request):
         if account().get("untitled"):

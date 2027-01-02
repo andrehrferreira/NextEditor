@@ -4,6 +4,7 @@
 #include "nexthost/sign_in.h"
 #include "platform/files.h"
 #include "platform/process.h"
+#include "platform/screen_taken.h"
 #include "settings/settings.h"
 #include <algorithm>
 #include <array>
@@ -179,7 +180,7 @@ void HostServer::Begin(const std::shared_ptr<RemoteRequest>& request) {
         if (const auto as = message.find("as"); as != message.end() && m_options.owner && request->process == m_options.owner) {
             call.process = as->value("process", request->process);
             const std::string role = as->value("role", "agent");
-            for (const HostRole each : {HostRole::Window, HostRole::Bar, HostRole::Voice, HostRole::Assistant, HostRole::Agent})
+            for (const HostRole each : {HostRole::Window, HostRole::Bar, HostRole::Assistant, HostRole::Agent})
                 if (role == NameOf(each)) call.role = each;
         } else {
             call.role = m_roles.RoleOf(request->process);
@@ -244,6 +245,16 @@ std::filesystem::path HostServer::Claude() const { return m_options.isHidden || 
 ForgePrograms HostServer::Forge() const { return {(m_options.isHidden || m_options.owner) && m_options.forge.empty(), m_options.forge}; }
 // Without them a check would go to the network of the person.
 TeamPrograms HostServer::Team() const { return m_options.isHidden || m_options.owner ? m_options.team : TeamPrograms{OwnProgram().parent_path() / nexthost::kLinkProgram, {}}; }
+// Without them a check would open the microphone of the person.
+VoicePrograms HostServer::Voice() const {
+    VoicePrograms voice = m_options.isHidden || m_options.owner ? m_options.voice : VoicePrograms{OwnProgram().parent_path() / nexthost::kVoiceProgram};
+    voice.files = m_options.store / "voice", voice.isCheck = m_options.isHidden || m_options.owner;
+    return voice;
+}
+bool HostServer::IsScreenTaken() const {
+    std::error_code failed;
+    return m_options.isHidden || m_options.owner ? !m_options.voice.screen.empty() && std::filesystem::exists(m_options.voice.screen, failed) : next::IsScreenTaken();
+}
 
 // ─── The life ───────────────────────────────────────────────────────────────
 

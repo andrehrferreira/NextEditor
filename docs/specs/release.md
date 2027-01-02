@@ -128,7 +128,7 @@ A computer of GitHub shares its address with others, and GitHub answers 60 quest
 ## Not done yet
 
 - **A certificate.** The owner decided to go without one for now. Windows can show ["Windows protected your PC"](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) for the downloaded installer, and the person chooses **More info**, then **Run anyway**. Smart App Control of Windows 11, where it is on, can block it without that choice.
-- **An upgrade from one release to the next** ([update-and-reopen](update-and-reopen.md)) is tried here with a server and releases of a test. With the MSI it is the workflow above, which has not run yet.
+- **An upgrade from one release to the next** ([update-and-reopen](update-and-reopen.md)) is tried here with a server and releases of a test. With the MSI it is the workflow above: 0.9.0 to 0.9.1, from GitHub itself, worked on 2027-01-01. With a draft it has not run yet.
 - **What the person turned on in the editor** stays in Windows after the removal: the menu of the Explorer and the command `next` (`--register`), the bridge of Chrome, and the start with Windows.
 - **The host** ([nexthost](nexthost.md)) runs from a copy in `%APPDATA%\NextEditor`, which stays. It ends 1 minute after the last window, but with the assistant on it goes on after the removal.
 - **An upgrade while Chrome uses its bridge**, or while Claude works in a window, is not tried.

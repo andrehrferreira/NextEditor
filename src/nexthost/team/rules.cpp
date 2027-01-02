@@ -44,7 +44,8 @@ bool ReadLetters(std::string_view text, size_t& at, std::bitset<256>& letters) {
                 if (known->second(each) || (known->first == "upper" && std::islower(each))) letters.set(static_cast<size_t>(each));
             at = end + 1, before = -1;
         } else {
-            if (text[at] == '\\' && ++at >= text.size()) return false;
+            if (text[at] == '\\') ++at;
+            if (at >= text.size()) return false;
             before = static_cast<unsigned char>(text[at++]);
             letters.set(static_cast<size_t>(before));
         }

@@ -58,6 +58,8 @@ public:
     static bool IsCurrent(const PullReview& review, const PullRequest& pull) { return review.commit == pull.commit && review.target == pull.target; }
     /// Why it cannot start, for people. Empty when it can.
     std::string WhyNoReview(const App& app, const std::string& key) const;
+    /// Why the account that would pay for a review may not now, empty when it may. A merge alone asks no model, so it goes on.
+    static std::string HeldReview(const App& app);
     /// With `isToMerge` a clean one goes on with the approval and the merge. Only after a click for exactly this.
     void StartReview(App& app, const PullRequest& pull, bool isToMerge);
     /// Approves and merges the commit whose review was clean. Only after a click for exactly this.

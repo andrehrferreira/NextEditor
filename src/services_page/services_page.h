@@ -33,6 +33,10 @@ private:
     void Tell(App& app, const char* operation, Json parameters);
     void DrawKind(App& app, const Json& kind);
     void DrawService(App& app, const std::string& kind, const Json& services, size_t index);
+    /// What is left of one that a colleague lends, below its line, or why it is not ready.
+    void DrawLeft(const std::string& name, const Json& lent, const char* state);
+    /// What the PCs of those who lend see.
+    void DrawWhatTheySee();
     void DrawModel(App& app, const std::string& kind, const std::string& service, const std::string& model);
     void DrawJobs();
     /// The key of the conversations with a model of another company, which need nothing of the host.
@@ -49,6 +53,8 @@ private:
     Json m_ownScript;
     /// The same of the limits for the week.
     Json m_weekLimit = Json::object();
+    /// What the page says of those that others lend, by kind and name, and what their PCs see.
+    Json m_lent = Json::object();
 };
 
 } // namespace next

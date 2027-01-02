@@ -102,10 +102,11 @@ void Read(App& app, PortsOfOne& one) {
     const unsigned long long changes = one.link->Changes();
     if (std::exchange(one.isRead, true) && changes == one.changes) return;
     one.changes = changes;
+    const std::vector<unsigned short> news = one.link->TakeNews(); // before the list, which has all of their ports then
     one.isReady = one.link->IsReady(), one.problem = one.link->Problem(), one.list = one.link->List();
     if (const bool wasOver = std::exchange(one.isOver, one.link->IsOver()); one.isOver && !wasOver && !one.problem.empty())
         app.Notify(LogLevel::Warning, "Container", std::format("The ports of {} do not come here. {}", one.name, one.problem));
-    for (const unsigned short inside : one.link->TakeNews()) {
+    for (const unsigned short inside : news) {
         const ContainerPort* port = Find(one, inside);
         if (!port || !port->here) continue;
         std::erase_if(one.notices, [&](const PortNotice& each) { return each.inside == inside; });

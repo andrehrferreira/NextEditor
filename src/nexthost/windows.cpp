@@ -77,7 +77,7 @@ void HostWindows::Report(unsigned long process, const Json& report) {
     if (window == m_windows.end()) throw std::runtime_error("Say hello first");
     HostWindow now{.process = process, .build = window->build, .folder = TextIn(report, "folder"), .project = TextIn(report, "project"), .conversations = {}, .report = report};
     now.report["process"] = process;
-    for (const Json& each : ArrayIn(report, "accounts")) now.accounts.push_back({TextIn(each, "name"), TextIn(each, "folder"), FlagIn(each, "isUsed")});
+    for (const Json& each : ArrayIn(report, "accounts")) now.accounts.push_back({TextIn(each, "name"), TextIn(each, "folder"), FlagIn(each, "isUsed"), TextIn(each, "held")});
     now.report.erase("accounts"); // `windows` gives the report to every agent, and the host keeps it on the disk
     now.frontAt = FlagIn(report, "inFront") ? SteadySeconds() : window->frontAt;
     for (const Json& each : ArrayIn(report, "conversations")) now.conversations.push_back(ConversationFrom(each));

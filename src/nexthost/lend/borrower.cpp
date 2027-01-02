@@ -30,32 +30,23 @@ constexpr std::array<std::string_view, 8> kEnds{"made", "failed", "by-time", "st
 constexpr const char* kOff = "The network of the team is off";
 constexpr const char* kNotReady = "The network is not ready yet. Try it again in a moment";
 
-bool IsNumber(const Json& json, double most) { return json.is_number() && json.get<double>() >= 0 && json.get<double>() <= most; }
-bool IsCount(const Json& json, double most) { return json.is_number_unsigned() && IsNumber(json, most); }
-
-/// What was used and the limit.
-bool IsUse(const Json& json) {
-    return json.is_array() && json.size() == 2 && std::ranges::all_of(json, [](const Json& each) { return IsNumber(each, kMostNumber); });
-}
-
 bool IsThing(const Json& thing) {
     return HasOnly(thing, {"kind", "takes", "most", "day", "week", "before", "forAway"}) && thing["kind"] == kScript && thing["takes"].is_array() && !thing["takes"].empty() && thing["takes"].size() <= kMostPictures + 1 &&
-        std::ranges::all_of(thing["takes"], [](const Json& each) { return IsCount(each, kMostPictures); }) && IsNumber(thing["most"], kMostMinutes) && IsUse(thing["day"]) && IsUse(thing["week"]) && IsCount(thing["before"], kMostNumber) && thing["forAway"].is_boolean();
+        std::ranges::all_of(thing["takes"], [](const Json& each) { return IsCount(each, kMostPictures); }) && IsNumber(thing["most"], kMostMinutes) && IsUse(thing["day"], kMostNumber) && IsUse(thing["week"], kMostNumber) && IsCount(thing["before"], kMostNumber) && thing["forAway"].is_boolean();
 }
 
-bool IsLine(const Json& line) {
-    return HasOnly(line, {"time", "pc", "kind", "minutes", "end"}) && line["time"].is_number_unsigned() && line["time"].get<uint64_t>() < (1ull << 40) && line["pc"].is_string() && line["kind"] == kScript && IsNumber(line["minutes"], kMostMinutes) && line["end"].is_string() &&
+bool IsLine(const Json& line, bool isOfServices) {
+    return HasOnly(line, {"time", "pc", "kind", "minutes", "end"}) && line["time"].is_number_unsigned() && line["time"].get<uint64_t>() < (1ull << 40) && line["pc"].is_string() && (isOfServices ? ServiceKindOf(line["kind"]).words != nullptr : line["kind"] == kScript) && IsNumber(line["minutes"], isOfServices ? kMostOfService : kMostMinutes) && line["end"].is_string() &&
         std::ranges::contains(kEnds, line["end"].get_ref<const std::string&>());
 }
 
-/// A text of another PC that goes to a person and a conversation: short, in one line, and it cannot end its own quotation.
-std::string Said(const std::string& pc, const Json& why) {
+} // namespace
+
+std::string TeamBorrower::Said(const std::string& pc, const Json& why) {
     std::string text = team::ShownName(why.get_ref<const std::string&>(), kLongestWhy);
     std::ranges::replace(text, '"', '\'');
     return text.empty() ? std::format("{} did not make it and did not say why", pc) : std::format("{} said: \"{}\"", pc, text);
 }
-
-} // namespace
 
 TeamBorrower::~TeamBorrower() {
     if (TheDesk().borrower == this) TheDesk().borrower = nullptr;
@@ -82,7 +73,7 @@ void TeamBorrower::Update(HostBase& host) {
 }
 
 void TeamBorrower::HasFallen() {
-    m_fetches.clear(), m_stopping.clear();
+    m_fetches.clear(), m_stopping.clear(), m_services.Clear();
     for (Request& request : m_open) request.Restart();
     for (auto& [pc, lent] : m_lends) lent.isSaid = false;
 }
@@ -99,7 +90,7 @@ void TeamBorrower::Read(const fs::path& place) {
     try {
         const Json kept = Json::parse(ReadFile(m_place / kFile));
         for (const Json& each : kept.at("open"))
-            m_open.push_back({.name = each.at("name"), .id = each.at("id"), .pc = each.at("pc"), .pcName = each.at("pcName"), .words = each.at("words"), .pictures = each.at("pictures"), .asked = each.at("asked"), .isHeard = each.at("isHeard"), .stage = static_cast<Request::Stage>(each.at("stage").get<int>()), .files = each.at("files"), .why = each.at("why")});
+            m_open.push_back({.name = each.at("name"), .id = each.at("id"), .pc = each.at("pc"), .pcName = each.at("pcName"), .words = each.at("words"), .pictures = each.at("pictures"), .asked = each.at("asked"), .isHeard = each.at("isHeard"), .stage = static_cast<Request::Stage>(each.at("stage").get<int>()), .files = each.at("files"), .why = each.at("why"), .kind = each.value("kind", kScript), .most = each.value("most", uint64_t(0)), .model = each.value("model", ""), .isNotMade = each.value("isNotMade", false)});
         for (const Json& each : kept.at("overs")) m_overs.push_back({.id = each.at("id"), .pc = each.at("pc"), .time = each.at("time")});
         for (const auto& [pc, thing] : kept.at("lends").items())
             if (IsThing(thing)) m_lends[pc] = {.thing = thing};
@@ -110,14 +101,14 @@ void TeamBorrower::Read(const fs::path& place) {
 }
 
 void TeamBorrower::Forget() {
-    m_place.clear(), m_open.clear(), m_overs.clear(), m_lends.clear(), m_fetches.clear(), m_stopping.clear(), m_lines.clear();
+    m_place.clear(), m_open.clear(), m_overs.clear(), m_lends.clear(), m_fetches.clear(), m_stopping.clear(), m_lines.clear(), m_services.Clear();
     m_toSweep = true, m_isUnwritten = m_isAtRest = false;
 }
 
 bool TeamBorrower::Write() {
     Json open = Json::array(), overs = Json::array(), lends = Json::object();
     for (const Request& each : m_open)
-        open.push_back({{"name", each.name}, {"id", each.id}, {"pc", each.pc}, {"pcName", each.pcName}, {"words", each.words}, {"pictures", each.pictures}, {"asked", each.asked}, {"isHeard", each.isHeard}, {"stage", static_cast<int>(each.stage)}, {"files", each.files}, {"why", each.why}});
+        open.push_back({{"name", each.name}, {"id", each.id}, {"pc", each.pc}, {"pcName", each.pcName}, {"words", each.words}, {"pictures", each.pictures}, {"asked", each.asked}, {"isHeard", each.isHeard}, {"stage", static_cast<int>(each.stage)}, {"files", each.files}, {"why", each.why}, {"kind", each.kind}, {"most", each.most}, {"model", each.model}, {"isNotMade", each.isNotMade}});
     for (const Over& each : m_overs) overs.push_back({{"id", each.id}, {"pc", each.pc}, {"time", each.time}});
     for (const auto& [pc, lent] : m_lends) lends[pc] = lent.thing;
     const std::string wrong = WriteWhole(m_place / kFile, Json{{"open", open}, {"overs", overs}, {"lends", lends}}.dump(1, ' ', false, Json::error_handler_t::replace));
@@ -143,7 +134,7 @@ void TeamBorrower::Rest() {
     // What was made is paid for, and needs nobody any more on its way into the project.
     std::erase_if(m_open, [](const Request& request) { return request.stage != Request::Stage::Made; });
     Write();
-    m_fetches.clear(), m_stopping.clear(), m_lines.clear();
+    m_fetches.clear(), m_stopping.clear(), m_lines.clear(), m_services.Clear();
     for (auto& [pc, lent] : m_lends) lent.isSaid = false;
     m_isAtRest = m_toSweep = true, m_sweepsAt = 0;
 }
@@ -196,18 +187,15 @@ void TeamBorrower::Step(Request& request) {
     if (request.HasEnded()) return;
     if (request.stage == Stage::Hashes) {
         if (std::exchange(request.isHashing, true)) return;
-        for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "hash"}, {"path", PathText(FolderOf(request) / PictureName(i, request.pictures[i].at("type").get<std::string>()))}});
+        for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "hash"}, {"path", PathText(PictureOf(request, i))}});
         return;
     }
     if (IsOn(request.pc)) {
         if (!std::exchange(request.isOffered, true))
-            for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "offer"}, {"file", request.pictures[i].at("file")}, {"path", PathText(FolderOf(request) / PictureName(i, request.pictures[i].at("type").get<std::string>()))}, {"to", Json::array({request.pc})}});
+            for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "offer"}, {"file", request.pictures[i].at("file")}, {"path", PathText(PictureOf(request, i))}, {"to", Json::array({request.pc})}});
         if (!request.isAnswered && SteadySeconds() >= request.saysAt) {
             request.saysAt = SteadySeconds() + kSayAgain;
-            Json word = {{"say", "lend-make"}, {"id", request.id}, {"kind", kScript}};
-            if (request.pictures.empty()) word["words"] = request.words;
-            else word["pictures"] = request.pictures;
-            SayTo(request.pc, std::move(word));
+            SayTo(request.pc, WordFor(request));
             Dies("borrow-said");
         }
     }
@@ -255,13 +243,18 @@ void TeamBorrower::Withdraw(Request& request) {
             m_stopping.insert(part);
         }
     if (std::exchange(request.isOffered, false))
-        for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "withdraw"}, {"file", request.pictures[i].at("file")}, {"path", PathText(FolderOf(request) / PictureName(i, request.pictures[i].at("type").get<std::string>()))}});
+        for (size_t i = 0; i < request.pictures.size(); ++i) m_link.Say({{"do", "withdraw"}, {"file", request.pictures[i].at("file")}, {"path", PathText(PictureOf(request, i))}});
 }
 
 void TeamBorrower::SayOver(Over& over) {
     if (!IsOn(over.pc) || SteadySeconds() < over.saysAt) return;
     over.saysAt = SteadySeconds() + kSayAgain;
     SayTo(over.pc, {{"say", "lend-over"}, {"id", over.id}});
+}
+
+fs::path TeamBorrower::PictureOf(const Request& request, size_t number) const {
+    const std::string& type = request.pictures[number].at("type").get_ref<const std::string&>();
+    return FolderOf(request) / (type == kWork ? "work.json" : PictureName(number, type));
 }
 
 fs::path TeamBorrower::FileOf(const Request& request, size_t number) const { return FolderOf(request) / std::format("model-{}{}", number + 1, request.files[number].at("end").get<std::string>()); }
@@ -280,7 +273,7 @@ bool TeamBorrower::TakeHash(const std::string& path, const std::string& file) {
     if (!request || request->stage != Request::Stage::Hashes) return true;
     if (file.empty()) return Fail(*request, "Its picture could not be read"), true;
     for (size_t i = 0; i < request->pictures.size(); ++i)
-        if (picture.filename() == PathFrom(PictureName(i, request->pictures[i].at("type").get<std::string>()))) request->pictures[i]["file"] = file;
+        if (picture.filename() == PictureOf(*request, i).filename()) request->pictures[i]["file"] = file;
     if (std::ranges::any_of(request->pictures, [](const Json& each) { return !each.contains("file"); })) return true;
     request->stage = Request::Stage::Asks;
     if (Write()) Dies("borrow-hashed");
@@ -331,6 +324,7 @@ bool TeamBorrower::IsNeeded() const {
 }
 
 void TeamBorrower::SetOn(const std::string& pc) {
+    m_services.Erase(pc);
     if (const auto lent = m_lends.find(pc); lent != m_lends.end()) lent->second.isSaid = false;
     for (Request& request : m_open)
         if (request.pc == pc) request.isAnswered = false, request.saysAt = request.fetchesAt = 0;
@@ -347,7 +341,7 @@ void TeamBorrower::TakeWord(const std::string& pc, const Json& word) {
     // It can come with the list that lets this PC in, before the first round. What is lent is said once.
     ReadOnce();
     if (!IsInNetwork()) return;
-    const Json say = word.at("say");
+    const Json& say = word.at("say");
     if (say == "lends") TakeLent(pc, word);
     else if (say == "lend-uses") TakeUses(pc, word);
     else if (say == "lend-state") TakeState(pc, word);
@@ -355,6 +349,7 @@ void TeamBorrower::TakeWord(const std::string& pc, const Json& word) {
 
 void TeamBorrower::TakeLent(const std::string& pc, const Json& word) {
     if (!HasOnly(word, {"say", "things"}) || !word["things"].is_array() || word["things"].size() > kMostThings) return;
+    m_services.Take(pc, word["things"]);
     const auto thing = std::ranges::find_if(word["things"], [](const Json& each) { return each.is_object() && each.value("kind", Json()) == kScript; });
     if (thing == word["things"].end()) {
         if (m_lends.erase(pc)) Write();
@@ -369,8 +364,11 @@ void TeamBorrower::TakeLent(const std::string& pc, const Json& word) {
 
 void TeamBorrower::TakeUses(const std::string& pc, const Json& word) {
     const auto found = m_lines.find(pc);
-    if (found == m_lines.end() || found->second.cameAt >= found->second.askedAt) return; // it was not asked
-    if (!HasOnly(word, {"say", "lines"}) || !word["lines"].is_array() || word["lines"].size() > kNewest || !std::ranges::all_of(word["lines"], IsLine)) return;
+    const bool isOfServices = HasOnly(word, {"say", "of", "lines"}) && word["of"] == "services";
+    if (found == m_lines.end() || (isOfServices && !found->second.isOfServices)) return; // it was not asked
+    Lines::Part& part = isOfServices ? found->second.services : found->second.script;
+    if (part.cameAt >= found->second.askedAt) return; // nor was it here
+    if ((!isOfServices && !HasOnly(word, {"say", "lines"})) || !word["lines"].is_array() || word["lines"].size() > kNewest || !std::ranges::all_of(word["lines"], [&](const Json& line) { return IsLine(line, isOfServices); })) return;
     const team::Members::Person* me = m_members.Me();
     if (!me) return;
     Json lines = Json::array();
@@ -378,7 +376,7 @@ void TeamBorrower::TakeUses(const std::string& pc, const Json& word) {
         line["pc"] = team::ShownName(line["pc"].get_ref<const std::string&>()), line["person"] = me->id, line["name"] = me->name;
         lines.push_back(std::move(line));
     }
-    found->second.cameAt = SteadySeconds(), found->second.lines = std::move(lines);
+    part = {.cameAt = SteadySeconds(), .lines = std::move(lines)};
 }
 
 void TeamBorrower::TakeState(const std::string& pc, const Json& word) {
@@ -395,30 +393,39 @@ void TeamBorrower::TakeState(const std::string& pc, const Json& word) {
     if (!request || request->pc != pc || (request->stage != Stage::Asks && request->stage != Stage::Fetches)) return;
     if (isOver) return Fail(*request, std::format("{} does not have it any more", request->pcName), true);
     if (state == "failed" || state == "no") {
-        if (HasOnly(word, {"say", "id", "state", "why"}) && word["why"].is_string()) Fail(*request, Said(request->pcName, word["why"]));
-        return;
+        if (!HasOnly(word, {"say", "id", "state", "why"}) || !word["why"].is_string()) return;
+        request->isNotMade = state == "no" && request->stage == Stage::Asks;
+        return Fail(*request, Said(request->pcName, word["why"]));
     }
-    const bool isDone = state == "done" && HasOnly(word, {"say", "id", "state", "files"});
+    const bool isOfKey = IsOfService(request->kind);
+    const double mostNumber = isOfKey ? kMostOfService : kMostMinutes;
+    const bool isDone = state == "done" && (isOfKey ? HasOnly(word, {"say", "id", "state", "files", "used", "model"}) && IsNumber(word["used"], kMostOfService) && word["model"].is_string() : HasOnly(word, {"say", "id", "state", "files"}));
+    // It is made, and nothing better comes: each wait more would only be longer.
+    if (isOfKey && state == "done" && !isDone) return Fail(*request, std::format("{} gave an answer that this PC does not know", request->pcName));
     const bool isProgress = (state == "brings" && HasOnly(word, {"say", "id", "state"})) || (state == "waits" && HasOnly(word, {"say", "id", "state", "before", "forAway"}) && IsCount(word["before"], kMostNumber) && word["forAway"].is_boolean()) ||
-        (state == "runs" && HasOnly(word, {"say", "id", "state", "minutes", "most"}) && IsNumber(word["minutes"], kMostMinutes) && IsNumber(word["most"], kMostMinutes));
+        (state == "runs" && HasOnly(word, {"say", "id", "state", "minutes", "most"}) && IsNumber(word["minutes"], mostNumber) && IsNumber(word["most"], mostNumber));
     if (!isDone && !isProgress) return;
     request->isAnswered = true;
     if (request->stage == Stage::Fetches) return; // what it gives was said once, and does not change
     const bool isFirst = !std::exchange(request->isHeard, true);
     if (isDone) {
-        if (const std::string why = WhyNotFetch(word["files"]); !why.empty()) return Fail(*request, std::format("{} gave {}", request->pcName, why));
+        if (const std::string why = WhyNotFetch(*request, word["files"]); !why.empty()) return Fail(*request, std::format("{} gave {}", request->pcName, why));
         request->files = word["files"], request->stage = Stage::Fetches;
+        if (isOfKey) request->model = team::ShownName(word["model"].get_ref<const std::string&>());
     } else {
         request->told = word;
     }
     if (isFirst || isDone) Write();
 }
 
-std::string TeamBorrower::WhyNotFetch(const Json& files) const {
-    if (!files.is_array() || files.empty() || files.size() > kMostFiles) return std::format("no files, or more than {}", kMostFiles);
+std::string TeamBorrower::WhyNotFetch(const Request& request, const Json& files) const {
+    const bool isOfKey = IsOfService(request.kind);
+    const size_t most = !isOfKey ? kMostFiles : services::IsAnswer(ServiceKindOf(request.kind).words->kind) ? 1 : std::min<size_t>(request.most, kMostFiles);
+    if (!files.is_array() || files.empty() || files.size() > most) return std::format("no files, or more than {}", most);
     uint64_t sum = 0;
     for (const Json& file : files) {
-        if (!HasOnly(file, {"end", "file", "size"}) || !IsHex(file["file"], kFileIdSize) || !file["end"].is_string() || !services::own::CanGive(file["end"].get_ref<const std::string&>()) || !file["size"].is_number_unsigned() || file["size"] == 0) return "a file that is no 3D model";
+        if (!HasOnly(file, {"end", "file", "size"}) || !IsHex(file["file"], kFileIdSize) || !file["end"].is_string() || (!isOfKey && !services::own::CanGive(file["end"].get_ref<const std::string&>())) || !file["size"].is_number_unsigned() || file["size"] == 0) return isOfKey ? "a file that is none" : "a file that is no 3D model";
+        if (std::string why = isOfKey ? WhyNotOfKey(request, file) : ""; !why.empty()) return why;
         const uint64_t size = file["size"];
         if (size > kMostBytes || (sum += size) > kMostBytes) return "more than 1 GB";
     }
@@ -437,7 +444,7 @@ bool TeamBorrower::IsLent() const {
 std::string TeamBorrower::WhyNotOn(const std::string& pc, const Json& thing, size_t pictures) const {
     const std::string name = NameOf(pc);
     if (!std::ranges::contains(thing["takes"], Json(pictures))) return pictures ? std::format("The 3D script of {} does not take {} {}", name, pictures, pictures == 1 ? "picture" : "pictures") : std::format("The 3D script of {} takes pictures and no words", name);
-    const auto isThere = [&](const Request& each) { return each.pc == pc && !each.HasEnded(); };
+    const auto isThere = [&](const Request& each) { return each.pc == pc && each.kind == kScript && !each.HasEnded(); };
     if (std::ranges::count_if(m_open, isThere) >= static_cast<std::ptrdiff_t>(kMostOpen)) return std::format("{} of your requests are at {} already", kMostOpen, name);
     // What it did not hear of yet is not in what it said.
     const double most = thing["most"], more = most * static_cast<double>(std::ranges::count_if(m_open, [&](const Request& each) { return isThere(each) && !each.isHeard; }));
@@ -484,16 +491,7 @@ std::string TeamBorrower::Ask(const std::string& name, const std::vector<Picture
     if (!choice.why.empty()) return choice.why;
     Request request = {.name = name, .id = {}, .pc = choice.pc, .pcName = NameOf(choice.pc), .words = pictures.empty() ? words : "", .asked = Now(), .stage = pictures.empty() ? Request::Stage::Asks : Request::Stage::Hashes};
     if (!team::AddRandomHex(kIdSize / 2, request.id)) return "Windows gave no number for the request";
-    std::error_code problem;
-    fs::create_directories(FolderOf(request), problem);
-    for (size_t i = 0; i < pictures.size(); ++i) {
-        if (const std::string wrong = WriteWhole(FolderOf(request) / PictureName(i, pictures[i].type), pictures[i].bytes); !wrong.empty()) return m_toSweep = true, "The pictures could not be written: " + wrong;
-        request.pictures.push_back({{"size", pictures[i].bytes.size()}, {"type", pictures[i].type}});
-    }
-    m_open.push_back(std::move(request));
-    if (!Write()) return m_open.pop_back(), m_toSweep = true, "The request could not be written on the disk";
-    Dies("borrow-asked");
-    return {};
+    return Keep(std::move(request), pictures);
 }
 
 Asked TeamBorrower::LookAt(const std::string& name) const {
@@ -501,7 +499,7 @@ Asked TeamBorrower::LookAt(const std::string& name) const {
     if (m_place.empty()) return m_isLocked ? Asked{.state = State::Works, .progress = "The key of the network of the team cannot be opened now"} : Asked{.state = State::Failed, .why = kOff};
     const auto request = std::ranges::find(m_open, name, &Request::name);
     if (request == m_open.end()) return m_isAtRest ? Asked{.state = State::Failed, .why = kOff} : Asked();
-    Asked asked = {.pc = request->pcName, .folder = FolderOf(*request)};
+    Asked asked = {.pc = request->pcName, .isNotMade = request->isNotMade, .model = request->model, .folder = FolderOf(*request)};
     if (request->stage == Request::Stage::Failed) return asked.state = State::Failed, asked.why = request->why, asked;
     if (request->stage != Request::Stage::Made) return asked.state = State::Works, asked.progress = ProgressOf(*request), asked;
     asked.state = State::Made;
@@ -515,6 +513,7 @@ std::string TeamBorrower::ProgressOf(const Request& request) const {
     if (request.stage == Request::Stage::Fetches) return std::format("Its files are on their way from {}", pc);
     const std::string state = request.told.is_object() ? request.told.at("state").get<std::string>() : "";
     if (state == "brings") return std::format("Its pictures are on their way to {}", pc);
+    if (IsOfService(request.kind) && (state == "runs" || state == "waits")) return std::format("{} makes it", pc);
     if (state == "runs") return std::format("On the card of {} for {:.0f} of at most {:.0f} minutes", pc, request.told["minutes"].get<double>(), request.told["most"].get<double>());
     if (state != "waits") return std::format("{} is asked", pc);
     return request.told["forAway"].get<bool>() ? std::format("Waits until the person at {} is away", pc) : std::format("In the queue of {}, {} before it", pc, request.told["before"].get<uint64_t>());
@@ -551,7 +550,7 @@ Json TeamBorrower::Others() const {
 Json TeamBorrower::AskedNow() const {
     Json now = Json::array();
     for (const Request& request : m_open)
-        if (!request.HasEnded()) now.push_back({{"id", request.id}, {"pc", request.pcName}, {"asked", request.asked}, {"progress", ProgressOf(request)}});
+        if (!request.HasEnded()) now.push_back({{"id", request.id}, {"pc", request.pcName}, {"kind", request.kind}, {"asked", request.asked}, {"progress", ProgressOf(request)}});
     return now;
 }
 
@@ -567,14 +566,18 @@ void TeamBorrower::AskUses(const std::string& pc) {
     if (!m_members.PersonOf(pc)) throw std::runtime_error("This PC is not in the team");
     if (!IsOn(pc)) throw std::runtime_error(std::format("{} is off", NameOf(pc)));
     Lines& lines = m_lines[pc];
-    if (lines.cameAt < lines.askedAt && SteadySeconds() - lines.askedAt < kUsesAgain) return; // the answer to the ask before is for this one too
-    lines.askedAt = SteadySeconds();
+    if (!lines.CameSince(lines.askedAt) && SteadySeconds() - lines.askedAt < kUsesAgain) return; // the answer to the ask before is for this one too
+    lines.askedAt = SteadySeconds(), lines.isOfServices = m_services.Has(pc);
     SayTo(pc, {{"say", "lend-uses"}});
+    if (lines.isOfServices) SayTo(pc, {{"say", "lend-uses"}, {"of", "services"}});
 }
 
 std::optional<Json> TeamBorrower::UsesSince(const std::string& pc, double time) const {
     const auto found = m_lines.find(pc);
-    return found != m_lines.end() && found->second.cameAt >= time ? std::optional(found->second.lines) : std::nullopt;
+    if (found == m_lines.end() || !found->second.CameSince(time)) return {};
+    Json uses = {{"lines", found->second.script.lines}, {"sums", Json::array()}};
+    if (found->second.isOfServices) uses["services"] = {{"lines", found->second.services.lines}, {"sums", Json::array()}};
+    return uses;
 }
 
 } // namespace next::lend

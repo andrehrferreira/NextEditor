@@ -4,6 +4,7 @@
 #include "platform/crash_report.h"
 #include "platform/files.h"
 #include "platform/process.h"
+#include "platform/screen_taken.h"
 #include "remote/channel.h"
 #include "remote/host_link.h"
 #include "settings/settings.h"
@@ -30,12 +31,6 @@ constexpr ULONGLONG kJustCame = 700;
 constexpr double kZoomStep = 0.25;
 
 double Now() { return static_cast<double>(GetTickCount64()) / 1000; }
-
-/// Windows says it for a game, a film and a talk with slides.
-bool IsScreenTaken() {
-    QUERY_USER_NOTIFICATION_STATE state{};
-    return SUCCEEDED(SHQueryUserNotificationState(&state)) && (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE);
-}
 
 class Bar {
 public:
@@ -126,7 +121,10 @@ private:
 
     void FollowCall() {
         const std::string before = m_call.Problem();
-        if (m_call.SetKeys(GetSettings().Text("assistant.shortcut"))) {
+        const MicrophoneWord word = m_state.microphone == "none" ? MicrophoneWord() : WordOfMicrophone(m_state);
+        bool isNew = m_call.SetKeys(GetSettings().Text("assistant.shortcut"));
+        isNew |= m_call.SetMicrophone(word.text, word.tint, word.canMute);
+        if (isNew) {
             if (m_state.problem == before) m_state.problem = m_call.Problem(), m_frames = kFramesOfChange;
             if (!m_call.Problem().empty()) WriteLog("warning", "Assistant", m_call.Problem());
         }
@@ -211,8 +209,14 @@ private:
         return isThere && m_drawn == Standing() && id != m_pressed && GetTickCount64() >= m_drawnAt + kJustCame;
     }
 
+    /// A press on the dot, or the keys. They can still come when there is nothing to mute.
+    void Mute() {
+        if (WordOfMicrophone(m_state).canMute) Do({{"do", "set_muted"}, {"isMuted", m_state.microphone != "muted"}});
+    }
+
     void Do(const Json& act) {
         const std::string what = act.value("do", "");
+        if (what == "mute") return Mute();
         if (what == "escape") return Escape();
         if (what == "icon_again") return m_call.ShowAgain();
         // The keys bring the keyboard to a bar that is there without it. A press on the icon took the keyboard away already.
@@ -237,7 +241,7 @@ private:
             AllowSetForegroundWindow(act.value("process", 0UL)); // Windows lets only who was pressed bring another one to the front
             m_link.Ask("open_window", {{"process", act["process"]}, {"session", act["session"]}}, tell);
         }
-        if (what == "say" || what == "confirm" || what == "cancel" || what == "answer" || what == "later") {
+        if (what == "set_muted" || what == "get_voice_files" || what == "stop_voice_files" || what == "say" || what == "confirm" || what == "cancel" || what == "answer" || what == "later") {
             AllowSetForegroundWindow(ASFW_ANY); // the assistant may be asked to show any of the windows
             Json parameters = act;
             parameters.erase("do");
@@ -262,7 +266,7 @@ private:
         const BarLook& look = m_window.Look();
         if (!m_window.Picture(file)) return;
         std::ofstream(fs::path(m_options.stateFile).concat(".did"), std::ios::app | std::ios::binary)
-            << Json{{"did", "picture"}, {"file", std::exchange(m_picture, "")}, {"width", m_window.Width()}, {"height", look.height}, {"text", look.smallestText}, {"contrast", look.lowestContrast}}.dump() << "\n";
+            << Json{{"did", "picture"}, {"file", std::exchange(m_picture, "")}, {"width", m_window.Width()}, {"height", look.height}, {"text", look.smallestText}, {"contrast", look.lowestContrast}, {"microphone", {look.holeFrom, look.holeEnd}}}.dump() << "\n";
     }
 
     const BarOptions& m_options;

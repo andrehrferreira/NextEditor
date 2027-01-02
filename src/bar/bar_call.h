@@ -9,6 +9,8 @@ namespace next {
 
 /// Messages to the window of the bar, besides WM_HOTKEY.
 inline constexpr unsigned kFromIcon = 0x8000 + 21; // WM_APP
+/// The number that WM_HOTKEY brings for the keys that mute. The other numbers call the bar.
+inline constexpr unsigned kMuteKeys = 3;
 
 /// How the person calls the bar from outside of it: keys that work in every program, and an icon beside the clock.
 class BarCall {
@@ -31,6 +33,8 @@ public:
     /// Such as "Ctrl+Alt+J", or empty for none. When another program has them, or they are none, the ones of before go on, and
     /// `Problem` says so. True when the problem is another one now.
     bool SetKeys(const std::string& keys);
+    /// What the microphone does, on the icon too. While it can be muted, the keys of the bar with Shift do it. True as for SetKeys.
+    bool SetMicrophone(const std::string& word, unsigned tint, bool canMute);
     const std::string& Problem() const;
     /// How many things wait for the person, on the icon.
     void SetWaiting(int waiting);

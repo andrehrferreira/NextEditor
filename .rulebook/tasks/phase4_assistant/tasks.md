@@ -1,4 +1,4 @@
-Only the voice is open here (1.10 and 1.11). The owner moved it to version 1.1 on 2026-12-31, so this task stays open for 1.1 and holds nothing back of 1.0.
+The voice is built (the owner asked for it on 2027-01-01, before 1.1). What is open is its first day with a true microphone and the voice of a person, which holds nothing back of 1.0.
 
 ## 1. Implementation
 - [x] 1.1 The bar drawn from a state in a file, with zoom, contrast and Esc (first thing to see)
@@ -10,8 +10,8 @@ Only the voice is open here (1.10 and 1.11). The owner moved it to version 1.1 o
 - [x] 1.7 Questions and permissions of the windows on the bar, answered by their id (QuestionTest, test_questions_wait_on_the_bar_and_a_number_answers_without_a_model, and the press and the order out of sight in BarTest, tests/test_assistant.py)
 - [x] 1.8 News with fixed sentences, by kind, and CI after a push (test_news_are_fixed_sentences_by_kind, test_after_a_push_the_runs_are_watched_until_they_end with a stand-in for gh, tests/test_assistant.py)
 - [x] 1.9 Test that a model that claims an approval never gets one through (test_a_model_that_claims_an_approval_reaches_no_conversation, test_an_order_without_a_confirmation_goes_by_itself_and_never_reads_as_confirmed)
-- [ ] 1.10 nextvoice.exe: microphone, name and mute, with the dot on the bar and the icon; false calls and CPU measured for a day — moved to 1.1 by the owner on 2026-12-31
-- [ ] 1.11 Text from speech, confirma with the project, and the voices of Windows; time and errors measured and written in the spec — moved to 1.1 by the owner on 2026-12-31
+- [ ] 1.10 nextvoice.exe: microphone, name and mute, with the dot on the bar and the icon; false calls and CPU measured for a day — open: the day with the microphone of the owner. Built and tried with files of sound: no false call in 89 minutes of speech, about 1% of one core in silence (tests/test_nextvoice.py, tests/test_assistant_voice_bar.py)
+- [x] 1.11 Text from speech, confirma with the project, and the voices of Windows; time and errors measured and written in the spec (tests/test_assistant_voice.py; the whole way with the true files: a sentence became an order, confirma sent it, the answer was spoken into a file)
 - [x] 1.12 The rest of the first commit of the host: the settings assistant.* and keep.* (settings/editor-default.json, test_every_setting_is_used_and_every_used_one_is_declared). Those of the voice (.voice, .voice-name, .name, .quiet, .full-screen) come with 1.10 and 1.11 (was 1.1 of phase4_host-leftovers)
 - [x] 1.13 HostLink in the editor, off the thread of the window: starts the host from its copy outside of the job, and the status bar shows that it runs (first thing to see) (was 1.2 of phase4_host-leftovers)
 - [x] 1.14 nexteditor.exe --bar in main.cpp, and the host opens the bar again when it falls (BarLifeTest in tests/test_assistant.py). The voice comes back in the same way with 1.10, which makes it (was 1.3 of phase4_host-leftovers)

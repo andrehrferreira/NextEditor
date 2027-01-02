@@ -35,12 +35,14 @@ SpokenOrder SpokenOrders::Take(const std::string& id) {
     return order;
 }
 
-void SpokenOrders::Confirm(HostBase& host, const std::string& id) { Send(host, Take(id), true); }
+void SpokenOrders::Confirm(HostBase& host, const std::string& id, bool isByVoice) { Send(host, Take(id), true, isByVoice); }
 
-void SpokenOrders::Send(HostBase& host, const SpokenOrder& order, bool isConfirmed) {
+void SpokenOrders::Send(HostBase& host, const SpokenOrder& order, bool isConfirmed, bool isByVoice) {
     Json sentences = Json::array();
     for (const Sentence& each : order.sentences) sentences.push_back({{"number", each.number}, {"text", each.text}, {"by", each.by}, {"time", each.time}});
-    host.AskWindow(order.process, kOperation, {{"session", order.session}, {"sentences", std::move(sentences)}, {"note", order.note}, {"isConfirmed", isConfirmed}}, [this, isConfirmed, project = order.project](const Json&, const std::string& wrong) {
+    Json parameters = {{"session", order.session}, {"sentences", std::move(sentences)}, {"note", order.note}, {"isConfirmed", isConfirmed}};
+    if (isByVoice) parameters["isByVoice"] = true; // a window of a build of before refuses the name
+    host.AskWindow(order.process, kOperation, std::move(parameters), [this, isConfirmed, project = order.project](const Json&, const std::string& wrong) {
         if (wrong.empty()) {
             m_results += std::format("- The order for {} reached its window. {}\n", project, isConfirmed ? "The person sent it" : "It went by itself, and the person did not confirm it");
             return m_sent.push_back(project);
@@ -66,7 +68,7 @@ void SpokenOrders::Update(HostBase& host, bool isAnswering) {
     SpokenOrder& first = m_waiting.front();
     if (first.needsConfirm || !first.shownAt || isAnswering) return void(first.goesAt = 0);
     if (!first.goesAt) first.goesAt = SteadySeconds() + kTimeToStop;
-    else if (SteadySeconds() >= first.goesAt) Send(host, Take(first.id), false);
+    else if (SteadySeconds() >= first.goesAt) Send(host, Take(first.id), false, false);
 }
 
 int SpokenOrders::SecondsLeft() const {

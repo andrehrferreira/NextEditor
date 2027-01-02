@@ -44,6 +44,11 @@ size_t TokensOf(const Work& work) {
     return bytes / kBytesOfToken + 1;
 }
 
+double MostOf(const Work& work, size_t count) {
+    if (work.kind == Kind::Chat) return static_cast<double>(TokensOf(work)) + MostWritten(work);
+    return static_cast<double>(work.kind == Kind::Judge ? work.questions.size() : count);
+}
+
 std::string TokenWords(const Work& work) { return std::format("about {} tokens go out and at most {} come back", TokensOf(work), MostWritten(work)); }
 
 } // namespace next::services

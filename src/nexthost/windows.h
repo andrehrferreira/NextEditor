@@ -22,7 +22,7 @@ public:
     HostWindows& operator=(const HostWindows&) = delete;
 
     const std::vector<HostWindow>& All() const { return m_windows; }
-    /// The bar or the voice is open, and not only windows.
+    /// The bar is open, and not only windows.
     bool HasOther(HostRole role) const;
 
     /// A program says that it is here. Throws when it ended already.

@@ -17,7 +17,7 @@ import threading
 import time
 import unittest
 
-from editor import FOLDERS, ROOT, FolderTest, remove, wait_until
+from editor import FOLDERS, ROOT, FolderTest, free_port, remove, wait_until
 
 sys.path.insert(0, str(ROOT / "scripts"))
 from tools import find_zig
@@ -43,12 +43,6 @@ def setUpModule():
 
 def tearDownModule():
     remove(BUILT)
-
-
-def free_port():
-    with socket.socket() as asked:
-        asked.bind(("127.0.0.1", 0))
-        return asked.getsockname()[1]
 
 
 def read_all(connection, most=None):
@@ -106,7 +100,7 @@ class Probe:
     """The editor of these tests: ports_probe.exe, and the last thing that it said."""
 
     def __init__(self, test, words, variables):
-        self.now, self.news, self.notUsed, self.isGone = {}, [], None, False
+        self.now, self.news, self.early, self.notUsed, self.isGone = {}, [], [], None, False
         self.process = subprocess.Popen([BUILT / "ports_probe.exe", *map(str, words)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **variables}, creationflags=NO_WINDOW)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -120,6 +114,7 @@ class Probe:
                 self.notUsed = event["notUsed"]
             if "ports" in event:
                 self.news += event["news"]
+                self.early += [port for port in event["news"] if not event["ports"].get(str(port), {}).get("here")]
                 self.now = event
 
     def say(self, *words):
@@ -416,6 +411,15 @@ class RulesTest(BoxTest):
                 self.assertGreater(here, inside)
                 self.assertEqual(ask(here, b"mine"), b"mine")
                 probe.end()
+
+    def test_the_news_of_a_port_come_with_the_port(self):
+        """The window looks for the port of the news in the list, and told nobody of one that was not there yet."""
+        ports = [free_port() for _ in range(12)]
+        for port in ports:
+            self.serve(echo, port)
+        probe = self.begin({})
+        probe.until(lambda now: len(probe.news) == len(ports))
+        self.assertEqual((sorted(probe.news), probe.early), (sorted(ports), []))
 
     def test_what_the_file_says(self):
         early, moved, wanted, quiet, ignored, named, other = (free_port() for _ in range(7))

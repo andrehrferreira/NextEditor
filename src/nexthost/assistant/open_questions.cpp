@@ -15,9 +15,9 @@ bool IsSame(const OpenQuestion& one, const OpenQuestion& other) { return one.pro
 
 std::string OpenQuestion::Id() const { return std::format("{}/{}/{}/{}", process, session, asked.id, tries); }
 
-bool OpenQuestions::Update(const std::vector<HostWindow>& windows) {
+std::optional<OpenQuestion> OpenQuestions::Update(const std::vector<HostWindow>& windows) {
     std::vector<OpenQuestion> now;
-    bool isNews = false;
+    std::optional<OpenQuestion> news;
     for (const HostWindow& window : windows)
         for (const HostConversation& each : window.conversations)
             if (each.question) now.push_back({.process = window.process, .project = window.project.empty() ? "No folder" : window.project, .session = each.session, .asked = *each.question});
@@ -25,11 +25,11 @@ bool OpenQuestions::Update(const std::vector<HostWindow>& windows) {
     for (OpenQuestion& each : now) {
         if (std::ranges::any_of(m_open, [&](const OpenQuestion& old) { return IsSame(old, each); })) continue;
         const auto window = std::ranges::find(windows, each.process, &HostWindow::process);
-        isNews |= PartOf(window->report, "inFront") != true;
+        if (PartOf(window->report, "inFront") != true) news = each;
         m_open.push_back(std::move(each));
     }
     LookAtFirst();
-    return std::exchange(m_hasLooked, true) && isNews;
+    return std::exchange(m_hasLooked, true) ? news : std::nullopt;
 }
 
 const OpenQuestion* OpenQuestions::First() const {

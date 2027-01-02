@@ -5,10 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 
 from editor import wait_until
-from fake_services import glb, png
-from team import HIS, Pc
+from fake_services import FakeService, glb, picture, png
+from team import HIS, Pc, sealed
+from test_services import new_key
 from test_team_lend import AWAY, HERE, IVOS, LIMIT, WORDS, LendTest, digest
 
+SERVICE = {"kind": "openai:image", "name": "GPT", "takes": 4, "isReady": True, "why": "", "day": [2, 20], "week": [2, 60]}
 THING = {"kind": "3d-script", "takes": [1, 2], "most": 5, "day": [0, 30], "week": [0, 60], "before": 0, "forAway": False}
 
 
@@ -134,6 +136,14 @@ class BorrowTest(LendTest):
 
     def switch(self, is_on):
         (self.two.store / "settings.json").write_text(json.dumps({"team.enabled": is_on}), encoding="utf-8")
+
+    def asked_before(self, seconds):
+        """Her clock went on so far while her host was off."""
+        file = self.two.network() / "asked.json"
+        kept = json.loads(file.read_text(encoding="utf-8"))
+        for each in kept["open"]:
+            each["asked"] -= seconds
+        file.write_text(json.dumps(kept), encoding="utf-8")
 
     def keeps_nothing(self):
         """No picture, model or request is left in the folder of the network, on either side."""
@@ -293,14 +303,6 @@ class Ends(BorrowTest):
         self.asks()
         self.works("Waits until the person at STUDIO-01 is away")
 
-    def asked_before(self, seconds):
-        """Her clock went on so far while her host was off."""
-        file = self.two.network() / "asked.json"
-        kept = json.loads(file.read_text(encoding="utf-8"))
-        for each in kept["open"]:
-            each["asked"] -= seconds
-        file.write_text(json.dumps(kept), encoding="utf-8")
-
     def test_the_right_is_taken_away_while_it_waits(self):
         self.both()
         self.waits_there()
@@ -441,7 +443,7 @@ class Kept(BorrowTest):
         self.keeps_nothing()  # he hears that it is over once it is on again
 
 
-class Lies(BorrowTest):
+class PlayedTest(BorrowTest):
     """One host, of Bia. What the PC of Rui says is from the test, and it can be anything."""
 
     def setUp(self):
@@ -497,6 +499,8 @@ class Lies(BorrowTest):
         wait_until(lambda: not list((self.two.network() / "asked").glob("*")), 20, "a folder stayed")
         self.assertEqual([each for each in self.place.rglob("*") if each.name.startswith("evil") or each.suffix in (".exe", ".part")], [])
 
+
+class Lies(PlayedTest):
     def test_lent_with_the_first_list(self):
         wait_until(lambda: [each["isOn"] for each in self.lending()["others"]] == [True], 3, "what he lends was not heard")
 
@@ -562,6 +566,67 @@ class Lies(BorrowTest):
         self.all_is_heard()
         self.assertEqual(self.lending()["others"], [before])
 
+    def services(self, until, why):
+        """What others lend of their services, once it is so."""
+        return wait_until(lambda: until(found := self.lending()["services"]) and [found], 10, lambda: f"{why}: {self.lending()['services']}")[0]
+
+    def test_a_service_that_he_lends(self):
+        self.he_says({"say": "lends", "things": [THING, SERVICE, {"kind": "openrouter:chat", "name": "Open\nRouter", "takes": 0, "isReady": False, "why": "No\x1b key " + "x" * 9000, "day": [0, 2e5], "week": [9.5, 1e9]}]})
+        image, answers = self.services(lambda all: len(all) == 2, "they were not heard")
+        self.assertEqual(image, {"id": HIS, "pc": "STUDIO-01", "person": "rui", "name": "Rui", "isOn": True, "kind": "openai:image", "service": "openai", "serviceName": "GPT", "title": "Images", "unit": "pictures", "takes": 4, "isReady": True, "why": "", "day": [2, 20], "week": [2, 60]})
+        self.assertEqual((answers["serviceName"], answers["unit"], answers["isReady"], answers["week"]), ("OpenRouter", "tokens", False, [9.5, 1e9]))
+        self.assertTrue(answers["why"].startswith("No key x") and answers["why"].isprintable() and len(answers["why"]) == 200, answers["why"][:300])
+        self.assertEqual([each["id"] for each in self.lending()["others"]], [HIS])  # the script is not among them
+        # One of Ivo, who lends no script, and it goes with the next word of his.
+        self.he_says({"say": "lends", "things": [SERVICE]}, IVOS)
+        self.services(lambda all: [each["name"] for each in all] == ["Rui", "Rui", "Ivo"] or [each["name"] for each in all] == ["Ivo", "Rui", "Rui"], "Ivo was not heard")
+        self.he_says({"say": "lends", "things": []}, IVOS)
+        self.services(lambda all: {each["name"] for each in all} == {"Rui"}, "Ivo is still there")
+        # Off he stays, and once he is back only what he says then counts.
+        self.two.says("is-off", id=HIS, why="closed")
+        self.services(lambda all: [each["isOn"] for each in all] == [False, False], "he is on")
+        self.two.says("is-on", id=HIS, way="direct", address=None)
+        self.services(lambda all: not all, "what he said before is still there")
+        self.he_says({"say": "lends", "things": [SERVICE]})
+        self.services(lambda all: [each["isOn"] for each in all] == [True], "he was not heard again")
+        self.two.tell(change={"change": "remove", "key": HIS})
+        self.services(lambda all: not all, "he is taken out and still there")
+
+    def test_what_he_lends_of_a_service_is_wrong(self):
+        self.he_says({"say": "lends", "things": [SERVICE]})
+        before = self.services(lambda all: len(all) == 1, "it was not heard")
+        for wrong in ({"name": 7}, {"takes": -1}, {"takes": 5}, {"takes": [1]}, {"isReady": 1}, {"why": None}, {"day": [0]}, {"day": [-1, 3]}, {"week": [0, 1e10]}, {"week": "9"}, {"model": "x"}):
+            self.he_says({"say": "lends", "things": [SERVICE | wrong]})
+        self.he_says({"say": "lends", "things": [SERVICE, SERVICE]})
+        self.he_says({"say": "lends", "things": [{name: value for name, value in SERVICE.items() if name != "why"}]})
+        self.all_is_heard()
+        self.assertEqual(self.lending()["services"], before)
+        # What a newer version lends is passed over, and the rest counts.
+        self.he_says({"say": "lends", "things": [*(SERVICE | {"kind": kind} for kind in ("openai:video", "openai", ":image", "../a:image", "a" * 90 + ":image", 7, None)), "a", SERVICE | {"day": [3, 20]}]})
+        self.services(lambda all: [(each["kind"], each["day"]) for each in all] == [("openai:image", [3, 20])], "the rest was not heard")
+
+    def test_his_lines_of_services(self):
+        line = {"time": 1_800_000_000, "pc": "STUDIO-02", "kind": "openrouter:chat", "minutes": 120_000, "end": "made"}
+        script = {"time": 1_800_000_000, "pc": "STUDIO-02", "kind": "3d-script", "minutes": 4, "end": "made"}
+        self.he_says({"say": "lends", "things": [SERVICE]})
+        self.services(lambda all: len(all) == 1, "it was not heard")
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        uses = pool.submit(self.two.line("window", self.two.window.pid).call, "team.lend-uses", pc=HIS)
+        asked = wait_until(lambda: [found] if len(found := [each["line"] for each in self.two.got("send") if each["line"]["say"] == "lend-uses"]) == 2 else None, 10, "he was not asked for both")[0]
+        self.assertEqual(asked, [{"say": "lend-uses"}, {"say": "lend-uses", "of": "services"}])
+        self.he_says({"say": "lend-uses", "lines": [script]})
+        for wrong in ({"kind": "3d-script"}, {"kind": "evil"}, {"minutes": 1e10}, {"end": "evil"}, {"model": "x"}):
+            self.he_says({"say": "lend-uses", "of": "services", "lines": [line | wrong]})
+        self.he_says({"say": "lend-uses", "of": "evil", "lines": [line]})
+        self.all_is_heard()
+        self.assertFalse(uses.done())
+        self.he_says({"say": "lend-uses", "of": "services", "lines": [line]})
+        uses = uses.result(20)
+        self.assertEqual([(each["kind"], each["minutes"]) for each in uses["lines"]], [("3d-script", 4)])
+        self.assertEqual([(each["kind"], each["minutes"], each["person"], each["end"]) for each in uses["services"]["lines"]], [("openrouter:chat", 120_000, "bia", "made")])
+        self.assertEqual((uses["sums"], uses["services"]["sums"]), ([], []))
+
     def test_his_lines_are_wrong(self):
         line = {"time": 1_800_000_000, "pc": "STUDIO-02", "kind": "3d-script", "minutes": 4, "end": "made"}
         self.he_says({"say": "lend-uses", "lines": [line | {"minutes": 1}]})  # nobody asked
@@ -598,3 +663,32 @@ class Page(BorrowTest):
         self.keeps_nothing()
         lines = self.two.page.call("team.lend-uses", pc=self.his)
         self.assertEqual(([(each["person"], each["name"], each["pc"]) for each in lines["lines"]], lines["sums"]), ([("bia", "Bia", "STUDIO-02")], []))
+
+    def test_what_she_used_of_a_service(self):
+        """Two true hosts. She cannot ask for a service yet, so the test says it for her."""
+        fake, key = FakeService(self), new_key()
+        fake.answers = [picture()]
+        services = self.place / "one/store/host/services"
+        services.mkdir(parents=True, exist_ok=True)
+        (services / "stand-ins.json").write_text(json.dumps({"openai": fake.address}), encoding="utf-8")
+        self.both()
+        self.one.page.call("services.key", service="openai", sealed=sealed(key))
+        self.press(self.one, "team.lend", person="bia", kind="openai:image", day=3, week=9)
+
+        def lent():
+            return next((each for each in self.lending()["services"] if each["isReady"]), {})
+        wait_until(lent, 20, "the service is not lent to her")
+        self.assertEqual((lent()["name"], lent()["pc"], lent()["serviceName"], lent()["day"], lent()["week"]), ("Rui", "STUDIO-01", "GPT", [0, 3], [0, 9]))
+        work = json.dumps({"prompt": WORDS, "format": "png"}).encode()
+        file = self.two.room / digest(work)
+        file.write_bytes(work)
+        with open(self.two.room / "offers.jsonl", "a", encoding="utf-8") as offers:
+            offers.write(json.dumps({"do": "offer", "file": file.name, "path": file.as_posix()}) + "\n")
+        self.one.says("came", id=self.hers, line={"say": "lend-make", "id": "ab" * 16, "kind": "openai:image", "most": 1, "work": {"file": file.name, "size": len(work)}, "pictures": []})
+        wait_until(lambda: lent().get("day") == [1, 3] and lent()["week"] == [1, 9], 20, lambda: f"it does not count: {self.lending()['services']}")
+        wait_until(lambda: [each["state"] for each in self.one.page.call("team.lending")["mine"]["services"]["now"]] == ["done"], 20, "it was not made")
+        self.one.says("came", id=self.hers, line={"say": "lend-over", "id": "ab" * 16})
+        uses = wait_until(lambda: (said := self.two.page.call("team.lend-uses", pc=self.his))["services"]["lines"] and said, 20, "no line of it")
+        self.assertEqual([(each["kind"], each["minutes"], each["end"], each["name"]) for each in uses["services"]["lines"]], [("openai:image", 1, "made", "Bia")])
+        self.assertEqual(uses["lines"], [])
+        self.assertNotIn(key[3:27], json.dumps([self.lending(), uses]))

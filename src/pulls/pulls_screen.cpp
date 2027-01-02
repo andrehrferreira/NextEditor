@@ -175,6 +175,7 @@ void PullPage::DrawReview(App& app, const PullRequest& pull, bool isOpen) {
     m_shown["step"] = step ? *step : "";
     const MergeWork* const work = app.pulls.MergeOf(key);
     const MergeWork* const merge = work && !work->OnlyTakesBack() ? work : nullptr;
+    const std::string held = isOpen && !step && !merge && review.merge.state != MergeState::Merged ? Pulls::HeldReview(app) : "";
     if (step) {
         if (PersonButton(icon::kCircleStop, "Stop", "Ends the review. It has no result then")) app.pulls.Stop(key);
         ImGui::SameLine();
@@ -188,14 +189,15 @@ void PullPage::DrawReview(App& app, const PullRequest& pull, bool isOpen) {
         const std::string tooltip = std::format("Claude looks at the commit {}, and the result comes here. It only reads. The account {} of this project pays for it", commit, payer);
         if (review.state == ReviewState::Clean && Pulls::IsCurrent(review, pull)) {
             if (PersonButton(icon::kGitPullRequest, "Approve and Merge", std::format("Approves the commit {} in your name and merges it into {}", commit, pull.target), true, why)) app.pulls.StartMerge(m_content.pull);
-        } else if (PersonButton(icon::kGitPullRequest, "Review and Merge", tooltip + ". When it is clean, the commit is approved in your name and merged", true, why)) {
+        } else if (PersonButton(icon::kGitPullRequest, "Review and Merge", tooltip + ". When it is clean, the commit is approved in your name and merged", true, why.empty() ? held : why)) {
             app.pulls.StartReview(app, m_content.pull, true);
         }
         ImGui::SameLine();
-        if (PersonButton(icon::kBot, found ? "Review Again" : "Review Only", tooltip, false, why)) app.pulls.StartReview(app, m_content.pull, false);
+        if (PersonButton(icon::kBot, found ? "Review Again" : "Review Only", tooltip, false, why.empty() ? held : why)) app.pulls.StartReview(app, m_content.pull, false);
         ImGui::SameLine();
     }
     if (TextButton(icon::kExternalLink, "Open in the Browser")) OpenOnWeb(app, pull.url);
+    if (!held.empty()) Wrapped(held, color::kGold);
     if (isOpen && !step && !review.merge.IsActive() && review.merge.state != MergeState::Merged)
         Wrapped(std::format("{} approves it at {} in your name, and merges it. It does so only when the review is clean and the checks passed, and only with the commit {}.", review.state == ReviewState::Clean && Pulls::IsCurrent(review, pull) ? "Approve and Merge" : "Review and Merge also", pull.repository.host, pull.commit.substr(0, 8)), color::kMuted);
     ImGui::Spacing();

@@ -3,6 +3,7 @@
 #include "agent/logo.h"
 #include "agent/model_menu.h"
 #include "app/app.h"
+#include "app/hands.h"
 #include "platform/files.h"
 #include "platform/host.h"
 #include "ui/icons.h"
@@ -10,6 +11,8 @@
 #include "ui/widgets.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <format>
 #include <functional>
 #include <imgui_internal.h>
@@ -34,6 +37,10 @@ constexpr const char* kTerms = "https://www.anthropic.com/legal/consumer-terms";
 constexpr const char* kLimits = "https://code.claude.com/docs/en/legal-and-compliance";
 constexpr const char* kManyAccounts = "https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts";
 constexpr const char* kAboutAutomatic = "Only accounts that are yours. The text of the conversation goes along, also to an account of another organization. Anthropic does not confirm that a program may change between subscriptions.";
+constexpr const char* kOnlyPerson = "Only the person changes this, and an agent uses the mouse or the keys of this window now";
+constexpr const char* kAboutCeiling = "At this part of the week the editor stops using the account, until the next week begins. 100 is no limit";
+constexpr float kCeilingField = 44, kMark = 2, kMarkOver = 3;
+constexpr double kLeastRaise = 5, kRaiseStep = 10;
 constexpr const char* kFolderStays = "The login and the folder stay as they are";
 
 void Wrapped(const std::string& text, ImU32 tint, float size = metric::kSmallText) {
@@ -42,6 +49,14 @@ void Wrapped(const std::string& text, ImU32 tint, float size = metric::kSmallTex
     Tinted(text.c_str(), tint);
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
+}
+
+/// The same with its words as its name, for a check and for an agent that looks at the window.
+void Said(const std::string& text, ImU32 tint, float size = metric::kSmallText) {
+    ImGui::BeginGroup();
+    Wrapped(text, tint, size);
+    ImGui::EndGroup();
+    NameItem(text);
 }
 
 ImU32 Faded(ImU32 tint, unsigned alpha) { return (tint & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT); }
@@ -176,11 +191,88 @@ std::string AccountStateText(const Account& account) {
     return account.detail.empty() ? "Logged in" : account.detail;
 }
 
-/// The limits of an account, one in each row: the name, a line that fills, how much, and when it starts again.
-void DrawLimits(const std::vector<AccountLimit>& limits) {
+// ─── How much of the week the person allows ─────────────────────────────────
+
+namespace {
+
+/// A ceiling counts this limit: a week of the models, and not one of something else.
+bool IsHeldByCeiling(const AccountLimit& limit) { return CeilingUntil({{limit.kind, 1, 0}}, 1, "", Now()) > 0; }
+
+bool IsOnlyPerson(const App& app) { return IsAgentInput() || app.board.IsDriven(); }
+
+} // namespace
+
+std::string FullText(const Account& account) {
+    const int64_t until = account.FullUntil(Now());
+    if (!until) return "";
+    return (account.LimitUntil(Now()) ? "full" : std::format("at your {}%", account.ceiling)) + " until " + ClockText(until);
+}
+
+std::string SetCeiling(App& app, const std::string& key, int percent, const std::vector<AccountLimit>& limits, int64_t read) {
+    return IsOnlyPerson(app) ? kOnlyPerson : app.chat.shared.ceilings.Set(key, percent, limits, read);
+}
+
+void DrawRaise(App& app, const std::string& key, const std::vector<AccountLimit>& limits, int64_t read) {
+    double most = app.chat.shared.ceilings.Of(key);
+    for (const AccountLimit& limit : limits)
+        if (IsHeldByCeiling(limit) && (!limit.returns || limit.returns > Now())) most = std::max(most, limit.used * 100);
+    if (most >= kNoCeiling) return; // only the next week helps
+    const int next = std::min(kNoCeiling, static_cast<int>(std::ceil((most + kLeastRaise) / kRaiseStep) * kRaiseStep));
+    const bool isOnlyPerson = IsOnlyPerson(app);
+    ImGui::BeginDisabled(isOnlyPerson);
+    if (TextButton(icon::kArrowUp, std::format("Raise to {}%", next).c_str()))
+        if (const std::string problem = SetCeiling(app, key, next, limits, read); !problem.empty()) app.Log(LogLevel::Error, "Agent", problem);
+    ImGui::EndDisabled();
+    Tooltip(isOnlyPerson ? kOnlyPerson : "How much of the week the editor may use of this account. The work goes on at once");
+    ImGui::SameLine();
+}
+
+void AccountsPage::DrawCeiling(App& app, const std::string& key, const std::string& name, const std::vector<AccountLimit>& limits, int64_t read) {
+    const int most = app.chat.shared.ceilings.Of(key);
+    const bool isLimited = most < kNoCeiling, isOnlyPerson = IsOnlyPerson(app);
+    ImGui::PushID("ceiling");
+    PushText(nullptr, metric::kSmallText);
+    const float gap = Px(6), field = Px(kCeilingField), room = ImGui::GetContentRegionAvail().x;
+    const bool isShort = ImGui::CalcTextSize("Uses up to").x + ImGui::CalcTextSize("% of the week").x + field + 2 * gap > room;
+    ImGui::AlignTextToFramePadding();
+    Tinted(isShort ? "Up to" : "Uses up to", color::kMuted);
+    ImGui::SameLine(0, gap);
+    std::string text = m_ceilingOf == key ? m_ceiling : std::to_string(most);
+    ImGui::SetNextItemWidth(field);
+    ImGui::BeginDisabled(isOnlyPerson);
+    ImGui::InputText("##most", &text, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+    ImGui::EndDisabled();
+    const bool isActive = ImGui::IsItemActive(), isWritten = ImGui::IsItemDeactivatedAfterEdit();
+    NameItem("Part of the week of " + name); // before the tooltip, whose text is an item too
+    Tooltip(isOnlyPerson ? kOnlyPerson : kAboutCeiling);
+    if (isActive) m_ceilingOf = key, m_ceiling = text;
+    else if (m_ceilingOf == key) m_ceilingOf.clear();
+    if (isWritten) {
+        int percent = kNoCeiling;
+        const char* const end = text.data() + text.size();
+        const bool isNumber = text.empty() || std::from_chars(text.data(), end, percent).ptr == end;
+        percent = std::clamp(percent, 1, kNoCeiling);
+        if (isNumber && percent != most) m_ceilingProblem = SetCeiling(app, key, percent, limits, read), m_ceilingFailed = key;
+    }
+    ImGui::SameLine(0, gap);
+    Tinted(isShort ? "% a week" : "% of the week", color::kMuted);
+    ImGui::PopFont();
+    if (m_ceilingFailed == key && !m_ceilingProblem.empty()) Wrapped(m_ceilingProblem, color::kGold);
+    if (isLimited) {
+        const int64_t until = CeilingUntil(limits, most, "", Now());
+        if (std::ranges::none_of(limits, IsHeldByCeiling)) Said("This holds nothing until the service tells how much of the week is used.", color::kGold);
+        else if (until) Said("Reached. It opens again at " + ClockText(until) + ".", color::kGold);
+        Said("Everybody who uses the account counts.", color::kFaint, metric::kTinyText);
+    }
+    ImGui::PopID();
+}
+
+/// The limits of an account, one in each row: the name, a line that fills, how much, and when it starts again. A mark on a week is the part that the
+/// person allows.
+void DrawLimits(const std::vector<AccountLimit>& limits, int ceiling = kNoCeiling) {
     struct Row {
         std::string name, used, returns;
-        float share;
+        float share, most;
     };
     PushText(nullptr, metric::kSmallText);
     std::vector<Row> rows;
@@ -189,7 +281,7 @@ void DrawLimits(const std::vector<AccountLimit>& limits) {
     for (const AccountLimit& limit : limits) {
         const bool isOver = limit.returns && limit.returns <= Now();
         const double used = isOver ? 0 : std::clamp(limit.used, 0.0, 1.0);
-        rows.push_back({ShortLimitName(limit.kind), std::format("{:.0f}%", used * 100), limit.returns && !isOver ? ClockText(limit.returns) : "", static_cast<float>(used)});
+        rows.push_back({ShortLimitName(limit.kind), std::format("{:.0f}%", used * 100), limit.returns && !isOver ? ClockText(limit.returns) : "", static_cast<float>(used), IsHeldByCeiling(limit) ? static_cast<float>(ceiling) / kNoCeiling : 1.0f});
         names = std::max(names, ImGui::CalcTextSize(rows.back().name.c_str()).x);
         times = std::max(times, ImGui::CalcTextSize(rows.back().returns.c_str()).x);
     }
@@ -207,22 +299,24 @@ void DrawLimits(const std::vector<AccountLimit>& limits) {
         ImGui::RenderTextEllipsis(draw, {from.x, text}, {from.x + names, text + size.y}, from.x + names, each.name.c_str(), nullptr, &size);
         ImGui::PopStyleColor();
         draw->AddRectFilled({start, bar}, {start + line, bar + Px(kBarHeight)}, color::kLine, Px(kBarHeight / 2));
-        const ImU32 tint = each.share >= 1 ? color::kRed : each.share >= kNearlyFull ? color::kGold : color::kBlue;
+        const bool isHeld = each.most < 1;
+        const ImU32 tint = each.share >= each.most ? color::kRed : each.share >= each.most * kNearlyFull ? color::kGold : color::kBlue;
         if (each.share > 0) draw->AddRectFilled({start, bar}, {start + std::max(Px(kBarHeight), line * each.share), bar + Px(kBarHeight)}, tint, Px(kBarHeight / 2));
+        if (isHeld) draw->AddRectFilled({start + ImFloor(line * each.most) - Px(kMark) / 2, bar - Px(kMarkOver)}, {start + ImFloor(line * each.most) + Px(kMark) / 2, bar + Px(kBarHeight + kMarkOver)}, color::kText);
         PushText(GetFonts().bold, metric::kSmallText);
         draw->AddText({start + line + gap + percent - ImGui::CalcTextSize(each.used.c_str()).x, text}, color::kText, each.used.c_str());
         ImGui::PopFont();
         draw->AddText({from.x + width - ImGui::CalcTextSize(each.returns.c_str()).x, text}, color::kFaint, each.returns.c_str());
         ImGui::Dummy({width, row});
-        Tooltip((LimitName(limits[i].kind) + ": " + (each.share >= 1 ? "the limit is reached" : each.used + " used") + (each.returns.empty() ? "" : ", starts again " + each.returns)).c_str());
+        Tooltip((LimitName(limits[i].kind) + ": " + (each.share >= 1 ? "the limit is reached" : each.used + " used" + (isHeld ? std::format(" of the {}% that you allow", ceiling) : "")) + (each.returns.empty() ? "" : ", starts again " + each.returns)).c_str());
     }
     ImGui::PopStyleVar();
     ImGui::PopFont();
 }
 
-void DrawPlanUse(const PlanUsage& usage) {
-    DrawLimits(usage.Limits());
-    if (usage.IsAsking() && usage.Limits().empty()) Wrapped("Asking for the limits...", color::kFaint);
+void DrawPlanUse(const PlanUsage& usage, const std::vector<AccountLimit>& limits, int ceiling) {
+    DrawLimits(limits, ceiling);
+    if (usage.IsAsking() && limits.empty()) Wrapped("Asking for the limits...", color::kFaint);
     else if (!usage.IsAsking() && !usage.Problem().empty()) Wrapped(usage.Problem(), color::kFaint);
 }
 
@@ -370,8 +464,14 @@ void AccountsPage::DrawMenu(App& app, Assistant& assistant, Account& account, si
     if (MenuEntry("Rename", icon::kPencil)) m_isRenaming = m_wantsName = true, m_renamed = account.Id(), m_name = account.name;
     if (MenuEntry("Look again", icon::kRefreshCw)) account.isLoginLost = false, accounts.AskStatus(account), accounts.AskUsage(account); // a login made outside the editor counts
     if (account.service.empty() && MenuEntry(account.isOn ? "Do not go on with it when a limit ends" : "Go on with it when a limit ends", account.isOn ? icon::kEyeOff : icon::kEye)) account.isOn = !account.isOn, assistant.shared.hasChanged = true;
-    if (MenuEntry("Move up", icon::kArrowUp, nullptr, false, index > 0)) accounts.Move(index, index - 1), assistant.shared.hasChanged = true;
-    if (MenuEntry("Move down", icon::kArrowDown, nullptr, false, index + 1 < accounts.All().size())) accounts.Move(index, index + 1), assistant.shared.hasChanged = true;
+    // The next one in its own part of the page: an account of Claude and one of a service can be beside each other in the list.
+    const size_t count = accounts.All().size();
+    const auto isBeside = [&](size_t other) { return accounts.All()[other]->service.empty() == account.service.empty(); };
+    size_t above = index, below = index + 1;
+    while (above > 0 && !isBeside(above - 1)) --above;
+    while (below < count && !isBeside(below)) ++below;
+    if (MenuEntry("Move up", icon::kArrowUp, nullptr, false, above > 0)) accounts.Move(index, above - 1), assistant.shared.hasChanged = true;
+    if (MenuEntry("Move down", icon::kArrowDown, nullptr, false, below < count)) accounts.Move(index, below), assistant.shared.hasChanged = true;
     ImGui::Separator();
     if (account.state == Account::State::In && account.service.empty() && MenuEntry("Log out...", icon::kLogOut)) m_isLeaving = true, m_leaving = account.Id();
     if (account.state != Account::State::In && !account.isLoggingIn && MenuEntry("Log in again...", icon::kLogIn)) accounts.Login(account, true);
@@ -391,7 +491,7 @@ void AccountsPage::DrawOne(App& app, Assistant& assistant, size_t index) {
     head.nameTint = !account.isOn && !isUsed ? color::kFaint : head.isOut ? color::kMuted : color::kText;
     std::string plan = account.plan;
     if (!plan.empty()) plan[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(plan[0])));
-    head.below = !account.service.empty() ? AccountStateText(account) : plan.empty() ? "Claude" : "Claude " + plan;
+    head.below = !account.service.empty() ? AccountStateText(account) : plan.empty() ? "Claude" : plan.starts_with("Claude") ? plan : "Claude " + plan;
     AddLine(head.about, account.state == State::Failed ? "" : account.detail);
     if (!account.isOn) AddLine(head.about, "The conversations do not go on with it when a limit ends");
     if (account.limitsRead) AddLine(head.about, ReadText(account.limitsRead));
@@ -402,8 +502,9 @@ void AccountsPage::DrawOne(App& app, Assistant& assistant, size_t index) {
     else if (account.isLoggingIn || account.isLoggingOut) Wrapped(AccountStateText(account), color::kBlue);
     else if (account.state == State::Out) Wrapped("Log in to see how much is left", color::kFaint);
     else if (account.state != State::In) Wrapped(AccountStateText(account), account.state == State::Failed ? color::kGold : color::kFaint);
-    else if (!account.limits.empty()) DrawLimits(account.limits);
+    else if (!account.limits.empty()) DrawLimits(account.limits, account.ceiling);
     else Wrapped(account.isAskingUsage ? "Asking for the limits..." : "Claude Code did not tell the limits of this account", color::kFaint);
+    if (account.service.empty() && account.state == State::In && !account.isLoggingIn && !account.isLoggingOut) DrawCeiling(app, AccountCeilings::KeyOf(account), account.name, account.limits, account.usageRead);
     if (!DrawButtons(app, assistant, account)) DrawMenu(app, assistant, account, index); // the last, since it can take the account out of the list
 }
 
@@ -546,7 +647,13 @@ void AccountsPage::DrawProvider(App& app, Assistant& assistant, const ProviderSp
     else if (!isTold) Wrapped(spec.name + " does not tell if it is logged in", color::kFaint);
     else if (login.Now() == State::Out) Wrapped(login.Text(spec) == "Not logged in" ? "Log in to use it here" : login.Text(spec), color::kFaint);
     else if (!isIn) Wrapped(login.Text(spec), login.Now() == State::Failed ? color::kGold : color::kFaint);
-    else if (usage) DrawPlanUse(*usage);
+    else if (usage) {
+        const AccountCeilings::Entry* kept = assistant.shared.ceilings.Find(key); // another window, or this one before it started, may know more
+        const bool isKept = kept && kept->read > usage->ReadAt();
+        const std::vector<AccountLimit> limits = isKept ? kept->limits : usage->Limits();
+        DrawPlanUse(*usage, limits, kept ? kept->most : kNoCeiling);
+        DrawCeiling(app, key, head.name, limits, isKept ? kept->read : usage->ReadAt());
+    }
     else Wrapped("The editor does not read the limits of " + spec.name, color::kFaint);
 
     const auto logIn = [&](bool isLogin) {
@@ -667,12 +774,15 @@ void AccountsPage::Draw(App& app, Assistant& assistant) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(6), Px(6)));
     DrawSwitch(assistant);
     const Accounts& accounts = assistant.shared.accounts;
-    const size_t count = accounts.All().size();
-    SectionTitle("Claude", count == 1 ? "1 account" : std::format("{} accounts, one in use", count), "All the conversations with Claude use one account. When you choose another, they go on with it and keep what was said.");
-    std::vector<Card> cards;
-    for (size_t i = 0; i < count; ++i) cards.push_back({"claude/" + accounts.All()[i]->Id(), accounts.All()[i].get() == &accounts.InUse(), [&, i] { DrawOne(app, assistant, i); }});
+    std::vector<Card> cards, others;
+    for (size_t i = 0; i < accounts.All().size(); ++i) {
+        const Account& account = *accounts.All()[i];
+        (account.service.empty() ? cards : others).push_back({"claude/" + account.Id(), &account == &accounts.InUse(), [&, i] { DrawOne(app, assistant, i); }});
+    }
+    SectionTitle("Claude", cards.size() == 1 ? "1 account" : std::format("{} accounts{}", cards.size(), accounts.InUse().service.empty() ? ", one in use" : ""), "All the conversations with Claude use one account. When you choose another, they go on with it and keep what was said.");
     DrawGrid(app, cards);
     DrawOffers(app, assistant);
+    if (!others.empty()) SectionTitle("Other models", "they answer in Claude Code in the place of Claude", "No conversation goes on with one of these by itself. You choose it here, or in the menu of the model below the message box."), DrawGrid(app, others);
     DrawOtherProviders(app, assistant);
     DrawEnd(assistant);
     ImGui::PopStyleVar();

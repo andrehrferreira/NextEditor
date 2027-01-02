@@ -8,7 +8,7 @@ std::vector<HostOperation> HostServer::Operations() {
     constexpr auto kWindow = static_cast<HostRoles>(HostRole::Window);
     return {
         {"hello", "A program of the editor says that it is here.",
-         R"({"build": {"type": "string"}, "protocol": {"type": "integer"}, "folder": {"type": "string"}, "project": {"type": "string"}})", {}, RemoteEffect::Reads, kPersonRoles | HostRole::Voice,
+         R"({"build": {"type": "string"}, "protocol": {"type": "integer"}, "folder": {"type": "string"}, "project": {"type": "string"}})", {}, RemoteEffect::Reads, kPersonRoles,
          [this](HostBase&, HostCall& call) -> std::optional<Json> {
              m_windows.Hello(call.process, call.role, call.parameters);
              m_hasChanged = true;
@@ -38,7 +38,7 @@ std::vector<HostOperation> HostServer::Operations() {
              return Json{{"windows", std::move(windows)}};
          }},
         {"events", "What happened after the event with this number. Waits when there is nothing.", R"({"after": {"type": "integer"}, "seconds": {"type": "number"}})", {}, RemoteEffect::Reads,
-         kPersonRoles | HostRole::Voice | HostRole::Assistant, [this](HostBase&, HostCall& call) { return Events(call); }, true},
+         kPersonRoles | HostRole::Assistant, [this](HostBase&, HostCall& call) { return Events(call); }, true},
         {"status", "How the host is.", "{}", {}, RemoteEffect::Reads, kAllRoles, [this](HostBase&, HostCall&) -> std::optional<Json> { return Status(); }, true},
         {"describe", "The operations that who asks may use as tools.", "{}", {}, RemoteEffect::Reads, kAllRoles,
          [this](HostBase&, HostCall& call) -> std::optional<Json> {

@@ -19,7 +19,13 @@ const std::vector<std::pair<Kind, std::vector<std::string_view>>> kWords = { // 
                      "how is it going", "hows it going", "how are they going", "how are the projects", "what is running", "whats running", "what is going on", "whats going on"}},
 };
 constexpr std::string_view kConfirm[] = {"confirma", "confirmo", "confirmar", "confirm"};
+constexpr std::string_view kAllow[] = {"permite ", "permito ", "permitir ", "allow "};
 constexpr std::string_view kChoose[] = {"", "opcao ", "escolho ", "option ", "choose "};
+
+constexpr std::pair<std::string_view, char> kNumbers[] = {
+    {"um", '1'}, {"uma", '1'}, {"dois", '2'}, {"duas", '2'}, {"tres", '3'}, {"quatro", '4'}, {"cinco", '5'}, {"seis", '6'}, {"sete", '7'}, {"oito", '8'}, {"nove", '9'},
+    {"one", '1'}, {"two", '2'}, {"three", '3'}, {"four", '4'}, {"five", '5'}, {"six", '6'}, {"seven", '7'}, {"eight", '8'}, {"nine", '9'},
+};
 
 /// Beginnings of words, as PlainWords. No setting takes one away. With a space after it, one is a whole word.
 constexpr std::string_view kAlwaysAsks[] = {
@@ -64,6 +70,22 @@ SpokenWord WordOf(std::string_view sentence) {
     for (const std::string_view each : kChoose)
         if (plain.starts_with(each) && plain.size() == each.size() + 1 && plain.back() >= '1' && plain.back() <= '9') return {Kind::Choose, plain.substr(each.size())};
     return {};
+}
+
+std::optional<std::string> DigitOf(std::string_view word) {
+    const auto found = std::ranges::find(kNumbers, word, &std::pair<std::string_view, char>::first);
+    return found == std::end(kNumbers) ? std::nullopt : std::optional(std::string(1, found->second));
+}
+
+SpokenWord HeardWordOf(std::string_view sentence) {
+    const std::string plain = PlainWords(sentence);
+    for (const std::string_view each : kAllow)
+        if (plain.starts_with(each)) return {Kind::Allow, plain.substr(each.size())};
+    const size_t last = plain.rfind(' ') + 1; // 0 when it is one word
+    if (const std::optional<std::string> digit = DigitOf(std::string_view(plain).substr(last))) {
+        if (const SpokenWord word = WordOf(plain.substr(0, last) + *digit); word.kind == Kind::Choose) return word;
+    }
+    return WordOf(sentence);
 }
 
 bool NeedsConfirm(std::string_view text, std::string_view more) {

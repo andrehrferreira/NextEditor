@@ -4,7 +4,7 @@
         def test_what_a_part_does(self):
             host = self.host()                        # nexthost.exe, which ends with this process
             host.call("my_operation", name="value")   # as an agent
-            bar = host.playing("bar")                 # as the bar; also "window", "voice" and "assistant"
+            bar = host.playing("bar")                 # as the bar; also "window" and "assistant"
 
 Build first (zig build). NEXTEDITOR_PROGRAM names another build: nexthost.exe is beside it.
 """

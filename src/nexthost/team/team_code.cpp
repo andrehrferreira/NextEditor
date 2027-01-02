@@ -23,7 +23,8 @@ void Team::TakeCodeOf(HostBase& host, const std::string& pc, const Json& word) {
     const Members::Person* from = m_members.PersonOf(pc);
     if (!from || !from->IsAnyOwner() || !m_members.IsAnyOwner() || !word.contains("letters")) return;
     const Secrets& mine = m_store.secrets;
-    const Json letters = word["letters"], time = word.value("time", Json());
+    const Json& letters = word["letters"];
+    const Json time = word.value("time", Json());
     if (letters.is_null()) {
         // Another owner can stop it too, and then the time says which one. It can be late, and there is a newer one here.
         if (mine.codeBy == pc || (HasCode() && time == mine.codeTime)) ForgetCode(host);

@@ -49,7 +49,7 @@ struct HostEnds {};
 
 /// One job through services that answer what the test says, with a clock that jumps to the next thing to do.
 Json Play(const Json& scene) {
-    std::vector<Service> services = {Made("first", "First"), Made("second", "Second"), Made("third", "Third")};
+    ServiceList services = {Made("first", "First"), Made("second", "Second"), Made("third", "Third")};
     if (scene.contains("from")) services[0] = Uploading(services[0]), services[1].mostPictures = 4;
     std::map<std::string, std::deque<Json>> answers;
     for (const auto& [id, list] : scene["answers"].items()) answers[id] = std::deque<Json>(list.begin(), list.end());
@@ -94,7 +94,7 @@ Json Play(const Json& scene) {
         .picture = [](const Job&, const std::string& from) { return Work::Picture{"image/png", from}; },
         .texts = [](const Job&) { return std::vector<Work::File>(); },
         .save = [](const Job& job, const std::string&) { return "file-" + std::to_string(job.files.size() + 1); },
-        .whyNot = [&](const Service&, const Work&) { return hasEnded ? scene.value("whyNotAfter", "") : ""; },
+        .whyNot = [&](const Service&, const Job&) { return hasEnded ? scene.value("whyNotAfter", "") : ""; },
         .begin = [&](const Job& job) { return reply(*Find(services, job.service), "begin"); },
         .look = [&](const Job& job) { return reply(*Find(services, job.service), "look " + job.handle); },
         .tell = [&](const char* kind, const std::string& text, const Service& service, const Job*) { events.push_back({kind, service.id, text}); },
@@ -176,7 +176,7 @@ WebReply ReplyFrom(const Json& json) {
 }
 
 Json Read(const Json& scene) {
-    const std::vector<Service> services = KnownServices();
+    const ServiceList services = KnownServices();
     const Service& service = *Find(services, scene.value("service", "router"));
     if (scene.contains("credit")) {
         const std::optional<Credit> credit = service.credit(ReplyFrom(scene));
@@ -189,7 +189,7 @@ Json Read(const Json& scene) {
 }
 
 Json Write(const Json& scene) {
-    const std::vector<Service> services = KnownServices();
+    const ServiceList services = KnownServices();
     const Service& service = *Find(services, scene.value("service", "router"));
     const std::string kind = scene.value("kind", "image"), what = scene.value("what", "begin");
     Work work{.kind = std::ranges::find_if(Kinds(), [&](const KindWords& words) { return kind == words.id; })->kind, .prompt = scene.value("prompt", ""), .size = scene.value("size", ""), .format = scene.value("format", "png"), .voice = scene.value("voice", ""), .seconds = scene.value("seconds", 0.0),
@@ -220,7 +220,7 @@ Json Keys(const Json& scene) {
 
 /// Looks for keys in a folder and, for each of `read`, if the key there is the one that the test wrote.
 Json Env(const Json& scene) {
-    const std::vector<Service> services = KnownServices();
+    const ServiceList services = KnownServices();
     const std::filesystem::path folder = PathFrom(scene["folder"]);
     Json keys = Json::array(), read = Json::array();
     try {

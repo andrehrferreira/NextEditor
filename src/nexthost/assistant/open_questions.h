@@ -1,5 +1,6 @@
 #pragma once
 #include "nexthost/part.h"
+#include <optional>
 
 namespace next {
 
@@ -22,8 +23,8 @@ struct OpenQuestion {
 /// model comes here.
 class OpenQuestions {
 public:
-    /// Takes the ones of the reports. True when one came that the person does not have in front in its window.
-    bool Update(const std::vector<HostWindow>& windows);
+    /// Takes the ones of the reports. Gives the last one that came and that the person does not have in front in its window.
+    std::optional<OpenQuestion> Update(const std::vector<HostWindow>& windows);
     /// The one on the bar, null without one.
     const OpenQuestion* First() const;
     /// How many wait besides that one.

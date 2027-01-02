@@ -19,6 +19,8 @@ RELEASE = PROGRAM.parent
 # What comes with the tools that build a program, and not with Windows.
 NOT_IN_WINDOWS = re.compile(r"(vcruntime|msvcp|msvcr\d|concrt|vcomp|libgcc|libstdc|libc\+\+|libunwind|libwinpthread).*", re.IGNORECASE)
 LINK_LICENSES = ("nextlink.txt", "nextlink-rust.html")
+# The library and the models of the voice. The host downloads them when the person turns the voice on.
+VOICE_FILE = re.compile(r".*(\.onnx|\.weights|onnxruntime.*|sherpa.*\.dll)", re.IGNORECASE)
 
 
 def programs():
@@ -51,7 +53,7 @@ class WhatTheBuildPutsInTest(unittest.TestCase):
         built = dict(re.findall(r'const (\w+) = b\.addExecutable\(\.\{ \.name = "(next\w+)"', build))
         given = {f"{built[name]}.exe" for name in re.findall(r"b\.installArtifact\((\w+)\)", build)}  # the release copies all of these
         given |= set(re.findall(r'release_app, "(next\w+\.exe)"', build))
-        self.assertIn("nextlink.exe", programs())
+        self.assertLessEqual({"nextlink.exe", "nextvoice.exe"}, programs())
         self.assertEqual(programs() - given, set(), "the source starts them, and the step `release` of build.zig does not have them")
 
     def test_nextlink_is_for_every_processor(self):
@@ -105,6 +107,11 @@ class FilesTest(unittest.TestCase):
                 names = imports(program)
                 self.assertIn("kernel32.dll", [name.lower() for name in names])
                 self.assertEqual([name for name in names if NOT_IN_WINDOWS.fullmatch(name)], [])
+
+    def test_the_voice_comes_without_its_library_and_its_models(self):
+        self.assertEqual([file.name for file in RELEASE.rglob("*") if VOICE_FILE.fullmatch(file.name)], [])
+        self.assertEqual([name for name in imports(RELEASE / "nextvoice.exe") if VOICE_FILE.fullmatch(name)], [], "it would not start before the download")
+        self.assertIn("Apache License", (RELEASE / "licenses/sherpa-onnx.txt").read_text(encoding="utf-8"))
 
     def test_the_licenses_name_every_crate_in_nextlink(self):
         """By the paths that Rust leaves in the program, so not by what the script asked cargo."""

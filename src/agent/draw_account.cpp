@@ -20,10 +20,19 @@ constexpr float kTabsShare = 0.6f;
 constexpr float kFewestTabs = 100;
 constexpr float kWidestName = 160; // of an account
 constexpr double kAskOthersEvery = 300;
+constexpr const char* kGoesOn = "Your message is kept here, and goes by itself then.";
+
+void SayReached(const std::string& name, int ceiling, int64_t until) {
+    const std::string text = std::format("{} reached the {}% of the week that you allow.{}", name, ceiling, until ? " It opens again at " + ClockText(until) + "." : "");
+    ImGui::BeginGroup();
+    Wrapped(text, color::kText);
+    ImGui::EndGroup();
+    NameItem(text);
+}
 
 /// "43% of the session is used", in as few letters as possible.
 std::string RoomText(const Account& account) {
-    if (const int64_t until = account.FullUntil(Now())) return "full until " + ClockText(until);
+    if (const std::string full = FullText(account); !full.empty()) return full;
     const AccountLimit* fullest = account.Fullest(Now());
     return fullest ? std::format("{:.0f}% used", fullest->used * 100) : "";
 }
@@ -210,6 +219,17 @@ void AssistantView::DrawLimitCard(App& app, Assistant& assistant) {
     Conversation& tab = assistant.Active();
     if (tab.ProviderId() != "claude") {
         const Card card("##limit", ImGui::GetContentRegionAvail().x, color::kGold);
+        const std::string key = tab.ProviderId() + "/" + assistant.shared.providerAccounts.Active(tab.ProviderId()).id;
+        if (const AccountCeilings::Entry* kept = tab.IsAtCeiling() ? assistant.shared.ceilings.Find(key) : nullptr) {
+            SayReached(tab.ProviderName(), kept->most, tab.CeilingUntil(app));
+            Wrapped(kGoesOn, color::kMuted, metric::kSmallText);
+            ImGui::Dummy({0, Px(2)});
+            const PlanUsage& plan = assistant.planUse[key];
+            const bool isKept = kept->read > plan.ReadAt();
+            DrawRaise(app, key, isKept ? std::vector(kept->limits) : plan.Limits(), isKept ? kept->read : plan.ReadAt());
+            if (TextButton(icon::kUsers, "Accounts")) OpenPage(app, assistant, Page::Accounts);
+            return;
+        }
         Wrapped(tab.ProviderName() + " reached its quota or rate limit.", color::kText);
         const auto installed = assistant.shared.InstalledProviders();
         const ProviderSpec* alt = nullptr;
@@ -245,17 +265,21 @@ void AssistantView::DrawLimitCard(App& app, Assistant& assistant) {
         Wrapped("Finish the login of " + used.name + " in the window that opened.", color::kText);
         return void(DrawWaitingLogin(assistant, used));
     }
-    const int64_t until = used.FullUntil(Now());
+    const bool isHeld = tab.IsAtCeiling();
+    const int64_t until = isHeld ? tab.CeilingUntil(app) : used.FullUntil(Now());
     const bool hasReturned = isOut ? used.state == Account::State::In : !until && used.limitsRead && !used.limits.empty();
     if (isOut) Wrapped(used.name + (hasReturned ? " is logged in again." : " is logged out."), color::kText);
+    else if (isHeld && until) SayReached(used.name, used.ceiling, until);
     else Wrapped(used.name + (hasReturned ? " has room again." : " reached its limit" + (until ? " and starts again at " + ClockText(until) : "") + "."), color::kText);
-    if (assistant.IsLookingForAccount()) return Wrapped("Looking for the account of yours with the most room...", color::kMuted, metric::kSmallText);
-    const std::vector<Account*> rested = accounts.WithRoom(used);
+    if (assistant.IsLookingForAccount()) return Wrapped("Looking for the account of yours whose week resets first...", color::kMuted, metric::kSmallText);
+    std::vector<Account*> rested = accounts.WithRoom(used);
+    const Account* best = accounts.NextAfter(used).account; // the one that the editor would take by itself
+    std::ranges::stable_partition(rested, [&](const Account* account) { return account == best; });
     if (rested.empty()) {
         const int64_t first = accounts.FirstReturn();
         const auto owner = std::ranges::find_if(accounts.All(), [&](const auto& account) { return first && account->FullUntil(Now()) == first; });
         if (first && owner != accounts.All().end() && accounts.All().size() > 1) Wrapped("None of your accounts has room now. The first is " + (*owner)->name + ", at " + ClockText(first) + ".", color::kMuted, metric::kSmallText);
-        Wrapped("Your message is kept here, and goes when you say so.", color::kMuted, metric::kSmallText);
+        Wrapped(isHeld ? kGoesOn : "Your message is kept here, and goes when you say so.", color::kMuted, metric::kSmallText);
     } else {
         Wrapped("Go on with another account of yours? The conversation goes with it, and your message is sent again.", color::kMuted, metric::kSmallText);
     }
@@ -269,8 +293,12 @@ void AssistantView::DrawLimitCard(App& app, Assistant& assistant) {
         if (TextButton(icon::kUser, ("Go on with " + account->name + (room.empty() ? "" : ", " + room)).c_str(), !isOut && account == rested.front())) chosen = account;
         ImGui::PopID();
     }
-    if (TextButton(icon::kRefreshCw, "Try again with this one", hasReturned)) tab.Continue(app);
-    ImGui::SameLine();
+    if (isHeld) { // it goes on by itself as soon as it may
+        DrawRaise(app, AccountCeilings::KeyOf(used), used.limits, used.usageRead);
+    } else {
+        if (TextButton(icon::kRefreshCw, "Try again with this one", hasReturned)) tab.Continue(app);
+        ImGui::SameLine();
+    }
     if (TextButton(icon::kUsers, "Accounts")) OpenPage(app, assistant, Page::Accounts);
     if (!accounts.isAutomatic && accounts.All().size() > 1 && DrawAutomatic(assistant, "Always do this")) assistant.wantsFocus = true;
     if (chosen) assistant.UseAccount(app, *chosen, false), assistant.wantsFocus = true;

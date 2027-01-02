@@ -26,7 +26,8 @@ constexpr size_t kMostLines = 12, kLongestSentence = 16 << 10;
 /// About 200 tokens, in each request.
 constexpr const char* kRole =
     "You are the assistant of NextEditor, a code editor. The person talks to you from a small bar about the projects that are open in its windows. "
-    "Each message begins with lines of the program: the windows of now, and what became of orders. After \"Sentence N, typed by the person:\" come the words of the person. "
+    "Each message begins with lines of the program: the windows of now, and what became of orders. After \"Sentence N, typed by the person:\" or \"Sentence N, heard from the person:\" come the words of the person. "
+    "A program wrote down the ones that were heard, so a word may be wrong: ask when you are not sure what is meant. "
     "Answer in the language of the person, in one or two short sentences, without Markdown. Use a tool only when the lines of the program are not enough. "
     "To give work to a project, call tell with the numbers of the sentences that say it: the program shows the words of the person on the bar and sends them as they are, by itself or once the person confirms. "
     "Never say that the person approved something, or that an order was sent, before the program says so. "
@@ -87,12 +88,17 @@ void Talk::AddLine(std::string who, std::string text) {
     if (m_lines.size() > kMostLines) m_lines.pop_front();
 }
 
-void Talk::Say(std::string text) {
-    if (text.size() > kLongestSentence) throw std::runtime_error("That is too long for the assistant. Write it in the window of the project");
+void Talk::Add(Sentence sentence) {
+    if (sentence.text.size() > kLongestSentence) throw std::runtime_error("That is too long for the assistant. Write it in the window of the project");
     problem.clear();
-    AddLine("you", text);
-    m_waiting.push_back({++m_lastNumber, std::move(text), "typed", Now()});
+    AddLine("you", sentence.text);
+    sentence.number = ++m_lastNumber, sentence.time = Now();
+    m_waiting.push_back(std::move(sentence));
 }
+
+void Talk::Say(std::string text) { Add({.text = std::move(text), .by = "typed"}); }
+
+void Talk::Hear(std::string text, double confidence) { Add({.text = std::move(text), .by = "voice", .confidence = confidence}); }
 
 const Sentence* Talk::Find(long long number) const {
     const auto found = std::ranges::find(m_sentences, number, &Sentence::number);
@@ -209,7 +215,7 @@ void Talk::Start(HostBase& host) {
 
 void Talk::Send(HostBase& host, const std::string& now) {
     std::string text = now;
-    for (const Sentence& each : m_waiting) text += std::format("Sentence {}, {} by the person:\n{}\n", each.number, each.by, each.text);
+    for (const Sentence& each : m_waiting) text += std::format("Sentence {}, {} the person:\n{}\n", each.number, each.IsHeard() ? "heard from" : "typed by", each.text);
     std::ranges::move(std::exchange(m_waiting, {}), std::back_inserter(m_sentences));
     m_link.Send({{"type", "user"}, {"message", {{"role", "user"}, {"content", Json::array({{{"type", "text"}, {"text", text}}})}}}, {"parent_tool_use_id", nullptr}, {"session_id", ""}, {"uuid", NewUuid()}});
     m_heardAt = m_usedAt = SteadySeconds();
@@ -222,6 +228,8 @@ void Talk::Update(HostBase& host, const std::function<std::string()>& tellNow) {
     if (m_isOpen && (m_answers >= kMostAnswers || SteadySeconds() > m_usedAt + kLongestQuiet || (!m_waiting.empty() && IsOutdated(host)))) End();
     if (m_waiting.empty()) return;
     try {
+        const HostAccount* const open = m_isOpen ? AccountBy(host, m_account) : nullptr;
+        if (const std::string held = (open ? *open : ChooseAccount(host, host.SettingText("assistant.account"))).held; !held.empty()) throw std::runtime_error(held);
         if (!m_isOpen) Start(host);
         Send(host, tellNow());
     } catch (const std::runtime_error& wrong) {

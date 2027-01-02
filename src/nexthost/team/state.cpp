@@ -128,8 +128,11 @@ std::optional<Writer> State::CountedTwice(const Entry& entry, const Record& reco
     return {};
 }
 
+/// One version alone need not know all of it: what several made the same is known to this PC from each of them.
 bool State::IsKnown(const Entry& entry) {
-    return std::ranges::any_of(entry.heads, [&](const Head& head) { return head.record.versions.Covers(entry.mine.versions); });
+    Versions known;
+    for (const Head& head : entry.heads) known.Join(head.record.versions);
+    return !entry.heads.empty() && known.Covers(entry.mine.versions);
 }
 
 /// The same content made by several is no conflict, and the next change here is newer than all of them.

@@ -2,6 +2,7 @@
 #include "nexthost/services/project_files.h"
 #include "nexthost/services/replies.h"
 #include "platform/files.h"
+#include "platform/secret_text.h"
 #include "platform/secrets.h"
 #include <algorithm>
 #include <chrono>
@@ -29,6 +30,19 @@ double Steady() { return std::chrono::duration<double>(std::chrono::steady_clock
 std::string Readable(const std::string& reason) {
     std::string text = HideSecrets(reason);
     return text.size() <= kLongestReason ? text : CutText(text, kLongestReason) + "...";
+}
+
+/// A service can repeat the key that it got, and HideSecrets knows only how the keys of some services look. So a text with the key itself
+/// goes whole, before anything cuts it.
+void HideKeys(Outcome& outcome, const WebKeys& keys) {
+    for (const auto& [name, secret] : keys.keys) {
+        if (!secret || !secret->Size()) continue;
+        Wiped key;
+        key.text.reserve(secret->Size());
+        secret->AppendTo(key);
+        for (std::string* text : {&outcome.reason, &outcome.progress, &outcome.note, &outcome.cost, &outcome.text})
+            if (text->contains(key.text)) *text = "Its answer had the key in it, so it is not shown";
+    }
 }
 
 /// Everything that waits for the network: the request, what its answer means, and the files that it only gave the address of.
@@ -65,12 +79,19 @@ void Services::Open(HostBase& host) {
         .picture = [](const Job& job, const std::string& from) { return ReadPicture(job.project, from); },
         .texts = [](const Job& job) { return ReadTexts(job.project, job.from, kMostText); },
         .save = [](const Job& job, const std::string& bytes) { return SaveMade(job.project, job.work->kind, job.to, static_cast<int>(job.files.size()) + 1, bytes); },
-        .whyNot = [this](const Service& service, const Work& work) { return service.isOfTeam ? m_team.WhyNot(work) : m_own.WhyNot(work); },
-        .begin = [this](const Job& job) { return job.service == kTeamScript ? m_team.Begin(job) : m_own.Begin(job); },
-        .look = [this](const Job& job) { return job.service == kTeamScript ? m_team.Look(job) : m_own.Look(job); },
+        .whyNot = [this](const Service& service, const Job& job) { return !service.lender.empty() ? m_teamKeys.WhyNot(service, job) : service.isOfTeam ? m_team.WhyNot(*job.work) : m_own.WhyNot(*job.work); },
+        .begin = [this](const Job& job) { const Service& service = *Find(m_services, job.service); return !service.lender.empty() ? m_teamKeys.Begin(service, job) : service.isOfTeam ? m_team.Begin(job) : m_own.Begin(job); },
+        .look = [this](const Job& job) { const Service& service = *Find(m_services, job.service); return !service.lender.empty() ? m_teamKeys.LookAt(service, job) : service.isOfTeam ? m_team.Look(job) : m_own.Look(job); },
         .tell = [this, &host](const char* kind, const std::string& text, const Service& service, const Job* job) { Tell(host, kind, text, service, job); },
         .ceiling = &m_ceiling});
     Resume(host);
+    m_lent = std::make_unique<KeyRuns>(m_services, m_choices, m_ceiling, store / "lent", KeyRuns::Outside{
+        .steady = Steady,
+        .now = Now,
+        .hasKey = [this](const Service& service) { return IsSetUp(service); },
+        .send = [this, &host](const Service& service, WebRequest request, std::function<void(Outcome)> done) { Send(host, service, std::move(request), std::move(done)); },
+        .tellEmpty = [this, &host](const std::string& text, const Service& service) { Tell(host, "service.empty", text, service, nullptr); },
+        .log = [&host](const std::string& problem) { host.Log(LogLevel::Error, kPart, problem); }});
     m_programs.Open(store, [this, &host, arrived = m_arrived](std::shared_ptr<ProgramRequest> request) {
         {
             const std::scoped_lock lock(arrived->mutex);
@@ -102,6 +123,7 @@ void Services::Send(HostBase& host, const Service& service, WebRequest request, 
         Outcome outcome;
         try {
             outcome = Ask(service, request, keys);
+            HideKeys(outcome, keys);
             outcome.reason = Readable(outcome.reason);
         } catch (const std::exception&) {
             outcome = {.answer = Answer::Broken, .reason = "Its answer was not understood", .mayBeMade = true};
@@ -114,7 +136,7 @@ void Services::Send(HostBase& host, const Service& service, WebRequest request, 
 }
 
 void Services::Run(HostBase& host, const Service& service, std::function<std::function<void()>(const WebKeys&)> work) {
-    // A service lives as long as the host, and nothing of it changes after Open.
+    // A service lives as long as the host and never moves. Nothing of it changes after Open, except for those of the team, which ask nobody here.
     std::thread([&host, arrived = m_arrived, keys = m_keys.For(service), work = std::move(work)] {
         std::function<void()> then = work(keys);
         {
@@ -183,7 +205,9 @@ void Services::Update(HostBase& host) {
     }
     for (const std::function<void()>& each : arrived) each();
     LookAtKeys(host);
+    m_teamKeys.Look(m_services);
     m_jobs->Update();
+    m_lent->Update();
     m_programs.Update();
     AnswerPrograms();
     LookAtCredits(host);
@@ -193,7 +217,7 @@ void Services::Update(HostBase& host) {
     if (Json board = Board(); board != m_board) m_board = std::move(board), ++m_version;
     Write(host);
     m_own.Tidy(m_jobs->All()); // after it is on the disk that they are not needed any more
-    m_team.Tidy(m_jobs->All());
+    m_team.Tidy(m_jobs->All(), TeamKeys::Wanted(m_jobs->All()));
 }
 
 void Services::Write(HostBase& host) {
@@ -209,7 +233,9 @@ void Services::Resume(HostBase& host) {
     std::error_code problem;
     if (!std::filesystem::exists(file, problem)) return;
     try {
-        m_jobs->Resume(Json::parse(ReadFile(file)));
+        const Json kept = Json::parse(ReadFile(file));
+        m_teamKeys.Know(m_services, kept);
+        m_jobs->Resume(kept);
     } catch (const std::exception&) {
         host.Log(LogLevel::Warning, kPart, "What was being made before cannot be read");
     }

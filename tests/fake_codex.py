@@ -4,7 +4,7 @@ What it may do is what thread/start asked for. FAKE_CODEX_GIVES, a JSON object, 
 FAKE_CODEX_FAILS names a method that answers with an error, FAKE_CODEX_CHANGES is the JSON list of the files that "ask_edit" changes, FAKE_CODEX_PAST is a JSON list of the turns of before, the newest first, FAKE_CODEX_OLDER says that there are more and FAKE_CODEX_READS for how many seconds it reads them. FAKE_CODEX_COMMAND is the command of ask_perm. The prompts show_rights, ask_perm, ask_edit and ask_unknown (a request that
 no client knows) have answers of their own, ask_elsewhere is a question that is closed without an answer, fail_once and fail_now tell an error, ask_helper lets a helper with a
 thread of its own work first, slow_helper lets one work until it is interrupted by itself and starts another at the stop, helper_asks lets that one ask for a command, show_helpers tells those that work, show_trust
-the projects of the command line, a file "no-login" in CODEX_HOME is an account that is not logged in, two_messages gives two with nothing between them, and go_slow ends only when it is interrupted. "login" lets the account in after 3 seconds, and "login status" says how it is, or what a file "says" in CODEX_HOME has. "usage" in CODEX_HOME is the answer to account/rateLimits/read, which is an error without it, and a file "usage-hangs" is no answer; "usage-asked" gets the number of each process that is asked. With a file "soon" somebody logs in after that. It waits for ever with a file "hangs", and adds a line to the file "asked" each time. As with the true one (0.180.0), only a turn that is named is interrupted, a stop
+the projects of the command line, a file "no-login" in CODEX_HOME is an account that is not logged in, two_messages gives two with nothing between them, and go_slow ends only when it is interrupted. "login" lets the account in after 3 seconds, and "login status" says how it is, or what a file "says" in CODEX_HOME has. "usage" in CODEX_HOME is the answer to account/rateLimits/read, which is an error without it, and a file "usage-hangs" is no answer, a file "usage-at-work" is the answer as soon as go_slow works, and the question waits some seconds for that; "usage-asked" gets the number of each process that is asked. With a file "soon" somebody logs in after that. It waits for ever with a file "hangs", and adds a line to the file "asked" each time. As with the true one (0.180.0), only a turn that is named is interrupted, a stop
 closes the question only after the end of the turn and says nothing more of its item, and an item that was refused has the status "declined" and no output.
 """
 import itertools
@@ -131,8 +131,14 @@ def main():
                 file.write(f"{os.getpid()}\n")
             if (home / "usage-hangs").exists():
                 time.sleep(600)
-            if (home / "usage").exists():
-                send({"id": msg_id, "result": json.loads((home / "usage").read_text(encoding="utf-8"))})
+            usage = home / "usage"
+            if (home / "usage-at-work").exists():
+                give_up = time.monotonic() + 10  # sooner than the editor does, which asks again while the turn goes on
+                while not (home / "works").exists() and time.monotonic() < give_up:
+                    time.sleep(0.05)
+                usage = home / "usage-at-work" if (home / "works").exists() else usage
+            if usage.exists():
+                send({"id": msg_id, "result": json.loads(usage.read_text(encoding="utf-8"))})
             else:
                 send({"id": msg_id, "error": {"code": -32600, "message": "chatgpt authentication required to read rate limits"}})
         elif method == "thread/turns/list":
@@ -244,6 +250,8 @@ def main():
 
             if "go_slow" in text:
                 waiting_approval_turn = turn_id  # until it is interrupted
+                if (Path(os.environ.get("CODEX_HOME", "")) / "usage-at-work").exists():
+                    (Path(os.environ["CODEX_HOME"]) / "works").touch()
                 notify("item/agentMessage/delta", {"delta": "Codex works on it"})
                 continue
 

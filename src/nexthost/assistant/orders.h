@@ -9,9 +9,13 @@ namespace next {
 struct Sentence {
     long long number = 0;
     std::string text;
-    /// "typed".
+    /// "typed", or "voice" when a program wrote down what it heard.
     std::string by;
     int64_t time = 0;
+    /// Of that program, from 0 to 1.
+    double confidence = 1;
+
+    bool IsHeard() const { return by == "voice"; }
 };
 
 /// Words of the person for a conversation of a window. They stand on the bar before they go: until the person sends them, or for the
@@ -39,8 +43,9 @@ public:
     const SpokenOrder& Add(SpokenOrder order);
     /// The one on the bar, null without one.
     const SpokenOrder* First() const { return m_waiting.empty() ? nullptr : &m_waiting.front(); }
-    /// The person sends the one on the bar. Another id throws: it is not the one that the person read.
-    void Confirm(HostBase& host, const std::string& id);
+    size_t Count() const { return m_waiting.size(); }
+    /// The person sends the one on the bar, with a key or a click, or `isByVoice`. Another id throws: it is not the one that the person read.
+    void Confirm(HostBase& host, const std::string& id, bool isByVoice = false);
     void Cancel(const std::string& id);
     /// The bar has drawn it. Only now does its time begin.
     void Show(const std::string& id);
@@ -59,7 +64,7 @@ public:
 
 private:
     SpokenOrder Take(const std::string& id);
-    void Send(HostBase& host, const SpokenOrder& order, bool isConfirmed);
+    void Send(HostBase& host, const SpokenOrder& order, bool isConfirmed, bool isByVoice);
 
     std::deque<SpokenOrder> m_waiting;
     std::string m_results;

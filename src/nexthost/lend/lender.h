@@ -41,7 +41,7 @@ public:
     // ─── What the person of this PC does and sees ───────────────────────
 
     // What these three give is what went wrong, empty when nothing did.
-    std::string Lend(const std::string& person, Minutes limit);
+    std::string Lend(const std::string& person, const std::string& kind, Minutes limit);
     std::string SetOnlyAway(bool isOnlyAway);
     std::string Stop(const std::string& id);
     Json Board() const;
@@ -50,6 +50,8 @@ public:
     bool IsNeeded() const;
 
 private:
+    void TakeDesk();
+    LentRuns& MakerOf(const Uses::Open& open) const;
     void Read(HostBase& host, const std::filesystem::path& place);
     void Forget();
     /// Ends what belongs to people or PCs that are not in the team any more.
@@ -70,7 +72,7 @@ private:
     void Keep(const std::string& id, Json more);
     double MinutesOf(const Uses::Open& open) const;
     bool WaitsForAway() const { return m_uses.IsOnlyAway() && !m_isAway; }
-    /// How many come on the card before this one, or before a new one.
+    /// How many come on the card before this one, or before a new one. Of a service: that wait for the same service.
     size_t Before(const std::string& id) const;
 
     void TakeRequest(const std::string& pc, const Json& word);
@@ -79,7 +81,11 @@ private:
     /// Tells each PC what changed for it.
     void Tell();
     Json StateOf(const Uses::Open& open) const;
-    Json LentTo(const std::string& person) const;
+    Json LentTo(const std::string& person, const std::vector<Lendable>& all) const;
+    /// The services for the page: what can be lent, who has or used something of it, and what is there now.
+    Json ServicesBoard() const;
+    Json NowOf(Lent group) const;
+    Json HistoryOf(Lent group) const;
     void SayTo(const std::string& pc, Json word) { m_link.Say({{"do", "send"}, {"to", pc}, {"line", std::move(word)}}); }
     bool IsOn(const std::string& pc) const;
 
@@ -93,7 +99,9 @@ private:
     team::Link& m_link;
     const team::Store& m_store;
     const team::Members& m_members;
+    /// Both or none of them.
     Maker* m_maker = nullptr;
+    KeyMaker* m_keys = nullptr;
     Uses m_uses;
     /// The folder of the network. Empty while nothing was read.
     std::filesystem::path m_place;
@@ -117,7 +125,7 @@ private:
     /// What was said last: of each request, and to each PC that is connected.
     std::map<std::string, Json> m_told, m_lends;
     /// When a PC may ask for its lines again.
-    std::map<std::string, double> m_asksAgain;
+    std::map<std::pair<std::string, Lent>, double> m_asksAgain;
     bool m_toSweep = true;
     double m_sweepsAt = 0;
 };

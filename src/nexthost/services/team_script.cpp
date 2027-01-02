@@ -69,9 +69,8 @@ Outcome TeamScript::LookAt(const Job& job, const std::string& name) {
     return outcome;
 }
 
-void TeamScript::Tidy(const std::vector<std::unique_ptr<Job>>& jobs) {
+void TeamScript::Tidy(const std::vector<std::unique_ptr<Job>>& jobs, std::set<std::string> wanted) {
     if (!Borrower()) return;
-    std::set<std::string> wanted;
     for (const auto& job : jobs)
         if (job->state == Job::State::Working && job->service == kTeamScript) wanted.insert(RunOf(*job));
     std::erase_if(m_brought, [&](const auto& each) {

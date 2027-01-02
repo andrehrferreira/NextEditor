@@ -17,6 +17,8 @@ inline constexpr const char* kFromParent = "You are an agent of the editor. The 
 /// The same for what the person typed on the bar of the assistant. See docs/specs/assistant.md.
 inline constexpr const char* kFromBar = "The person typed this to the assistant of the editor, which passes it on. ";
 inline constexpr const char* kFromPhone = "The person typed this on their phone, on the page of this conversation. ";
+/// The same for what the person said aloud.
+inline constexpr const char* kFromVoice = "The person said this aloud to the assistant of the editor, which passes it on. A program wrote down what it heard, so a word may be wrong. ";
 /// If a text is a message from the window of another project, from or to an agent of the editor, or an order from the bar.
 bool IsRelayed(std::string_view text);
 
@@ -33,6 +35,10 @@ struct CarriedOrder {
     std::string note;
     /// The person read it with the name of the project and sent it. Otherwise it went by itself and approves nothing.
     bool isConfirmed = false;
+    /// They confirmed it with their voice.
+    bool isByVoice = false;
+    /// The voice heard the words, or some of them.
+    bool isHeard = false;
     /// Typed on the page of the phone, without the assistant.
     bool isFromPhone = false;
 };

@@ -86,7 +86,7 @@ std::string WhyNotModel(Kind kind, const std::string& model) {
 } // namespace
 
 Service LocalRouter() {
-    return {.id = "router", .name = "Local router", .kinds = {Kind::Image, Kind::Chat}, .ready = {Kind::Image, Kind::Chat}, .addresses = {"http://localhost:20128/", "http://127.0.0.1:20128/"}, .isKeyOptional = true,
+    return {.id = "router", .name = "Local router", .kinds = {Kind::Image, Kind::Chat}, .ready = {Kind::Image, Kind::Chat}, .addresses = {"http://localhost:20128/", "http://127.0.0.1:20128/"}, .isOfLogins = true, .isKeyOptional = true,
             .withKey = {Kind::Chat}, .ofPlan = {Kind::Chat}, .models = {{Kind::Image, "cx/gpt-image-2.6-sunburst"}, {Kind::Chat, "kimi/kimi-for-coding"}}, .whyNotModel = WhyNotModel, .mostPictures = 4, .begin = Begin, .read = Read};
 }
 

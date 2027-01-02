@@ -601,7 +601,12 @@ std::string Meeting::NextOrder(const std::string& pc, Peer& peer) {
 }
 
 void Meeting::Pump(const std::string& pc, Peer& peer) {
-    for (std::string order; peer.open < kMostOpen && !(order = NextOrder(pc, peer)).empty(); ++peer.open) m_link.SayText(std::move(order));
+    while (peer.open < kMostOpen) {
+        std::string order = NextOrder(pc, peer);
+        if (order.empty()) break;
+        m_link.SayText(std::move(order));
+        ++peer.open;
+    }
     if (peer.open || !peer.meetsAgain) return;
     peer.meetsAgain = false;
     Meet(pc);

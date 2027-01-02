@@ -1,4 +1,4 @@
-"""Checks what a PC writes down of the graphics card that it lends to the team: the limits of a day and a week, what counts while a run
+"""Checks what a PC writes down of the graphics card and of the services that it lends to the team: the limits of a day and a week, what counts while a run
 goes on and after a fall, and the history. No network and no host: a small program asks src/nexthost/lend/uses.cpp, and the test says the time.
 
 python scripts/test.py lend_limits
@@ -165,6 +165,57 @@ class LimitsTest(unittest.TestCase):
         said = self.ask(["read", at(3)], ["why", "bia", 60, at(3)])
         self.assertIn("Nothing is lent", said[0])
         self.assertEqual(said[1], "It is not lent to you")
+
+    def test_a_service_counts_things_and_says_so(self):
+        now = at(3)
+        said = self.ask(
+            ["read", now], ["as", "openai:image"], ["why", "bia", 1, now], ["limit", "bia", 20, 60, 1],
+            ["take", "a", "bia", "pc-1", 3, now], ["used", "bia", now], ["begin", "a", now], ["close", "a", 2, "made"], ["used", "bia", now],
+            ["take", "b", "bia", "pc-2", 16, now], ["why", "bia", 3, now], ["why", "bia", 2, now])
+        self.assertEqual(said[2], "It is not lent to you")
+        self.assertEqual(said[5], [3, 3])
+        self.assertEqual(said[8], [2, 2])
+        self.assertEqual(said[10:], ["This can take 3, and 2 of 20 are left today", ""])
+
+    def test_many_tokens_are_written_as_a_person_writes_them(self):
+        now = at(3)
+        said = self.ask(["read", now], ["as", "kimi:chat"], ["limit", "bia", 200000, 200000, 1], ["why", "bia", 300000, now], ["limit", "bia", 200000, 600000, 1], ["why", "bia", 300000, now])
+        self.assertEqual([said[3], said[5]], ["This can take 300000, and 200000 of 200000 are left until Monday", "This can take 300000, and 200000 of 200000 are left today"])
+
+    def test_what_is_no_limit_of_a_service(self):
+        for day, week, why in ((0, 5, "at least 1"), (5, 4, "at least as much as a day"), (1.5, 4, "whole number"), (-1, 4, "whole number"), (1, 2e9, "at most 1000000000")):
+            with self.subTest((day, week)):
+                said, state = self.ask(["read", at(3)], ["as", "openai:image"], ["limit", "bia", day, week, 1], ["state"])[2:]
+                self.assertIn(why, said)
+                self.assertEqual(state["people"], [])
+
+    def test_a_limit_of_a_service_is_read_as_it_was_written(self):
+        now = at(3)
+        self.ask(["read", now], ["as", "kimi:chat"], ["limit", "bia", 200000, 600000, 1])
+        self.assertEqual(self.ask(["read", now], ["as", "kimi:chat"], ["why", "bia", 200000, now])[2], "")
+
+    def test_each_kind_has_its_own_limit_and_the_script_its_own_queue(self):
+        now = at(3)
+        takes = [["take", str(each), "bia", "pc-1", 1, now] for each in range(4)]
+        said = self.ask(
+            ["read", now], ["limit", "bia", 60, 60, 1], *takes, ["why", "bia", 1, now],
+            ["as", "openai:image"], ["limit", "bia", 5, 5, 1], ["why", "bia", 1, now], ["as", "openai:chat"], ["why", "bia", 1, now])
+        self.assertIn("4 of your requests", said[6])
+        self.assertEqual([said[9], said[11]], ["", "It is not lent to you"])
+
+    def test_the_history_of_services_is_apart_and_has_the_model(self):
+        now = at(3)
+        self.ask(
+            ["read", now], ["limit", "bia", 60, 60, 9], ["take", "a", "bia", "pc-1", 9, now], ["begin", "a", now], ["close", "a", 9, "made"],
+            ["as", "openai:image"], ["limit", "bia", 5, 5, 1], ["take", "b", "bia", "pc-1", 2, now, {"model": "gpt-image"}], ["begin", "b", now], ["close", "b", 2, "made"],
+            ["as", "kimi:chat"], ["limit", "bia", 500, 500, 1], ["take", "c", "bia", "pc-1", 300, now], ["begin", "c", now], ["close", "c", 120, "made"])
+        said = self.ask(["read", now], ["newest", 9, ""], ["sums", now], ["as", "openai:image"], ["newest", 9, "bia"], ["sums", now])
+        self.assertEqual([line["id"] for line in said[1]], ["a"])
+        self.assertEqual(said[2], [["bia", "3d-script", 9, 9, 9]])
+        self.assertEqual([(line["id"], line.get("more")) for line in said[4]], [("c", None), ("b", {"model": "gpt-image"})])
+        self.assertEqual(said[5], [["bia", "kimi:chat", 120, 120, 120], ["bia", "openai:image", 2, 2, 2]])
+        for file in self.folder.rglob("*.*"):
+            self.assertNotIn(b"a red door", file.read_bytes(), file)
 
 
 if __name__ == "__main__":

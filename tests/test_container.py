@@ -5,6 +5,7 @@ The classes run side by side by python scripts/test.py container, and one after 
 """
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,8 @@ FILES = {
     "features and unknown": ('{"image": "a", "features": {"node": {}}, "xyz": 1, "shutdownAction": "none", "waitFor": "postCreateCommand", "overrideCommand": false}', [], {"features": ["node"], "notUsed": ["xyz"], "stops": False, "waitFor": "postCreateCommand"}),
 }
 PROGRAMS = {"container_probe.exe": SOURCES, "fake_docker.exe": ["-municode", "tests/fake_docker.cpp", "src/platform/files.cpp", "src/platform/process.cpp"]}
+# No PATH of a test leaves the folder of Windows out, so a docker in there is always found.
+DOCKER_OF_WINDOWS = Path(os.environ["SystemRoot"]) / "System32/docker.exe"
 BUILT = FOLDERS / f"container-{os.getpid()}"  # each class has a process of its own
 
 
@@ -608,6 +611,7 @@ class AroundTest(WorkTest):
         self.assertEqual(self.do().ready["notice"], "")
         self.assertEqual([each.name for each in self.store.iterdir()], ["containers.json"])
 
+    @unittest.skipIf(DOCKER_OF_WINDOWS.exists(), "Docker is in the folder of Windows itself here, as on a computer of GitHub")
     def test_docker_that_is_not_there(self):
         empty = self.place / "empty"
         empty.mkdir()

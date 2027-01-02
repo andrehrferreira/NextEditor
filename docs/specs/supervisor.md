@@ -120,7 +120,7 @@ While a step is checked or waits for the person, the editor does not tell the co
 
 | The smaller model works in | Lock |
 |---|---|
-| Claude Code with a model of OpenRouter or the router (MiniMax) | The hook before a command is already there and sees agents too (`conversation.cpp:657`, `:1243`). It answers "deny", with the step that is missing. For Blender the matcher needs one more name |
+| Claude Code with a model of OpenRouter or the router (MiniMax) | The hook before a command is already there and sees agents too (`AskAbilities` in `conversation.cpp`, `TakeRequest` in `conversation_take.cpp`). It answers "deny", with the step that is missing. For Blender the matcher needs one more name |
 | Kimi or Grok over ACP | No such hook in Kimi, and in Grok one that only makes it ask ([own-agents.md](own-agents.md#rights)). The editor says no to the question that the agent asks before a command or a tool (`Conversation::WhatShutsOther`), in each mode, before the person sees it. What it does not ask about passes, see below |
 
 Kimi and Grok hear a no without its words, so the reason comes as a message after the turn. It costs one more turn, so the same words go only once until the person writes.
@@ -194,7 +194,7 @@ Only for conversations of Claude Code with a model of another company. One proje
 | `src/agent/supervisor.h/.cpp` (new) | Builds the question, makes pictures smaller, starts the process as `ReviewWork` does, checks the form of the answer. Takes a Claude account and never the one in use when that is OpenRouter; tells `TakeLimit` |
 | `src/agent/claude_link.cpp` | `ArgumentsOfReview` with a list of tools that can be empty. `NEXTEDITOR_SESSION` always, and not only with a keeper (`:134`), so that the tool knows its conversation |
 | `src/remote/` (new operation) | `hand_in`, which waits up to 4 minutes |
-| `src/agent/conversation.cpp` | In the answer to `kBeforeCommand`: deny when `WhatShuts` names a step. A late verdict goes in by the way of `m_relayed` |
+| `src/agent/conversation_take.cpp` | In the answer to `kBeforeCommand`: deny when `WhatShuts` names a step. A late verdict goes in by the way of `m_relayed` |
 | `src/agent/board.cpp` | The line of a step, and the question after the second "again", with its answers |
 | `settings/` | `agent.supervisor`, `agent.supervisor-model`, `agent.supervisor-most` |
 

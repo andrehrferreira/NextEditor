@@ -74,11 +74,24 @@ pub fn build(b: *std.Build) void {
     host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "nexthost/", &.{}), .flags = &flags });
     host.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "platform/", &draws), .flags = &flags });
     host.addCSourceFiles(.{ .root = b.path("src"), .files = &shared_with_host, .flags = &flags });
+    host.addCSourceFile(.{ .file = b.path("src/nextvoice/words.cpp"), .flags = &flags }); // it compares names by their sound
     for ([_][]const u8{ "user32", "shell32", "ole32", "psapi", "winhttp", "ws2_32", "dbghelp", "advapi32", "bcrypt", "crypt32", "ntdll", "wevtapi", "rstrtmgr" }) |library| host.linkSystemLibrary(library, .{});
     host.addWin32ResourceFile(resource);
     const host_exe = b.addExecutable(.{ .name = "nexthost", .root_module = host, .win32_manifest = b.path("src/platform/utf8.manifest") });
     host_exe.subsystem = .Windows;
     b.installArtifact(host_exe);
+
+    // The voice of the assistant. Its library and its models are not here: the host downloads them when the person turns the voice on.
+    const voice = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = true });
+    voice.addIncludePath(b.path("src"));
+    for ([_][]const u8{ "sherpa-onnx", "nlohmann" }) |path| voice.addSystemIncludePath(b.path(b.fmt("thirdparty/{s}", .{path})));
+    voice.addCSourceFiles(.{ .root = b.path("src"), .files = sources(b, "src", "nextvoice/", &.{}), .flags = &flags });
+    for ([_][]const u8{ "user32", "shell32", "ole32", "advapi32" }) |library| voice.linkSystemLibrary(library, .{});
+    voice.addWin32ResourceFile(resource);
+    const voice_exe = b.addExecutable(.{ .name = "nextvoice", .root_module = voice, .win32_manifest = b.path("src/platform/utf8.manifest") });
+    voice_exe.subsystem = .Windows;
+    voice_exe.mingw_unicode_entry_point = true;
+    b.installArtifact(voice_exe);
 
     // The program inside of containers, for Linux, in one file without libraries. Both are made on Windows in some seconds.
     const nextbox = b.step("nextbox", "Build the program that goes into containers, for Linux");
@@ -125,6 +138,7 @@ pub fn build(b: *std.Build) void {
         .{ "thirdparty/imgui/LICENSE.txt", "licenses/imgui.txt" },
         .{ "thirdparty/stb/LICENSE", "licenses/stb.txt" },
         .{ "thirdparty/nlohmann/LICENSE.MIT", "licenses/nlohmann-json.txt" },
+        .{ "thirdparty/sherpa-onnx/LICENSE", "licenses/sherpa-onnx.txt" },
         .{ "assets/icons/LICENSE", "licenses/lucide.txt" },
         .{ "assets/icons/LICENSE-logos", "licenses/lobehub-icons.txt" },
         .{ "thirdparty/cpython/LICENSE.txt", "licenses/cpython.txt" },

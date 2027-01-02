@@ -299,7 +299,7 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
             const auto& queue = tab.Queue();
             const Card card("##queue", width);
             PushText(GetFonts().bold, metric::kTinyText);
-            Tinted(std::format("{} in queue{}", queue.size(), tab.WaitsForModel() ? ". Waits for the way to the model and goes by itself" : "").c_str(), color::kMuted);
+            Tinted(std::format("{} in queue{}", queue.size(), !tab.WaitsForModel() ? "" : tab.HasOtherModel() ? ". Waits for the way to the model and goes by itself" : ". Looks how much of the week is used and goes by itself").c_str(), color::kMuted);
             ImGui::PopFont();
             std::string removeId, editId, sendNowId;
             for (size_t i = 0; i < queue.size(); ++i) {
@@ -332,7 +332,7 @@ void AssistantView::DrawBottom(App& app, Assistant& assistant, Place& place) {
         }
         if (tab.StandsStill()) DrawStuckCard(tab);
         if (assistant.HasProgram() && assistant.MustAskTrust(tab)) DrawTrustCard(assistant);
-        else if (tab.IsBlocked() && tab.CanContinue()) DrawLimitCard(app, assistant);
+        else if ((tab.IsBlocked() || tab.IsAtCeiling()) && tab.CanContinue()) DrawLimitCard(app, assistant);
         else if (isClaude && !assistant.shared.program.empty() && (used.state == Account::State::Out || used.isLoggingIn)) DrawLoginCard(assistant);
         else if (tab.ProviderId() == "antigravity" && !assistant.shared.agyProgram.empty() && assistant.shared.agyNeedsLogin) DrawLoginCard(assistant);
         else if (tab.CanContinue()) DrawAgainCard(app, tab);

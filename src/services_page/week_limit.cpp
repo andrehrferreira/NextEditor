@@ -33,14 +33,6 @@ double UsedIn(const Json& weeks, const std::string& week, const std::string& ser
     return sum;
 }
 
-/// "$4.70", "940", "12,345" or "1.23M", which is never more than what it was.
-std::string NumberText(double number, bool isMoney) {
-    if (isMoney) return std::format("${:.2f}", number);
-    if (number >= 1e6) return std::format("{}M", std::floor(number / 1e4) / 100);
-    const int whole = static_cast<int>(number);
-    return whole < 1000 ? std::to_string(whole) : std::format("{},{:03}", whole / 1000, whole % 1000);
-}
-
 void Wrapped(const std::string& text, ImU32 tint) {
     ImGui::PushStyleColor(ImGuiCol_Text, tint);
     ImGui::TextWrapped("%s", text.c_str());
@@ -64,6 +56,13 @@ std::string DayText(const std::string& week) {
 }
 
 } // namespace
+
+std::string WeekLimit::NumberText(double number, bool isMoney) {
+    if (isMoney) return std::format("${:.2f}", number);
+    if (number >= 1e6) return std::format("{}M", std::floor(number / 1e4) / 100);
+    const int whole = static_cast<int>(number);
+    return whole < 1000 ? std::to_string(whole) : std::format("{},{:03}", whole / 1000, whole % 1000);
+}
 
 bool WeekLimit::TakePress(const std::string& number) {
     if (number.empty() || number != m_said->press) return false;

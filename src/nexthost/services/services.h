@@ -3,9 +3,11 @@
 #include "nexthost/services/ceiling.h"
 #include "nexthost/services/choices.h"
 #include "nexthost/services/jobs.h"
-#include "nexthost/services/own_runs.h"
+#include "nexthost/services/key_runs.h"
 #include "nexthost/services/keys.h"
+#include "nexthost/services/own_runs.h"
 #include "nexthost/services/programs.h"
+#include "nexthost/services/team_keys.h"
 #include "nexthost/services/team_script.h"
 #include <functional>
 #include <map>
@@ -24,7 +26,7 @@ public:
     std::vector<HostOperation> Operations() override;
     void Open(HostBase& host) override;
     void Update(HostBase& host) override;
-    bool IsBusy() const override { return m_jobs && m_jobs->IsBusy(); }
+    bool IsBusy() const override { return m_jobs && (m_jobs->IsBusy() || m_lent->IsBusy()); }
     void Describe(Json& status) const override;
     void Close(HostBase& host) override { Write(host); }
 
@@ -49,7 +51,7 @@ private:
     std::vector<HostOperation> OfCeiling();
     /// If it has what it needs to be asked: a key, and for the script of the person what they wrote of it, and for the
     /// one of the team a PC that lends it.
-    bool IsSetUp(const Service& service) const { return service.isOfTeam ? m_team.IsLent() : service.isOwn ? m_own.Current().has_value() : m_keys.Has(service.id); }
+    bool IsSetUp(const Service& service) const { return !service.lender.empty() ? m_teamKeys.Lends(service) : service.isOfTeam ? m_team.IsLent() : service.isOwn ? m_own.Current().has_value() : m_keys.Has(service.id); }
     /// The service that a program named, empty for the order of the person. Throws what it can write as the model.
     std::string ServiceFor(const std::string& model) const;
     /// Makes a job of what a program asks, or says no to it at once.
@@ -94,7 +96,7 @@ private:
     /// Goes on with the jobs of the host before this one.
     void Resume(HostBase& host);
 
-    std::vector<Service> m_services = KnownServices();
+    ServiceList m_services = KnownServices();
     Choices m_choices;
     KeyBook m_keys;
     Ceiling m_ceiling;
@@ -103,6 +105,10 @@ private:
     double m_usedAt = 0;
     own::Runs m_own;
     TeamScript m_team;
+    /// The services with a key that others of the team lend, as entries of m_services.
+    TeamKeys m_teamKeys{m_team};
+    /// What the team asks of the services with a key.
+    std::unique_ptr<KeyRuns> m_lent;
     /// When the file of the keys was looked at, in steady seconds, and what was wrong with it then.
     double m_lookedAt = 0;
     std::string m_keysProblem;

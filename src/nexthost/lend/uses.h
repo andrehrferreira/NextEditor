@@ -10,15 +10,23 @@
 
 namespace next::lend {
 
-/// The one kind that is lent: the 3D script that the person of this PC named. Rights and lines name it, so that another kind can come.
+/// The 3D script that the person of this PC named. The other kinds are `<service>:<kind of work>`, such as "openai:image".
 inline constexpr const char* kScript = "3d-script";
-/// Requests of one person that wait or run at once. Those that ended wait only until the other PC took the result.
+/// The most of a day and of a week for a service, whose units differ a lot: one thing or many tokens.
+inline constexpr double kMostOfService = 1e9;
+inline bool IsOfService(std::string_view kind) { return kind != kScript; }
+/// Requests of one person that wait or run at once, the script and the services apart: a long queue of the card keeps no question
+/// waiting. Those that ended wait only until the other PC took the result.
 inline constexpr size_t kMostOpen = 4;
 
-/// Minutes of the graphics card.
+/// Minutes of the graphics card, or the things, tokens or decisions of a service.
 struct Minutes {
     double day = 0, week = 0;
 };
+
+/// Which requests are meant.
+enum class Lent { Script, Services };
+inline Lent GroupOf(std::string_view kind) { return IsOfService(kind) ? Lent::Services : Lent::Script; }
 
 /// What the others of the team may use of this PC, what they used, and what they use now. All of it is on the disk before a run begins.
 /// It knows no network and no clock. See docs/specs/team-network.md, "Hardware of others".
@@ -42,13 +50,15 @@ public:
         double minutes = 0;
         /// "made", "failed", "by-time", "stopped", "given-up", "refused", "taken-out" or "cut-off".
         std::string end;
+        /// Numbers and the model, from the member `line` of `more` of the request.
+        Json more = Json::object();
     };
 
     // What these give as text is what went wrong, empty when nothing did.
     std::string Read(const std::filesystem::path& folder, int64_t now);
 
     Minutes LimitOf(const std::string& person, const std::string& kind) const;
-    /// `most` is what one run can take. Without minutes the right is taken away.
+    /// `most` is what one run can take, 1 for a service. Without minutes the right is taken away.
     std::string SetLimit(const std::string& person, const std::string& kind, Minutes limit, double most);
     /// Takes every right of a person who is not in the team any more.
     std::string Forget(const std::string& person);
@@ -81,13 +91,13 @@ public:
     const std::vector<Open>& All() const { return m_open; }
 
     /// The newest first. Only of this person, or of all when it is empty.
-    std::vector<Line> Newest(size_t most, const std::string& person) const;
-    /// What each person used, without what did not end yet.
+    std::vector<Line> Newest(size_t most, const std::string& person, Lent group) const;
+    /// What each person used of each kind, without what did not end yet.
     struct Sum {
-        std::string person, name;
+        std::string person, name, kind;
         double day = 0, week = 0, month = 0;
     };
-    std::vector<Sum> Sums(int64_t now) const;
+    std::vector<Sum> Sums(int64_t now, Lent group) const;
 
 private:
     /// What of it counts at which time: at the moment it came on the card.

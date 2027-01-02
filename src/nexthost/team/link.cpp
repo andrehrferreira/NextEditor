@@ -148,7 +148,8 @@ std::vector<Json> Link::Take(HostBase& host, bool& hasFallen) {
 void Link::Say(const Json& order) { Give(order.dump() + "\n"); }
 
 void Link::Give(std::string line) {
-    if (m_run) m_run->program.Write(line.size(), [line = std::move(line)] { return line; });
+    const size_t size = line.size(); // before the line goes away
+    if (m_run) m_run->program.Write(size, [line = std::move(line)] { return line; });
 }
 
 void Link::Say(const Json& order, std::string_view name, std::string_view secret) {

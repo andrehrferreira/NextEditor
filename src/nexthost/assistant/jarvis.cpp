@@ -1,5 +1,7 @@
 #include "nexthost/assistant/jarvis.h"
 #include "bar/run_bar.h"
+#include "nexthost/assistant/aloud.h"
+#include "nexthost/assistant/project_names.h"
 #include "nexthost/assistant/words.h"
 #include "nexthost/server.h"
 #include "platform/files.h"
@@ -82,10 +84,12 @@ struct Place {
     unsigned long process = 0;
     std::string project;
     std::string session;
+    bool isAlike = false;
 };
 
-/// The open window of a project, and the conversation with this session or the start of it, or else the one in front there.
-Place FindPlace(const HostBase& host, HostCall& call) {
+/// The open window of a project, and the conversation with this session or the start of it, or else the one in front there. With
+/// `takesAlike` the project that sounds most like the name counts when none has it: then the person has to confirm.
+Place FindPlace(const HostBase& host, HostCall& call, bool takesAlike = false) {
     const std::string project = call.Get<std::string>("project", ""), session = call.Get<std::string>("session", ""), plain = PlainWords(project);
     const auto isIts = [&](const HostConversation& each) { return !each.session.empty() && each.session.starts_with(session); };
     std::vector<const HostWindow*> found;
@@ -93,6 +97,18 @@ Place FindPlace(const HostBase& host, HostCall& call) {
     for (const HostWindow& window : host.Windows()) {
         open += (open.empty() ? "" : ", ") + NameOf(window);
         if (PlainWords(NameOf(window)) == plain) found.push_back(&window);
+    }
+    const bool isAlike = found.empty() && takesAlike;
+    if (isAlike) {
+        int best = -1;
+        for (const HostWindow& window : host.Windows()) {
+            const int distance = SoundDistance(project, NameOf(window));
+            if (distance < 0 || (best >= 0 && distance > best)) continue;
+            if (distance != best) found.clear();
+            // Of two that sound the same way the first counts, and the bar shows which one it is.
+            if (found.empty() || NameOf(*found.front()) == NameOf(window)) found.push_back(&window);
+            best = distance;
+        }
     }
     if (found.empty()) throw std::runtime_error(open.empty() ? "No window is open. The person has to open the project first" : std::format("No open window has the project {}. Open are: {}", InOneLine(project, kLongestTitle), open));
     if (!session.empty()) {
@@ -104,7 +120,7 @@ Place FindPlace(const HostBase& host, HostCall& call) {
     const auto& all = window.conversations;
     auto conversation = session.empty() ? std::ranges::find_if(all, &HostConversation::isActive) : std::ranges::find_if(all, isIts);
     if (conversation == all.end()) conversation = all.begin();
-    return {window.process, NameOf(window), conversation == all.end() ? "" : conversation->session};
+    return {window.process, NameOf(window), conversation == all.end() ? "" : conversation->session, isAlike};
 }
 
 /// Asks a window and waits for its answer, nothing until then.
@@ -149,6 +165,9 @@ std::vector<HostOperation> Jarvis::Operations() {
         {"order_shown", "The bar has drawn this order, all of it or, without `isWhole`, not any more.", R"({"id": {"type": "string"}, "isWhole": {"type": "boolean"}})", {"id", "isWhole"}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), of(&Jarvis::OrderShown), true},
         {"answer", "The person answers the question that is on the bar.", R"({"id": {"type": "string"}, "choice": {"type": "integer"}})", {"id", "choice"}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), of(&Jarvis::Answer), true},
         {"later", "The person wants the next question first.", R"({"id": {"type": "string"}})", {"id"}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), of(&Jarvis::Later), true},
+        {"set_muted", "The person wants the voice to hear nothing, or to hear again.", R"({"isMuted": {"type": "boolean"}})", {"isMuted"}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), of(&Jarvis::SetMuted), true},
+        {"get_voice_files", "The person wants the files of the voice.", kNone, {}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), [this](HostBase& host, HostCall&) -> std::optional<Json> { return m_files.Get(host), Json::object(); }, true},
+        {"stop_voice_files", "The person does not want the rest of them now.", kNone, {}, RemoteEffect::Changes, static_cast<HostRoles>(HostRole::Bar), [this](HostBase& host, HostCall&) -> std::optional<Json> { return m_files.Stop(host), Json::object(); }, true},
         // The help is short because the assistant reads it with each request.
         {"last_answer", "The end of the last answer in a project.", kOfProject, {"project"}, RemoteEffect::Reads, kAssistant, of(&Jarvis::GiveLastAnswer)},
         {"show", "Brings the window of a project to the front.", kOfProject, {"project"}, RemoteEffect::Reads, kAssistant, of(&Jarvis::ShowWindow)},
@@ -167,6 +186,7 @@ void Jarvis::Open(HostBase& host) {
     m_version = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     const Json kept = Json::parse(ReadFile(host.Store(kPart) / kFile), nullptr, false);
     if (kept.is_object() && kept.contains("isShown") && kept["isShown"].is_boolean()) m_isShown = kept["isShown"];
+    m_isMuted = FlagOf(kept, "isMuted");
     for (const Json& each : PartOf(kept, "closed"))
         if (each.is_object()) m_closed.push_back({TextOf(each, "folder"), static_cast<int64_t>(NumberOf(each, "time")), TextOf(each, "lines")});
 }
@@ -176,7 +196,7 @@ void Jarvis::Keep(HostBase& host) const {
     std::filesystem::create_directories(host.Store(kPart), failed);
     Json closed = Json::array();
     for (const Closed& each : m_closed) closed.push_back({{"folder", each.folder}, {"time", each.time}, {"lines", each.lines}});
-    if (const std::string problem = WriteWhole(host.Store(kPart) / kFile, Json{{"isShown", m_isShown}, {"closed", closed}}.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n"); !problem.empty()) host.Log(LogLevel::Warning, kPart, "The place of the bar was not kept: " + problem);
+    if (const std::string problem = WriteWhole(host.Store(kPart) / kFile, Json{{"isShown", m_isShown}, {"isMuted", m_isMuted}, {"closed", closed}}.dump(-1, ' ', false, Json::error_handler_t::replace) + "\n"); !problem.empty()) host.Log(LogLevel::Warning, kPart, "The place of the bar was not kept: " + problem);
 }
 
 void Jarvis::Forget() {
@@ -227,6 +247,7 @@ void Jarvis::StartBar(HostBase& host) {
     std::vector<std::string> arguments = host.EditorArguments();
     arguments.insert(arguments.begin(), "--bar");
     m_bar = OpenApart(host.Editor(), arguments, host.Editor().parent_path());
+    m_shownSince = SteadySeconds();
     if (m_bar) return void(m_process = GetProcessId(m_bar));
     m_isStopped = true;
     host.Log(LogLevel::Error, kPart, "The bar did not start");
@@ -237,29 +258,39 @@ void Jarvis::Update(HostBase& host) {
     LookAtClosed(host);
     if (std::exchange(m_settings, GetSettings().Version()) != GetSettings().Version()) m_isStopped = false, m_falls.clear();
     if (host.Setting("assistant.enabled") && !m_bar && !m_isStopped && SteadySeconds() >= m_waitsUntil && !HasBar(host)) StartBar(host);
+    m_files.Update(host);
+    m_voice.Update(host, host.Setting("assistant.enabled") != 0, m_isMuted);
+    for (const Voice::Heard& heard : m_voice.TakeHeard()) Hear(host, heard);
     if (host.Setting("assistant.enabled")) m_talk.Update(host, [&] {
         const std::string results = m_orders.TakeResults();
         return WindowLines(host, true) + (results.empty() ? "" : "Since the last message:\n" + results);
     });
     else m_talk.Close();
     if (host.Setting("assistant.enabled")) m_orders.Update(host, m_talk.IsAnswering()); // after the talk, which begins to answer what was just typed
-    for (const std::string& project : m_orders.TakeSent()) m_talk.AddLine("assistant", std::format("Sent to {}.", project));
-    if (m_questions.Update(host.Windows()) && host.Setting("assistant.enabled") && News::WayOf(host, "assistant.news-person") == News::Way::Bar) ShowNews(host);
+    for (const std::string& project : m_orders.TakeSent()) Reply(host, Both("Sent to {}.", "Enviado para {}.", project));
+    if (const std::optional<OpenQuestion> asked = m_questions.Update(host.Windows()); asked && host.Setting("assistant.enabled") && News::WayOf(host, "assistant.news-person") == News::Way::Bar) {
+        ShowNews(host);
+        Speak(host, QuestionAloud(*asked));
+    }
     if (const News::Said news = m_news.TakeDue(); !news.text.empty()) {
         m_talk.AddLine("assistant", news.text);
         if (news.comes) ShowNews(host);
+        if (!news.aloud.IsEmpty()) Speak(host, news.aloud);
         if (!m_isShown) m_unread += news.count;
     }
     if (host.Setting("assistant.enabled") && News::WayOf(host, "assistant.news-ci") != News::Way::Off) m_ci.Update(host);
     else m_ci.Stop();
-    if (m_talk.TakeNews()) ShowNews(host);
+    if (m_talk.TakeNews()) {
+        ShowNews(host);
+        if (m_talk.problem.empty()) m_voice.Say(host, m_talk.LastAnswer());
+    }
     Renew(host);
 }
 
 void Jarvis::ShowNews(HostBase& host) {
     if (m_isShown) return;
     m_unread = 0;
-    ++m_opens, m_isShown = true, m_isAsked = false;
+    ++m_opens, m_isShown = true, m_isAsked = false, m_shownSince = SteadySeconds();
     Keep(host);
 }
 
@@ -272,7 +303,7 @@ void Jarvis::TakeEvent(HostBase& host, const HostEvent& event) {
 
 void Jarvis::Renew(HostBase& host) {
     // The settings are in it so that a bar at rest wakes up for another size, or to end.
-    Json state = {{"opens", m_opens}, {"isShown", m_isShown}, {"isAsked", m_isAsked}, {"microphone", "none"}, {"settings", m_settings}};
+    Json state = {{"opens", m_opens}, {"isShown", m_isShown}, {"isAsked", m_isAsked}, {"microphone", m_voice.Microphone()}, {"settings", m_settings}};
     const size_t questions = m_questions.First() && News::WayOf(host, "assistant.news-person") != News::Way::Off ? m_questions.Others() + 1 : 0;
     state["waiting"] = questions + static_cast<size_t>(m_unread); // the icon has it while the bar is hidden
     if (m_isShown) { // nobody wakes a bar that is hidden for them
@@ -284,16 +315,17 @@ void Jarvis::Renew(HostBase& host) {
         for (const Talk::Line& line : m_talk.Lines()) talk.push_back({{"who", line.who}, {"text", line.text}});
         if (m_talk.IsAnswering()) talk.push_back({{"who", "assistant"}, {"text", "…"}});
         state["talk"] = std::move(talk);
-        state["problem"] = !m_questions.problem.empty() ? m_questions.problem : m_orders.problem.empty() ? m_talk.problem : m_orders.problem;
+        state["problem"] = !m_questions.problem.empty() ? m_questions.problem : !m_orders.problem.empty() ? m_orders.problem : m_talk.problem.empty() ? m_voice.problem : m_talk.problem;
         if (const OpenQuestion* open = m_questions.First())
             state["question"] = {{"id", open->Id()}, {"process", open->process}, {"session", open->session}, {"project", open->project}, {"title", open->asked.title}, {"detail", open->asked.detail}, {"choices", open->asked.choices},
-                                 {"isRisky", open->asked.isRisky}, {"others", m_questions.Others()}};
+                                 {"isRisky", open->asked.isRisky}, {"others", m_questions.Others()}, {"marked", open->Id() == m_marked.question ? m_marked.choice : -1}};
         if (const SpokenOrder* order = m_orders.First()) {
             std::string text;
             for (const Sentence& each : order->sentences) text += (text.empty() ? "" : "\n") + each.text;
             state["order"] = {{"id", order->id}, {"project", order->project}, {"text", text}, {"note", order->note}, {"needsConfirm", order->needsConfirm}, {"goesIn", m_orders.SecondsLeft()}};
         }
     }
+    if (m_voice.Microphone() == "missing") m_files.Describe(host, state, m_isShown);
     if (state != m_state) m_state = std::move(state), ++m_version;
 }
 
@@ -324,8 +356,9 @@ std::optional<Json> Jarvis::GiveState(HostBase& host, HostCall& call) {
 
 std::optional<Json> Jarvis::ShowBar(HostBase& host, HostCall&) {
     if (!host.Setting("assistant.enabled")) throw std::runtime_error("The assistant is off. The person turns it on in the settings");
+    if (!m_isShown) m_shownSince = SteadySeconds();
     ++m_opens, m_isShown = m_isAsked = true, m_isStopped = false, m_waitsUntil = 0, m_unread = 0;
-    m_falls.clear();
+    m_falls.clear(), m_voice.Retry();
     Keep(host), Renew(host);
     return Json{{"process", m_process}};
 }
@@ -348,15 +381,16 @@ std::optional<Json> Jarvis::OpenWindow(HostBase& host, HostCall& call) {
 
 // ─── The talk ───────────────────────────────────────────────────────────────
 
-bool Jarvis::DoWord(HostBase& host, const std::string& text) {
+bool Jarvis::DoWord(HostBase& host, const std::string& text, bool isHeard) {
     using Kind = SpokenWord::Kind;
     const SpokenWord word = WordOf(text);
     const SpokenOrder* order = m_orders.First();
     const OpenQuestion* question = m_questions.First();
     const auto choice = word.kind == Kind::Choose ? static_cast<size_t>(word.rest.front() - '1') : 0;
-    std::string answer;
+    Phrase answer;
     switch (word.kind) {
-    case Kind::None: return false;
+    case Kind::None:
+    case Kind::Allow: return false; // only the voice has it: see HearAllow
     case Kind::Confirm:
         // With more words it is one only for the project that is on the bar, and else a sentence such as "confirm that the tests pass".
         if (!word.rest.empty() && (!order || word.rest != PlainWords(order->project))) return false;
@@ -364,28 +398,31 @@ bool Jarvis::DoWord(HostBase& host, const std::string& text) {
             m_talk.AddLine("you", text), m_talk.AddLine("assistant", "Another order came just now. Read it and write that again.");
             return true;
         }
-        if (word.rest.empty()) answer = order ? std::format("To send it, write \"confirm {}\" or press Send.", order->project) : "No order waits.";
+        if (word.rest.empty()) answer = order ? Both("To send it, write \"confirm {}\" or press Send.", "", order->project) : Both("No order waits.", "");
         break;
-    case Kind::Cancel: answer = order ? "The order was canceled." : "No order waits."; break;
-    case Kind::Stop: answer = m_talk.IsAnswering() ? "" : "Nothing is being answered."; break;
-    case Kind::Mute: answer = "There is no voice yet."; break;
+    case Kind::Cancel: answer = order ? Both("The order was canceled.", "A ordem foi cancelada.") : Both("No order waits.", "Nenhuma ordem espera."); break;
+    case Kind::Stop: answer = m_talk.IsAnswering() || isHeard ? Phrase() : Both("Nothing is being answered.", ""); break;
+    case Kind::Mute: answer = host.SettingText("assistant.voice") == "Off" ? Both("The voice is off in the settings.", "") : Both("It hears nothing now. Click on the microphone of the bar to go on.", ""); break;
     case Kind::Choose:
         if (!question && PlainWords(text).size() == 1) return false; // a number alone can be an answer to the assistant
-        if (!question) answer = "There is no question on the bar.";
-        else if (SteadySeconds() < m_questions.Since() + kJustCame) answer = "Another question came just now. Read it and write that again.", question = nullptr;
-        else if (choice >= question->asked.choices.size()) answer = "That question has no such choice.", question = nullptr;
-        else answer = std::format("Answered to {}: {}", question->project, question->asked.choices[choice]);
+        if (!question) answer = Both("There is no question on the bar.", "");
+        else if (SteadySeconds() < m_questions.Since() + kJustCame) answer = Both("Another question came just now. Read it and write that again.", ""), question = nullptr;
+        else if (choice >= question->asked.choices.size()) answer = Both("That question has no such choice.", ""), question = nullptr;
+        else answer = Both("Answered to {}: {}", "{}{}", question->project, question->asked.choices[choice]);
         break;
-    case Kind::Repeat: answer = m_talk.LastAnswer().empty() ? "There is no answer yet." : m_talk.LastAnswer(); break;
-    case Kind::Windows: answer = WindowLines(host, false); break;
+    case Kind::Repeat: answer = m_talk.LastAnswer().empty() ? Both("There is no answer yet.", "Ainda não há resposta.") : Phrase{m_talk.LastAnswer(), m_talk.LastAnswer()}; break;
+    case Kind::Windows: answer.english = answer.portuguese = WindowLines(host, false); break;
     case Kind::Open: break; // it was typed on the bar, so that is on the screen
     }
     m_talk.AddLine("you", text);
     if (word.kind == Kind::Confirm && !word.rest.empty()) m_orders.Confirm(host, order->id);
     if (word.kind == Kind::Cancel && order) m_orders.Cancel(order->id);
     if (word.kind == Kind::Choose && question) m_questions.Answer(host, question->Id(), static_cast<int>(choice));
-    if (word.kind == Kind::Stop) m_talk.Stop();
-    if (!answer.empty()) m_talk.AddLine("assistant", answer);
+    if (word.kind == Kind::Stop) m_talk.Stop(), m_voice.Hush();
+    if (word.kind == Kind::Mute) m_isMuted = true, Keep(host); // the next Update ends its program
+    if (word.kind == Kind::Windows && isHeard) m_talk.AddLine("assistant", answer.english), Speak(host, WindowsAloud(host.Windows()));
+    else if (!answer.IsEmpty() && isHeard) Reply(host, answer);
+    else if (!answer.IsEmpty()) m_talk.AddLine("assistant", answer.english);
     return true;
 }
 
@@ -426,6 +463,14 @@ std::optional<Json> Jarvis::Later(HostBase&, HostCall& call) {
     return Json::object();
 }
 
+std::optional<Json> Jarvis::SetMuted(HostBase& host, HostCall& call) {
+    m_isMuted = call.Get<bool>("isMuted", true);
+    if (!m_isMuted) m_voice.Retry();
+    m_voice.Update(host, host.Setting("assistant.enabled") != 0, m_isMuted); // at once, so nothing is heard after the click
+    Keep(host), Renew(host);
+    return Json::object();
+}
+
 // ─── The tools of the assistant ─────────────────────────────────────────────
 
 std::optional<Json> Jarvis::GiveLastAnswer(HostBase& host, HostCall& call) {
@@ -456,18 +501,24 @@ std::optional<Json> Jarvis::Tell(HostBase& host, HostCall& call) {
     if (order.sentences.empty()) throw std::runtime_error("Give the number of each sentence of the person that has to go");
     const std::string note = call.Get<std::string>("note", "");
     if (note.size() > kLongestNote) throw std::runtime_error("The note is too long. It has at most 500 letters");
-    const Place place = FindPlace(host, call);
+    const Place place = FindPlace(host, call, true);
     order.process = place.process, order.project = place.project, order.session = place.session, order.note = InOneLine(note, kLongestNote);
     const std::string words = host.SettingText("assistant.confirm-words");
     const auto asks = [&](const std::string& text) { return NeedsConfirm(text, words); };
     size_t letters = order.note.size();
     for (const Sentence& each : order.sentences) letters += each.text.size();
-    // With one window open there is no other project that the person can mean.
-    const bool isNamed = host.Windows().size() == 1 || std::ranges::any_of(order.sentences, [&](const Sentence& each) { return HasName(each.text, order.project); });
-    order.needsConfirm = !isNamed || letters > kMostUnasked || asks(order.note) || std::ranges::any_of(order.sentences, asks, &Sentence::text);
+    const bool isHeard = std::ranges::any_of(order.sentences, &Sentence::IsHeard), isUnsure = std::ranges::any_of(order.sentences, [](const Sentence& each) { return each.confidence < kSureHeard; });
+    // With one window open there is no other project that the person can mean. What was heard has to name it all the same: a video can be on.
+    const bool isNamed = (!isHeard && host.Windows().size() == 1) || std::ranges::any_of(order.sentences, [&](const Sentence& each) { return HasName(each.text, order.project); });
+    // What was heard can be meant for another open project that it names too, or that sounds the same.
+    const bool isTied = isHeard && std::ranges::any_of(host.Windows(), [&](const HostWindow& window) {
+        const std::string other = NameOf(window);
+        return other != order.project && (SoundDistance(other, order.project) == 0 || std::ranges::any_of(order.sentences, [&](const Sentence& each) { return HasName(each.text, other); }));
+    });
+    order.needsConfirm = place.isAlike || isTied || !isNamed || isUnsure || letters > kMostUnasked || asks(order.note) || std::ranges::any_of(order.sentences, asks, &Sentence::text);
     const SpokenOrder& added = m_orders.Add(std::move(order));
     ShowNews(host), Renew(host);
-    return Json{{"order", added.id}, {"state", added.needsConfirm ? "It waits on the bar until the person confirms it. It was not sent yet" : "It goes by itself in 2 seconds, unless the person stops it on the bar. It was not sent yet, and the person did not confirm it"}};
+    return Json{{"order", added.id}, {"project", added.project}, {"state", added.needsConfirm ? "It waits on the bar until the person confirms it. It was not sent yet" : "It goes by itself in 2 seconds, unless the person stops it on the bar. It was not sent yet, and the person did not confirm it"}};
 }
 
 } // namespace next

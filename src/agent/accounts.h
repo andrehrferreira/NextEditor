@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace next {
@@ -18,6 +19,18 @@ struct AccountLimit {
     /// Seconds since 1970 when it starts again, 0 when nobody said.
     int64_t returns = 0;
 };
+
+/// The person lets the editor use the whole week of an account.
+inline constexpr int kNoCeiling = 100;
+/// It counts a week, of all models or of one.
+bool IsOfWeek(const AccountLimit& limit);
+/// Until when a ceiling holds these back: the end of each week of which `ceiling` percent are used, for a request with this model. Without a
+/// model the weeks of all models count. 0 when it holds nothing back.
+int64_t CeilingUntil(const std::vector<AccountLimit>& limits, int ceiling, std::string_view model, int64_t now);
+/// After how many seconds the use of an account with this ceiling is read again while something works with it: the sooner the nearer it is.
+int64_t PaceAtCeiling(const std::vector<AccountLimit>& limits, int ceiling);
+/// "the 60% that you allow for a week".
+std::string CeilingText(int ceiling);
 
 /// A login of Claude Code: a folder that belongs to that program, and what the program says about it. Of what is
 /// inside the editor reads only the conversations, the notes about a project, and the one setting that says where those are.
@@ -57,6 +70,13 @@ struct Account {
     int64_t spentUntil = 0;
     /// Claude Code refused a message because this login is not good any more, whatever its status says.
     bool isLoginLost = false;
+    /// Up to how many percent of the week the editor may use it, as AccountCeilings has it, and since when that holds it back.
+    int ceiling = kNoCeiling;
+    int64_t ceilingSince = 0;
+    /// When all limits were last told together, by this window or another one. An answer tells only one of them.
+    int64_t usageRead = 0;
+    /// Questions for the limits that had no answer since the last one that had.
+    int lostAsks = 0;
 
     ChildProcess status;
     ChildProcess login;
@@ -72,9 +92,17 @@ struct Account {
     bool IsBusy() const { return isAskingStatus || isAskingUsage; }
     /// The fullest limit that did not return yet, null when none was told.
     const AccountLimit* Fullest(int64_t now) const;
-    /// When it can be used again, 0 when it can now.
+    /// When the limits that ended return, 0 when none did.
+    int64_t LimitUntil(int64_t now) const;
+    /// When the week that it counts now ends, the first of them when it has several, and 0 when none tells it or all are over.
+    int64_t WeekEnds(int64_t now) const;
+    /// When it can be used again, 0 when it can now. It cannot at the end of a limit, and not at the ceiling of the person.
     int64_t FullUntil(int64_t now) const;
+    /// The part of what the editor may use that is used, from 0 on, so that a ceiling of 60% is full at 60%.
+    double Fill(int64_t now) const;
 };
+/// Why a request with this model does not go to the account, for what does not go on by itself in the next week. Empty when its ceiling holds nothing back.
+std::string HeldText(const Account& account, std::string_view model);
 
 /// The accounts of the person, in the order that they chose. One is in use in this window, which is the one of its project. The
 /// person changes it, or lets the editor do that when a limit ends.
@@ -121,6 +149,8 @@ public:
     void AskUsage(Account& account);
     /// The same when what is known is some minutes old. It starts a program, so not after each answer.
     void Freshen(Account& account);
+    /// The same while something works with it: with a ceiling it is asked the more often the nearer that is.
+    void FreshenAtWork(Account& account);
     /// Opens the login or the logout of Claude Code. One that still waits ends first, so this opens its page again too.
     void Login(Account& account, bool isLogin);
     /// Ends a login that waits. A new account leaves the list, and any other stays as it was.
@@ -132,16 +162,25 @@ public:
 
     /// Claude Code did not answer a message because a limit of this account ended.
     void TakeRefusal(Account& account);
+    /// The editor itself did not send a message, because the account reached the ceiling of the person.
+    void TakeCeiling() { ++m_refusals; }
     /// Claude Code did not answer a message because the login of this account is not good any more.
     void TakeLostLogin(Account& account);
-    /// How many times one of the two happened since the editor started.
+    /// How many times one of the three happened since the editor started.
     int Refusals() const { return m_refusals; }
 
     /// The others that are on and are not full, in order.
     std::vector<Account*> WithRoom(const Account& other) const;
-    /// The one with the most room of the others that are on, logged in and not spent, null when there is none. Those that
-    /// did not tell their limits come last.
-    const Account* Roomiest(const Account& other) const;
+    struct Choice {
+        /// Null when there is none.
+        const Account* account = nullptr;
+        /// When its week ends, if that is why it was chosen, and 0 when it has the most room of those that are as good.
+        int64_t resetsFirst = 0;
+    };
+    /// Which one goes on after this one, of the others that are on, logged in and have room: the one whose week ends on the soonest day, because
+    /// what is left of a week is lost then. Of the same day the one with the most room. A week that tells no end comes after those,
+    /// and an account that did not tell its limits is the last.
+    Choice NextAfter(const Account& other) const;
     /// When the first of all can be used again, 0 when one can now.
     int64_t FirstReturn() const;
 

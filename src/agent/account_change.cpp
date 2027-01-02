@@ -42,8 +42,12 @@ void AccountChange::Update(App& app, Assistant& assistant) {
     if (now < m_lookUntil && std::ranges::any_of(accounts.All(), [&](const auto& account) { return isAsked(account) && account->IsBusy(); })) return;
     m_lookUntil = 0;
     m_answered = accounts.Refusals();
-    const std::string why = spent.name + ((*waiting)->IsLoggedOut() ? " is logged out" : " reached its limit");
-    if (const Account* next = accounts.Roomiest(spent)) return assistant.UseAccount(app, *next, false, why + ", so this goes on with " + next->name);
+    const std::string why = spent.name + ((*waiting)->IsLoggedOut() ? " is logged out" : " reached " + ((*waiting)->IsAtCeiling() ? CeilingText(spent.ceiling) : "its limit"));
+    if (const Accounts::Choice next = accounts.NextAfter(spent); next.account) {
+        const std::string clock = ClockText(next.resetsFirst); // of today it has no day
+        const std::string reason = next.resetsFirst ? ", whose week resets first (" + (clock.contains(' ') ? clock : "today at " + clock) + ")" : "";
+        return assistant.UseAccount(app, *next.account, false, why + ", so this goes on with " + next.account->name + reason);
+    }
     app.Log(LogLevel::Warning, "Agent", why + ", and no other account of the list can go on");
 }
 

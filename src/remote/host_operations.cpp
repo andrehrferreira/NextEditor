@@ -8,6 +8,7 @@
 #include "remote/host_asks.h"
 #include "remote/host_link.h"
 #include "remote/operations.h"
+#include "settings/settings.h"
 #include "update/update.h"
 #include <algorithm>
 #include <chrono>
@@ -166,8 +167,11 @@ std::optional<Json> ComeForward(App& app, RemoteCall& call) {
 
 std::optional<Json> TakeOrder(App& app, RemoteCall& call) {
     Conversation& tab = Asked(app, call);
-    CarriedOrder order{.words = "", .note = call.Get<std::string>("note", ""), .isConfirmed = call.Get<bool>("isConfirmed", false), .isFromPhone = call.Get<bool>("isFromPhone", false)};
-    for (const Json& each : call.Get<Json>("sentences", Json::array())) order.words += (order.words.empty() ? "" : "\n") + TextOf(each, "text");
+    CarriedOrder order{.words = "", .note = call.Get<std::string>("note", ""), .isConfirmed = call.Get<bool>("isConfirmed", false), .isByVoice = call.Get<bool>("isByVoice", false), .isFromPhone = call.Get<bool>("isFromPhone", false)};
+    for (const Json& each : call.Get<Json>("sentences", Json::array())) {
+        order.words += (order.words.empty() ? "" : "\n") + TextOf(each, "text");
+        order.isHeard |= TextOf(each, "by") == "voice";
+    }
     if (order.words.find_first_not_of(" \t\r\n") == std::string::npos) throw std::runtime_error("The order has no words of the person");
     Json taken = app.chat.TakeOrder(app, tab, order);
     app.Log(LogLevel::Info, "Host", order.isFromPhone ? "The person wrote to a conversation from the phone" : "The person sent an order to a conversation from the bar of the assistant");
@@ -208,8 +212,14 @@ Json HostLink::ReportOf(App& app) {
     m_since = std::move(since);
     // For the talk of the assistant. The folder is as the person gave it: empty is the login that Claude Code uses by itself.
     Json accounts = Json::array();
-    for (const auto& each : app.chat.shared.accounts.All())
-        if (each->service.empty() && !each->isTakenOut && each->state != Account::State::Out) accounts.push_back({{"name", each->name}, {"folder", PathText(each->folder)}, {"isUsed", each.get() == app.chat.shared.accounts.OfClaude()}});
+    const std::string talker = GetSettings().Text("assistant.account"), model = GetSettings().Text("assistant.model");
+    for (const auto& each : app.chat.shared.accounts.All()) {
+        if (!each->service.empty() || each->isTakenOut || each->state == Account::State::Out) continue;
+        const bool isUsed = each.get() == app.chat.shared.accounts.OfClaude();
+        // The talk has no window that reads how much it uses.
+        if (each->ceiling < kNoCeiling && GetSettings().On("assistant.enabled") && (talker.empty() ? isUsed : each->name == talker)) app.chat.shared.accounts.Freshen(*each);
+        accounts.push_back({{"name", each->name}, {"folder", PathText(each->folder)}, {"isUsed", isUsed}, {"held", HeldText(*each, model)}});
+    }
     return {{"folder", PathText(app.folder)}, {"project", app.ProjectName()}, {"process", OwnId()}, {"inFront", app.host.IsInUse()}, {"conversations", std::move(conversations)}, {"accounts", std::move(accounts)}};
 }
 
@@ -220,7 +230,7 @@ std::vector<RemoteOperation> HostOperations() {
         {"last_answer", "The end of the last answer of a conversation.", R"({"session": {"type": "string"}, "letters": {"type": "integer"}})", {}, RemoteEffect::Reads, GiveLastAnswer, true},
         {"come_forward", "Brings this window to the front, with the conversation.", R"({"session": {"type": "string"}})", {}, RemoteEffect::Reads, ComeForward, true},
         {"take_order", "What the person said to the assistant for a conversation, word for word.",
-         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
+         R"({"session": {"type": "string"}, "sentences": {"type": "array", "items": {"type": "object"}}, "note": {"type": "string"}, "isConfirmed": {"type": "boolean"}, "isByVoice": {"type": "boolean"}, "isFromPhone": {"type": "boolean"}})", {"sentences", "isConfirmed"}, RemoteEffect::Changes, TakeOrder, true},
         {"service_press", "If this is the number of the button that the person just pressed to bring keys, to let programs ask, to name a script, to limit a week, to change the team or to connect a phone. It counts once.", R"({"press": {"type": "string"}})", {"press"}, RemoteEffect::Reads, TakePress, true},
     };
 }

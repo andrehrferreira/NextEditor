@@ -367,6 +367,10 @@ bool ReviewWork::Update(App& app, double now) {
     app.host.Wake();
     if (!m_giveUp) m_giveUp = now + kLongestReading;
     if (m_isStopped) End(ReviewState::Stopped, "You stopped it");
+    if (Account* account = app.chat.shared.accounts.Find(m_account); !m_hasEnded && account && account->ceiling < kNoCeiling) {
+        app.chat.shared.accounts.FreshenAtWork(*account);
+        if (std::string held = HeldText(*account, m_start.model); !held.empty()) End(ReviewState::Failed, std::move(held));
+    }
     if (std::optional<Material> material = m_preparing.Take()) {
         Begin(std::move(*material));
         m_giveUp = now + kLongestReview;

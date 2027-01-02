@@ -21,7 +21,7 @@ DEFINES = ("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN", "IMGUI_ENAB
            # What Zig says to its own copy of the library of C++.
            "_LIBCPP_ABI_VERSION=1", "_LIBCPP_ABI_NAMESPACE=__1", "_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_NONE", "_LIBCPP_HAS_THREADS=1", "_LIBCPP_HAS_MONOTONIC_CLOCK=1", "_LIBCPP_HAS_MUSL_LIBC=0",
            "_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS=0", "_LIBCPP_HAS_FILESYSTEM=1", "_LIBCPP_HAS_RANDOM_DEVICE=1", "_LIBCPP_HAS_LOCALIZATION=1", "_LIBCPP_HAS_UNICODE=1", "_LIBCPP_HAS_WIDE_CHARACTERS=1", "_LIBCPP_PSTL_BACKEND_SERIAL")
-THIRDPARTY = ("imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann")
+THIRDPARTY = ("imgui", "imgui/backends", "imgui/misc/cpp", "stb", "nlohmann", "sherpa-onnx")
 
 
 def flags():

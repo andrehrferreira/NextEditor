@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -136,6 +138,21 @@ def connect(process, test, seconds=30):
     editor = nexteditor.connect(process=process, client="Test")
     test.addCleanup(editor.disconnect)
     return editor
+
+
+def free_port():
+    """A number that no program has at any address of this computer, and that stays free for a while. Windows gives numbers one after the other, so
+    the connections of other programs take those right after the one that it gave last, and for a moment that one too."""
+    while True:
+        port = random.randint(20000, 60000)
+        try:
+            for family, every in ((socket.AF_INET6, "::"), (socket.AF_INET, "0.0.0.0")):
+                with socket.socket(family, socket.SOCK_STREAM) as asked:
+                    asked.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    asked.bind((every, port))
+        except OSError:
+            continue
+        return port
 
 
 def wait_until(done, seconds=30, problem="it never came"):

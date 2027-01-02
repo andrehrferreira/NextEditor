@@ -13,6 +13,7 @@
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include <ranges>
+#include <set>
 
 namespace next {
 namespace {
@@ -40,6 +41,16 @@ Look LookOf(const std::string& state) {
     if (state == "not set up") return {icon::kPower, color::kFaint, "Name it below"};
     if (state == "off") return {icon::kPower, color::kFaint, "Off"};
     return {icon::kMinus, color::kFaint, "Not here yet"};
+}
+
+/// Of one that a colleague lends. Less than one thing that is left is none.
+bool IsAtMost(const Json& use) { return use[0].get<double>() + 1 > use[1].get<double>(); }
+
+Look LookOfLent(const Json& lent) {
+    if (!lent["isOn"]) return {icon::kPower, color::kFaint, "Their PC is off"};
+    if (IsAtMost(lent["week"])) return {icon::kCircleX, color::kGold, "At your limit until Monday"};
+    if (IsAtMost(lent["day"])) return {icon::kCircleX, color::kGold, "At your limit today"};
+    return lent["why"].get_ref<const std::string&>().empty() ? LookOf("ready") : Look{icon::kCircle, color::kGold, "Not ready now"};
 }
 
 /// "14:10", with the day when it is not today.
@@ -123,6 +134,7 @@ void ServicesPage::Draw(App& app) {
         if (const std::string wrong = board.value("countProblem", ""); !wrong.empty()) Wrapped(wrong, color::kGold);
         if (const std::string wrong = m_weekLimit.value("problem", ""); !wrong.empty()) Wrapped(wrong, color::kGold);
         WeekLimit::DrawWhyOff();
+        m_lent = Json::object();
         for (const Json& kind : board["kinds"]) DrawKind(app, kind);
         ImGui::Spacing();
         Wrapped("A limit counts only what this editor uses from Monday on. What others use with this key is not in it, nor what a program asks with a key of its own, such as the gate of Rulebook.", color::kMuted);
@@ -168,6 +180,7 @@ void ServicesPage::DrawKind(App& app, const Json& kind) {
     ImGui::TextUnformatted(title.c_str());
     ImGui::PopFont();
     for (size_t i = 0; i < services.size(); ++i) DrawService(app, id, services, i);
+    if (!m_lent.empty() && !m_lent.contains("sees")) DrawWhatTheySee(); // once, below the first list with one
     if (id == "chat") DrawWayOfPlans(app); // Kimi and the router are there
     ImGui::PopID();
 }
@@ -175,8 +188,13 @@ void ServicesPage::DrawKind(App& app, const Json& kind) {
 void ServicesPage::DrawService(App& app, const std::string& kind, const Json& services, size_t index) {
     const Json& row = services[index];
     const std::string id = row["service"], name = row["name"], state = row["state"];
-    const Json more = m_board->now["services"][id];
-    const float height = Px(kRowHeight), width = ImGui::GetContentRegionAvail().x, middle = (height - ImGui::GetTextLineHeight()) / 2;
+    const Json more = m_board->now["services"][id], lent = more.value("lent", Json::object()).value(kind, Json());
+    const float width = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight(), middle = (Px(kRowHeight) - line) / 2;
+    const float button = Px(metric::kAction), field = Px(metric::kField), box = Px(metric::kCheckbox), nameWidth = Px(kState - kName - kNumber / 2);
+    // The name of a colleague can be long. Then it has the line for itself.
+    const float wholeWidth = width - Px(kName) - box - button - 2 * Px(metric::kMargin + metric::kGap);
+    const bool isLong = !lent.is_null() && ImGui::CalcTextSize(name.c_str()).x > nameWidth;
+    const float height = Px(kRowHeight) + (isLong ? ImGui::CalcTextSize(name.c_str(), nullptr, false, wholeWidth).y - line : 0);
     const ImVec2 from = ImGui::GetCursorPos();
     ImGui::PushID(id.c_str());
 
@@ -206,20 +224,25 @@ void ServicesPage::DrawService(App& app, const std::string& kind, const Json& se
     at(Px(metric::kMargin));
     Tinted(std::to_string(index + 1).c_str(), color::kFaint);
     at(Px(kName));
-    ClippedText(name.c_str(), Px(kState - kName - kNumber / 2), isBuilt ? color::kText : color::kMuted);
+    if (isLong) {
+        ImGui::PushTextWrapPos(from.x + Px(kName) + wholeWidth);
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::PopTextWrapPos();
+    } else ClippedText(name.c_str(), nameWidth, isBuilt ? color::kText : color::kMuted);
     const bool isAtLimit = state == "ready" && WeekLimit::IsReached(m_board->now, id, kind);
-    const Look look = isAtLimit ? Look{icon::kCircleX, color::kGold, "At your limit"} : LookOf(state);
-    std::string words = state == "not set up" && more.value("isOfTeam", false) ? "Nobody lends it now" : look.text;
+    const Look look = isAtLimit ? Look{icon::kCircleX, color::kGold, "At your limit"} : !lent.is_null() && state != "off" ? LookOfLent(lent) : LookOf(state);
+    std::string words = state == "not set up" && lent.is_null() && more.value("isOfTeam", false) ? "Nobody lends it now" : look.text;
     const bool isMarked = state == "no credit" || state == "key refused";
     if (const int64_t until = isMarked ? row.value("until", int64_t{0}) : 0; until) words += " until " + TimeText(until);
     else if (isMarked && row.contains("since")) words += " since " + TimeText(row["since"]);
     if (state == "ready" && !isAtLimit && more.contains("credit")) words = more["credit"]; // which says that it is ready, in less room
     if (state == "ready" && !isAtLimit && row.contains("asksFirst")) words += ", asks first";
-    at(Px(kState));
+    if (isLong) ImGui::SetCursorPos({from.x + Px(kState), from.y + height});
+    else at(Px(kState));
     Tinted(Labeled(look.image, words).c_str(), look.tint);
+    const float below = isLong ? ImGui::GetCursorPosY() : from.y + height;
 
     // From the right: on or off, up, and what this state needs.
-    const float button = Px(metric::kAction), field = Px(metric::kField), box = Px(metric::kCheckbox);
     float right = from.x + width - Px(metric::kMargin);
     const auto place = [&](float across, float high) { right -= across, ImGui::SetCursorPos({right, from.y + (height - high) / 2}), right -= Px(metric::kGap); };
     place(box, box);
@@ -244,7 +267,8 @@ void ServicesPage::DrawService(App& app, const std::string& kind, const Json& se
         if (pressed(icon::kKey, text, state == "no key" || state == "key refused")) app.serviceKey.Ask(id, name);
         if (isMarked && pressed(icon::kRotateCcw, "Try again", false)) Tell(app, "services.retry", {{"service", id}});
     }
-    ImGui::SetCursorPos({from.x, from.y + height});
+    ImGui::SetCursorPos({from.x, below});
+    if (!lent.is_null()) DrawLeft(kind + " " + name, lent, words.c_str());
     if (isBuilt && !isOwn) {
         DrawModel(app, kind, id, more["models"][kind]);
         if (more["hasKey"] || state == "ready" || WeekLimit::IsKnown(m_board->now, id)) {
@@ -261,6 +285,30 @@ void ServicesPage::DrawService(App& app, const std::string& kind, const Json& se
     }
     ImGui::Dummy({1, 0});
     ImGui::PopID();
+}
+
+void ServicesPage::DrawLeft(const std::string& name, const Json& lent, const char* state) {
+    const auto of = [&](const char* when) { return std::format("{} of {}", WeekLimit::NumberText(lent[when][0], false), WeekLimit::NumberText(lent[when][1], false)); };
+    const std::string left = std::format("{} today, {} this week", of("day"), of("week")), why = lent["why"];
+    // At a limit, and with their PC off, the line above has said it.
+    const bool saysWhy = lent["isOn"] && !why.empty() && !IsAtMost(lent["week"]) && !IsAtMost(lent["day"]);
+    m_lent[name] = {{"state", state}, {"left", saysWhy ? why : left}};
+    ImGui::Indent(Px(kState));
+    Wrapped(saysWhy ? why : left, color::kMuted);
+    Tooltip(std::format("What you used of it, in {}. {} set the limits.", lent["unit"].get<std::string>(), lent["person"].get<std::string>()).c_str());
+    ImGui::Unindent(Px(kState));
+}
+
+void ServicesPage::DrawWhatTheySee() {
+    std::set<std::string> people;
+    for (const Json& service : m_board->now["services"])
+        for (const Json& lent : service.value("lent", Json::object())) people.insert(lent["person"]);
+    std::string names;
+    for (size_t i = 0; const std::string& person : people) names += (!i ? "" : i + 1 == people.size() ? " and " : ", ") + person, ++i;
+    const std::string sees = people.size() == 1 ? names + "'s PC sees what you ask for. It writes down that you asked, and not what." : "The PCs of " + names + " see what you ask for. They write down that you asked, and not what.";
+    m_lent["sees"] = sees;
+    ImGui::Spacing();
+    Wrapped(sees, color::kMuted);
 }
 
 void ServicesPage::DrawModel(App& app, const std::string& kind, const std::string& service, const std::string& model) {
@@ -315,7 +363,7 @@ void ServicesPage::DrawJobs() {
 std::string ServicesPage::State() const {
     // A check reads what is on the page, and nothing here has a key.
     const auto text = [](const Json& json) { return json.dump(-1, ' ', false, Json::error_handler_t::replace); };
-    return "\"aiServices\":" + text(m_board->now) + ",\"aiServicesProblem\":" + Quoted(m_board->problem) + ",\"keyImport\":" + text(m_import) + ",\"programAccess\":" + text(m_programs) + ",\"ownScript\":" + text(m_ownScript) + ",\"weekLimit\":" + text(m_weekLimit);
+    return "\"aiServices\":" + text(m_board->now) + ",\"aiServicesProblem\":" + Quoted(m_board->problem) + ",\"keyImport\":" + text(m_import) + ",\"programAccess\":" + text(m_programs) + ",\"ownScript\":" + text(m_ownScript) + ",\"weekLimit\":" + text(m_weekLimit) + ",\"lentServices\":" + text(m_lent);
 }
 
 } // namespace next

@@ -25,6 +25,14 @@ inline bool HasOnly(const Json& json, std::initializer_list<std::string_view> na
     return json.is_object() && json.size() == names.size() && std::ranges::all_of(names, [&](std::string_view name) { return json.contains(name); });
 }
 
+inline bool IsNumber(const Json& json, double most) { return json.is_number() && json.get<double>() >= 0 && json.get<double>() <= most; }
+inline bool IsCount(const Json& json, double most) { return json.is_number_unsigned() && IsNumber(json, most); }
+
+/// What was used and the limit.
+inline bool IsUse(const Json& json, double most) {
+    return json.is_array() && json.size() == 2 && std::ranges::all_of(json, [&](const Json& each) { return IsNumber(each, most); });
+}
+
 inline bool IsPictureType(std::string_view type) { return type == "image/png" || type == "image/jpeg" || type == "image/webp"; }
 
 /// Such as "0.png", for a picture of one of these types.

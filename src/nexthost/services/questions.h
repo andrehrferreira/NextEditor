@@ -17,6 +17,8 @@ Json MessagesOf(const Work& work);
 Outcome ReadMessage(const Json& answer);
 /// Nearly how many tokens go out. Nobody but the service counts them exactly.
 size_t TokensOf(const Work& work);
+/// The most that `count` of it take: things, tokens or decisions.
+double MostOf(const Work& work, size_t count);
 /// "about 1200 tokens go out and at most 16000 come back".
 std::string TokenWords(const Work& work);
 

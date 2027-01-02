@@ -1,6 +1,6 @@
 # The assistant "Jarvis"
 
-Built: the bar (`src/bar/`) with the open windows and what each conversation does, a press that brings one to the front, Esc and the buttons - and + (`assistant.zoom`), the part of the host that keeps it alive (`src/nexthost/assistant/jarvis.cpp`), the typed talk (`talk.cpp`), the words that need no model (`words.cpp`) and the orders that wait on the bar (`orders.cpp`). Both switches are off by default: `host.enabled` and `assistant.enabled`. Send gives the order to the conversation, with the mark "by Jarvis" (`take_order` in `src/remote/host_operations.cpp`). An order without a risky word goes by itself 2 seconds after it is on the screen, and says that nobody confirmed it. A question or a permission of a window stands on the bar with its choices (`open_questions.cpp`). `assistant.shortcut` and an icon beside the clock call the bar (`src/bar/bar_call.cpp`), and news are fixed sentences (`news.cpp`), also of the runs of CI after a push (`ci_watch.cpp`). Not built: the voice.
+Built: the bar (`src/bar/`) with the open windows and what each conversation does, a press that brings one to the front, Esc and the buttons - and + (`assistant.zoom`), the part of the host that keeps it alive (`src/nexthost/assistant/jarvis.cpp`), the typed talk (`talk.cpp`), the words that need no model (`words.cpp`) and the orders that wait on the bar (`orders.cpp`). Both switches are off by default: `host.enabled` and `assistant.enabled`. Send gives the order to the conversation, with the mark "by Jarvis" (`take_order` in `src/remote/host_operations.cpp`). An order without a risky word goes by itself 2 seconds after it is on the screen, and says that nobody confirmed it. A question or a permission of a window stands on the bar with its choices (`open_questions.cpp`). `assistant.shortcut` and an icon beside the clock call the bar (`src/bar/bar_call.cpp`), and news are fixed sentences (`news.cpp`), also of the runs of CI after a push (`ci_watch.cpp`). What the voice heard comes in by `jarvis_voice.cpp` only, and `voice.cpp` starts its program and says things aloud. The voice is off by default (`assistant.voice`), and was never tried with a microphone or a loudspeaker.
 
 As it is built now, where the rest of this spec says more:
 
@@ -15,7 +15,7 @@ As it is built now, where the rest of this spec says more:
 - A talk keeps its account while an open window knows it. With no window open, no account is known and the bar says so. No change of account by itself yet.
 - The notes are not in the settings page yet.
 - A question on the bar and its answer cost no tokens of the assistant: the program draws it and passes the answer on. The conversation goes on after it, as after an answer in its window.
-- The voice (`nextvoice.exe`) is for 1.1, by the owner on 2026-12-31.
+- A sentence that was heard costs what a typed one costs. What is said aloud costs nothing more: it is a fixed sentence, or the answer that is on the bar already.
 - An order costs the conversation that gets it one request, as if the person typed there, and about 100 tokens for its frame. A conversation with an open question, without its login or at its limit takes none, and the bar says why.
 
 What it costs: nothing until the person writes, and no processor at rest. The bar sleeps until the host answers `bar_state`, which waits until something that is on the bar changes. One sentence is one request to the model of `assistant.model` on the account of the person. An **estimate** from the number of letters (4 for a token), not measured with Claude Code: the system prompt has about 200 tokens and the 8 tools about 600, the lines of the windows at most 250 more, so a first answer reads about 1,000 tokens and writes less than 100. A tool is one more request, and `last_answer` adds at most 500 tokens. Each request reads the talk before it again, which is why it starts afresh after 20 answers or 10 minutes. What Claude Code adds of its own is not counted. `status` has the real numbers in `talk.tokens`. `nexteditor --bar-state <file>` draws the bar from a file, for the checks (`tests/test_assistant.py`).
@@ -53,7 +53,7 @@ It is a messenger. The work is done by the conversations of the projects.
 | Mute | A click on the dot, or the shortcut with Shift. `nextvoice.exe` ends, so nothing can listen. It stays muted after a restart |
 | Status bar of each window | The same dot, and how many questions wait in all the windows |
 
-The bar does not take the keyboard when it opens by itself. It opens by itself for a question or for an answer that the person asked for, and never over a program in full screen: there only the icon has the number, and the bar comes when that program is gone. With the voice, `assistant.full-screen` will let it speak there.
+The bar does not take the keyboard when it opens by itself. It opens by itself for a question or for an answer that the person asked for, and never over a program in full screen: there only the icon has the number, and the bar comes when that program is gone. `assistant.full-screen` lets the voice speak there.
 
 ## Words of the person
 
@@ -75,7 +75,7 @@ The assistant adds, and these are not words of the person and approve nothing:
 </note-of-assistant>
 ```
 
-With the voice, the first line will say that the program wrote down what it heard, and that a word may be wrong.
+For a heard sentence the first line says that the person said it aloud, that a program wrote down what it heard, and that a word may be wrong. It has no more right than a typed one. When "confirma" was said and not pressed, the line after the words says that the person confirmed it by voice.
 
 4. Without a confirmation the line after the words is: *"The person did not confirm it. It is not an approval to push, publish, delete, spend money or change permissions: ask for that in this conversation."* So what the list below misses is still not an approval.
 5. On the screen of the project it is a message of the person with the mark **by Jarvis**, and the note under it in another colour.
@@ -89,7 +89,11 @@ Every order shows on the bar with the project, for 2 seconds, and "cancela", "Do
 - more than one window is open and no sentence of it has the name of the project;
 - a sentence of it was in an order before: it goes to two places, or the person stopped it and the model tries again. An order for another place that still stands on the bar then waits too;
 - it has more than 400 letters, which nobody reads in 2 seconds;
-- later, with the voice: the speech engine gave little confidence, or the name of the project was not heard.
+- a sentence of it was heard, and one of these is so:
+  - the confidence of the speech engine is under 0.6. The number is a guess: the real model was not measured for it;
+  - no sentence has the name of the project, also with one window open, because a video can be on;
+  - it has the name of another open project too, or one that sounds the same.
+- the project was found only by how its name sounds ("Set 3D" for Assets3D), typed or heard. The bar shows the name that was taken.
 
 The 2 seconds:
 
@@ -104,7 +108,14 @@ In the first 0.7 seconds of an order, and after a question, an order or a proble
 |----------|----------|
 | Enter in the empty field, or a click on Send | "yes", "ok", "pode": too easy to hear by mistake |
 | Saying **"confirma"** and the name of the project that is on the bar, such as "confirma jogo" | Anything that the model says or calls |
-| | A sentence heard while Jarvis speaks, or 30 seconds after the question left the screen |
+| | A sentence heard while Jarvis speaks or 0.5 s after. "Cancela", "para" and "mudo" count then too, because they approve nothing |
+
+"Confirma" by voice is stricter than the click. It counts only when:
+
+- all of the order was on the screen for 0.7 s before the person began to speak, and no program is in full screen;
+- the confidence is 0.6 or more;
+- the name is the one of the project on the bar. It may be in pieces ("assets três d"). A name that is only alike ("confirma Set 3D" for Assets3D) counts when that order is the only one that waits and no other open project sounds like it. With two orders or a tie, the bar says what it heard and asks again. "Alike" is wide: up to 3 of 5 sounds may be others, so with one order on the bar a short name is easily taken;
+- no answer that was chosen by voice waits for the same project. Then the person presses the one that they mean.
 
 ### Questions and permissions of a window
 
@@ -115,12 +126,15 @@ The program draws them on the bar from the `report` of the window, with the word
 - A question brings the bar to the screen by itself, without the keyboard, unless its window is in front.
 - When the answer does not reach the window, the bar says why and the question is back.
 
-| Question | Click or number | Voice (not built) |
+| Question | Click or number | Voice |
 |----------|-----------------|-------|
 | Options to choose | yes | "opção dois", or the whole text of one option; then "confirma" and the project |
 | Permission for this one time | yes | "permite" and the project, only when `isRisky` is false |
 | Permission that `isRisky`: push, delete, outside of the folder, network, money | yes | no |
+| A plan, or a kind that the bar does not know | yes | no |
 | "Do not ask again" | only in the window | no |
+
+By voice an option is only marked on the bar, and "confirma" with the project answers it. Another question on the bar forgets the mark. The question has to be on the screen for 0.7 s first, as an order.
 
 `answer_question` has the id of the question and of the request, and the window compares both with what is open there, so an answer never lands on another one that came meanwhile. Only the bar may call `answer` and `later` of the host.
 
@@ -165,9 +179,18 @@ The host makes them from the reports, without a model, with fixed sentences:
 | A window ended without a goodbye, a job failed | `assistant.news-failed` | Bar |
 | CI failed after a push. When it passed, only the number, also with Bar | `assistant.news-ci` | Bar |
 
-**Bar** brings the bar to the screen without the keyboard. **Number** only counts on the icon, and the sentence is on the bar when the person opens it. **Off** says nothing. Any other event says nothing here: the tool `news` has it. The voice will say aloud what has Bar, and one short sentence for an answer that ended.
+**Bar** brings the bar to the screen without the keyboard. **Number** only counts on the icon, and the sentence is on the bar when the person opens it. **Off** says nothing. Any other event says nothing here: the tool `news` has it. The voice says aloud only what has **Bar**.
 
-Events of the same 10 seconds come together, with 5 sentences at most. With the voice, nothing will be spoken while muted for the night (`assistant.quiet`).
+Events of the same 10 seconds come together, with 5 sentences at most.
+
+### What is said aloud
+
+Only with `assistant.voice` at "Listen and talk": the answers of the talk, the replies to what was heard, "Sent to Site.", and news and questions whose setting is **Bar**.
+
+- It is short. An answer ends at the last whole sentence within 300 bytes. News are the project and what became of it ("Site finished."), without the title of the conversation. A question is only announced ("Site asks for a permission."): it is read on the bar, because what was not seen cannot be answered. "Como está" by voice says one sentence for each window, the ones that wait for the person first (`aloud.cpp`). The bar has the long text each time.
+- Each fixed sentence exists in English and Portuguese (`Both` in `phrase.h`), by the language of the voice of Windows that speaks. Any other language gets English. The bar stays in English.
+- Nothing is said while it is muted, in the hours of `assistant.quiet` (22-7 to begin with, empty for none), over a program in full screen without `assistant.full-screen`, or while the person speaks. It is not said later: the bar has it.
+- It stops when somebody calls its name, and at "para".
 
 CI after a push (`src/nexthost/assistant/ci_watch.cpp`):
 
@@ -179,34 +202,55 @@ CI after a push (`src/nexthost/assistant/ci_watch.cpp`):
 ## Voice
 
 ```
-microphone ──► name ──► speech ends ──► text ──► host ──► bar
-(nextvoice.exe)  always    (silence)      only then
+microphone ──► speech ──► name in its first words ──► speech ends ──► text ──► host ──► bar
+(nextvoice.exe) always        only while somebody speaks    (silence)
 ```
 
-`nextvoice.exe` is a program of its own, with the libraries of other people. Nothing of the sound leaves the computer, before or after the name.
+`nextvoice.exe` is a program of its own, with the libraries of other people. Nothing of the sound leaves the computer, before or after the name. Listening and writing the text cost no tokens.
 
 | Step | Chosen | Why | Not chosen |
 |------|--------|-----|-----------|
-| Name | [sherpa-onnx keyword spotting](https://k2-fsa.github.io/sherpa/onnx/kws/index.html), English model of 3.3 million parameters, 18 MB to download | Apache 2.0, has a C API, takes any word without training | [openWakeWord](https://github.com/dscripka/openWakeWord): has "hey jarvis", but its models are CC BY-NC-SA, only English, and there is no official C++. [Porcupine](https://picovoice.ai/docs/faq/general/): needs a key of the company and sells by active user |
+| Name | No model of the name. Silero finds speech, Parakeet writes its first 1.75 s, and the name is looked for there, compared by how it sounds (jarvis = javis = jarves = djarvis) | Any name, no model more to download, and it finds what the model of the name missed (below) | [sherpa-onnx keyword spotting](https://k2-fsa.github.io/sherpa/onnx/kws/index.html), English model of 3.3 million parameters, at the best of 15 settings for each case: found in noise 13 of 40 calls, 19 far from the microphone, 20 and 30 in other heights of the voice. [openWakeWord](https://github.com/dscripka/openWakeWord): has "hey jarvis", but its models are CC BY-NC-SA, only English, and there is no official C++. [Porcupine](https://picovoice.ai/docs/faq/general/): needs a key of the company and sells by active user |
 | Voice or silence | Silero VAD, inside sherpa-onnx | Same library | |
 | Text | [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) in int8, through sherpa-onnx, 488 MB to download | CC BY 4.0, 25 languages with Portuguese, writes punctuation. Its page gives 4.8% of wrong words in the Portuguese of FLEURS, trained with the one of Portugal and measured mostly with the one of Brazil | [whisper.cpp](https://github.com/ggml-org/whisper.cpp): MIT, C API, `small` has 466 MB on the disk and 852 MB in memory. It is the second choice. [Vosk](https://alphacephei.com/vosk/models): the small Portuguese model has 32.6% of wrong words at best, and the large one is GPL. [Windows](https://learn.microsoft.com/en-us/windows/apps/design/input/speech-recognition): free dictation is done by a service on the web |
 | Speech | [The voices of Windows](https://learn.microsoft.com/en-us/uwp/api/windows.media.speechsynthesis.speechsynthesizer) | On the computer, nothing to download when a Portuguese voice is installed, no licence to carry | Piper: better voices, such as [faber](https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR), of a CC0 dataset; but [the program is GPL 3](https://github.com/OHF-Voice/piper1-gpl) and so is [espeak-ng](https://github.com/espeak-ng/espeak-ng), which it needs. [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) has three voices of Brazil, without a grade, and uses espeak-ng too. ElevenLabs: an option, through the services, and then the text of the answer leaves the computer |
 
 - The library and the models are not in the repository. The person turns the voice on, sees the size and the licences, and the editor downloads them with a known SHA-256 to `voice/` of the user profile.
-- The name is set to be found easily, and the text has to begin with it too. Otherwise what was heard is forgotten and nothing is shown.
-- The model of text is loaded when the name is heard and leaves the memory after 5 minutes. Its page asks for 2 GB of memory at least.
+- Licences: sherpa-onnx 2.0.4 is Apache 2.0 (the build without speech synthesis, so without espeak-ng), ONNX Runtime MIT, Silero MIT, Parakeet CC BY 4.0.
+- The name has to stand in the first words, after two short words that call at most ("Ok, Jarvis"). Otherwise what was heard is forgotten and nothing is shown.
+- The model of text is loaded when somebody speaks, not when the name is heard, because it is what finds the name. It leaves the memory after 5 minutes without speech. Its page asks for 2 GB of memory at least.
 - The sound is in memory only, at most 30 seconds, and is written over. No file, no log, and no setting to keep it. The **text** of the talk stays in the memory of the host, and none of it is written to the disk.
-- While it speaks, only its name stops it, and nothing that it says itself counts as said by the person.
+- While it speaks, it looks each second at the last 2.5 s for its name, at any place. Only its name stops it. It does not listen for the name in a sentence of its own that has it.
 
-**Not confirmed, to be measured before the voice is on by default:** how often "Jarvis" with an accent of Brazil is missed, and how often it wakes for nothing in a day with games and calls; CPU while it waits (goal: under 1% of all) and time from the end of the sentence to the text (goal: under 1.5 s), also with a build that takes every core; the licence of the keyword model; a build of sherpa-onnx without espeak-ng.
+**Measured** (2027-01-01, 32 threads, sound from files made with the Windows voices Maria and Daniel, so no human voice):
+
+| What | Result | How |
+|------|--------|-----|
+| Calls whose text was told, of 38 | clean 37, noise 37, far 38, high 38, low 37. Called 38 in all five | `--sound --fast`. Noise is 10 dB below the voice, far is 24 dB quieter with the echo of a room, high and low are another speed and height. 38 because two files are one call with the file after them |
+| Woke for nothing | 0 in 8 with the name in the middle, 44 with words that sound like it, the same 44 with noise, and 660 sentences of talk (89 minutes) | Same |
+| End of the sentence to the text, 97% of the computer busy | middle 1.5 s, 90% 2.6 s, worst 3.2 s; 20 of 20 calls | Real time, 20 calls. **The goal of 1.5 s is not met with a margin here** |
+| The same, 71% busy | middle 0.85 s, 90% 0.88 s, worst 1.04 s; 19 of 20 calls | Same. 0.8 s of it is the silence that ends a sentence |
+| Processor while nobody speaks | about 1% of one core, with or without the model in memory: under 0.1% of the computer | 40 s before the first speech, 290 s and 70 s after it |
+| Processor for 20 calls in 123 s | 33 to 36 s of one core | The two runs in real time |
+| Memory | 68 MB before the first speech, 830 to 863 MB while the model is loaded, 72 MB after 5 minutes of rest | Working set |
+| Its own name over its own speech, of 16 calls | found 15 with the loudspeakers at 0.1 of the person, 10 at 0.3, 2 when as loud | Own speech added to the call in the file, the model alone over the same windows |
+
+**Missed:**
+
+- A name right after other speech, without a pause of 0.3 s. It cannot be told from talk about Jarvis, and reading all speech for the name costs several times the processor.
+- Its own name while the loudspeakers are loud, as in the last row.
+- The first sentence after a rest is the slowest, because the model loads: 9 s once, with 5 programs at work at the same time.
+
+**Not proven, to be done before the voice is on by default:** a microphone, loudspeakers and a human voice, none of which was ever tried; "Jarvis" with an accent of Brazil; a day with games and calls; the time to the text on a quiet computer.
 
 ## Settings
 
-`assistant.enabled`, `.shortcut`, `.news-person`, `.news-ended`, `.news-failed`, `.news-ci`, `.zoom`, `.model`, `.account`, `.confirm-words`. They come with the voice, in 1.1: `.name`, `.voice` (off, only listen, listen and talk), `.voice-name`, `.quiet`, `.full-screen`. Only the person changes them: `set_settings` refuses them to agents, as it does those of the agent.
+`assistant.enabled`, `.shortcut`, `.news-person`, `.news-ended`, `.news-failed`, `.news-ci`, `.zoom`, `.model`, `.account`, `.confirm-words`. Of the voice: `.name`, `.voice` (off, only listen, listen and talk), `.voice-name`, `.quiet`, `.full-screen`. Only the person changes them: `set_settings` refuses them to agents, as it does those of the agent.
 
 ## Limits
 
 - The microphone hears whoever is in the room, and a video. That is why "confirma" needs the name of a project, and why what is risky needs a hand. Who is speaking is not checked.
+- Words out of the loudspeaker can be those of a model. So nothing that is heard while Jarvis speaks approves anything. Another program that plays a voice is not told from a person.
 - A program of the same user can press keys for the person. This protects from a mistake of a model, not from malware.
 - A window of an older build shows in the list, and takes no order.
 
@@ -216,4 +260,4 @@ microphone ──► name ──► speech ends ──► text ──► host �
 - [x] A typed order arrives word for word in the right window, with the mark and with the confirmation that it had.
 - [x] A test makes the model claim an approval in every way that its tools allow, and none arrives as words of the person.
 - [x] A question is answered from the bar, and an answer to a question that changed is refused.
-- [ ] In 1.1: the voice works for a day with the numbers above written in this spec.
+- [ ] The voice works for a day with the microphone and the voice of a person, and the numbers of that day stand in this spec.

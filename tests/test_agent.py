@@ -1068,6 +1068,17 @@ class AccountTest(AgentTest):
         self.assertEqual(gone["agentAccounts"], ["Main in"])
         self.assertTrue((self.home / ".claude-accounts/studio/fake.json").is_file())
 
+    def test_an_account_moves_past_one_of_another_service(self):
+        """The page has the accounts of Claude in one part and the others below, but the list is one."""
+        self.two_accounts(plan="Claude Team")
+        kept = self.stored()
+        kept["accounts"].insert(1, {"name": "OpenRouter", "folder": self.path(".claude-openrouter"), "on": True, "service": "openrouter", "model": "minimax/minimax-m3"})
+        self.settle(kept)
+        picture = os.environ.get("ACCOUNTS_PICTURE")
+        shot = (f"shot {picture}", "wait 5") if picture else ()
+        self.panel(*say("/login"), 'until "agentLimits":2', "wait 20", *shot, 'click "More about Main"', "wait 5", 'click "Move down"', "wait 100")
+        self.assertEqual([each["name"] for each in self.stored()["accounts"]], ["Studio", "OpenRouter", "Main"])
+
     def test_every_conversation_goes_on_with_the_account_that_the_person_chose(self):
         self.two_accounts()
         talk = *say("say Red."), ENDS, NEW, "wait 5", *say("say Blue."), ENDS

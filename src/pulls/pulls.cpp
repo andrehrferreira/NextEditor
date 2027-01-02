@@ -250,6 +250,8 @@ std::string Pulls::WhyNoReview(const App& app, const std::string& key) const {
     return "";
 }
 
+std::string Pulls::HeldReview(const App& app) { return HeldText(app.chat.shared.accounts.InUse(), GetSettings().Text("agent.model")); }
+
 bool Pulls::ChangeReview(const std::string& key, const std::string& id, const std::function<void(PullReview&)>& change) {
     bool isThere = false;
     const bool isWritten = Change([&](Json& state) {
@@ -265,7 +267,7 @@ bool Pulls::ChangeReview(const std::string& key, const std::string& id, const st
 
 void Pulls::StartReview(App& app, const PullRequest& pull, bool isToMerge) {
     const std::string key = pull.Key();
-    if (!WhyNoReview(app, key).empty()) return;
+    if (!WhyNoReview(app, key).empty() || !HeldReview(app).empty()) return;
     WriteDrafts();
     PullReview review;
     review.id = NewUuid(), review.pull = pull, review.commit = pull.commit, review.target = pull.target, review.state = ReviewState::Working, review.when = Clock();

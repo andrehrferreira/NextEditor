@@ -22,7 +22,7 @@ from team import (
     unsealed,
 )
 
-ROLES = ("bar", "voice", "assistant", None)  # None is an agent
+ROLES = ("bar", "assistant", None)  # None is an agent
 CODE = f"{SERVER}/{LETTERS}"
 # What the person has to press for, with all that it needs beside the press.
 PRESSED = {

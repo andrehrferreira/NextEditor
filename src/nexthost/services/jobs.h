@@ -69,6 +69,8 @@ struct Job {
     std::vector<std::string> allowed = {};
     /// It went out to a service, so it may have cost something.
     bool wasSent = false;
+    /// What it took by now at its services: things, tokens or decisions, and the most of it where nobody knows. Only with a Ceiling.
+    double used = 0;
     /// What it holds of the limit of the week at its service, and if something may have been made there by now.
     Ceiling::Held held = {};
     bool mayBeMade = false;
@@ -102,17 +104,19 @@ public:
         std::function<std::vector<Work::File>(const Job& job)> texts;
         /// Writes a file of the project that is not there yet, and gives its name from there. Throws when it cannot.
         std::function<std::string(const Job& job, const std::string& bytes)> save;
-        /// The script of the person, or the one of the team, in the place of `send`. None of them waits for it. Why it cannot make this,
+        /// The script of the person, or what the team lends, in the place of `send`. None of them waits for it. Why it cannot make this,
         /// its begin and a look.
-        std::function<std::string(const Service& service, const Work& work)> whyNot = {};
+        std::function<std::string(const Service& service, const Job& job)> whyNot = {};
         std::function<Outcome(const Job& job)> begin = {}, look = {};
         /// Tells whoever listens: the kind of the event, a text for the person and the job, null for a service.
         std::function<void(const char* kind, const std::string& text, const Service& service, const Job* job)> tell = {};
         /// Counts what goes out, except for a script of this PC or of the team. Without one nothing is counted.
         const Ceiling* ceiling = nullptr;
+        /// The person said yes before, with a limit, so they are asked about none of them.
+        bool asksNobody = false;
     };
 
-    Jobs(const std::vector<Service>& services, Choices& choices, Outside outside) : m_services(services), m_choices(choices), m_outside(std::move(outside)) {}
+    Jobs(const ServiceList& services, Choices& choices, Outside outside) : m_services(services), m_choices(choices), m_outside(std::move(outside)) {}
 
     /// Throws when no service can do it, with the reason of each.
     Job& Add(Job job);
@@ -156,7 +160,7 @@ private:
     /// The service has no credit, or did not take its key: marks it and tells the person once.
     void MarkIt(const Service& service, const Outcome& outcome);
     /// Goes to the next service after this one.
-    void Leave(Job& job, const Service& service, std::string why);
+    void Leave(Job& job, const Service& service, const std::string& why);
     void Fail(Job& job, const std::string& problem);
     void Again(Job& job, double seconds);
     /// If this service can be asked for this work now. The reason, when it cannot.
@@ -166,7 +170,7 @@ private:
     /// Counts what the job took at its service in the place of the most that it held.
     void Settle(Job& job, const Outcome* done = nullptr);
 
-    const std::vector<Service>& m_services;
+    const ServiceList& m_services;
     Choices& m_choices;
     Outside m_outside;
     std::vector<std::unique_ptr<Job>> m_jobs;

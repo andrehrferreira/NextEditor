@@ -340,7 +340,7 @@ class Refuses(LendTest):
         for operation, fields in {"team.lend": {"person": "bia", "day": 60, "week": 60}, "team.lend-away": {"on": False}, "team.lend-stop": {"id": "a"}}.items():
             for press in ("", "made-up", used):
                 self.refused("Only the person", pc.page.call, operation, press=press, **fields)
-            for role in (None, "assistant", "bar", "voice"):
+            for role in (None, "assistant", "bar"):
                 self.refused("may not ask for", pc.line(role).call, operation, press=press, **fields)
         self.refused("so a day needs at least that many", self.press, pc, "team.lend", person="bia", day=4, week=60)
         self.refused("not in the team", self.press, pc, "team.lend", person="ivo", day=5, week=60)

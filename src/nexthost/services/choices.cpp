@@ -73,7 +73,7 @@ std::string Choices::Write() {
 
 // ─── What the person chose ──────────────────────────────────────────────────
 
-std::vector<std::string> Choices::Order(const std::vector<Service>& services, Kind kind) const {
+std::vector<std::string> Choices::Order(const ServiceList& services, Kind kind) const {
     const KindWords& words = WordsOf(kind);
     std::vector<std::string> order;
     const auto add = [&](const std::string& id) {
@@ -85,13 +85,13 @@ std::vector<std::string> Choices::Order(const std::vector<Service>& services, Ki
     std::ranges::for_each(words.order, add);
     for (const Service& service : services) add(service.id);
     if (!seen) return order;
-    const auto team = std::find_if(order.begin() + static_cast<std::ptrdiff_t>(seen), order.end(), [&](const std::string& id) { return Find(services, id)->isOfTeam; });
+    const auto team = std::find_if(order.begin() + static_cast<std::ptrdiff_t>(seen), order.end(), [&](const std::string& id) { return Find(services, id)->isOfTeam && Find(services, id)->lender.empty(); });
     const auto own = std::ranges::find_if(order, [&](const std::string& id) { return Find(services, id)->isOwn && !Find(services, id)->isOfTeam; });
     if (team != order.end() && own < team) std::rotate(own + 1, team, team + 1);
     return order;
 }
 
-void Choices::SetOrder(const std::vector<Service>& services, Kind kind, const std::vector<std::string>& order) {
+void Choices::SetOrder(const ServiceList& services, Kind kind, const std::vector<std::string>& order) {
     for (const std::string& id : order) {
         const Service* service = Find(services, id);
         if (!service || !std::ranges::contains(service->kinds, kind)) throw std::runtime_error(std::format("{} is not a service for {}", id, WordsOf(kind).id));
@@ -150,5 +150,19 @@ Standing Choices::Of(const Service& service, Kind kind, bool hasKey, int64_t now
 }
 
 long long Choices::NextJob() { return m_hasChanged = true, ++m_lastJob; }
+
+std::string Words(const Service& service, Standing standing, int64_t until, int64_t now) {
+    const std::string when = UntilWords(until, now);
+    switch (standing) {
+    case Standing::Ready: return std::format("{} is ready", service.name);
+    case Standing::NotBuilt: return std::format("{} is not here yet", service.name);
+    case Standing::Off: return std::format("{} is off", service.name);
+    case Standing::NoKey: return std::format("{} has no key", service.name);
+    case Standing::KeyRefused: return std::format("{} did not take its key", service.name);
+    case Standing::NotSetUp: return std::format("{} is not set up", service.name);
+    case Standing::Empty: break;
+    }
+    return std::format("{} has no credit{}{}", service.name, when.empty() ? "" : " ", when);
+}
 
 } // namespace next::services

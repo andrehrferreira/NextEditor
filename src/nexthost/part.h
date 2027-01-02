@@ -21,7 +21,7 @@ namespace next {
 class HostBase;
 
 /// Who asks. The host takes it from Windows, and not from what the message says.
-enum class HostRole : unsigned { Window = 1, Bar = 2, Voice = 4, Assistant = 8, Agent = 16 };
+enum class HostRole : unsigned { Window = 1, Bar = 2, Assistant = 4, Agent = 8 };
 /// Some of them together.
 using HostRoles = unsigned;
 constexpr HostRoles operator|(HostRole one, HostRole other) { return static_cast<HostRoles>(one) | static_cast<HostRoles>(other); }
@@ -29,8 +29,8 @@ constexpr HostRoles operator|(HostRoles some, HostRole other) { return some | st
 constexpr bool Has(HostRoles roles, HostRole role) { return (roles & static_cast<HostRoles>(role)) != 0; }
 /// What the person holds: it can bring their words, and answer for them.
 inline constexpr HostRoles kPersonRoles = HostRole::Window | HostRole::Bar;
-inline constexpr HostRoles kAllRoles = kPersonRoles | HostRole::Voice | HostRole::Assistant | HostRole::Agent;
-/// "window", "bar", "voice", "assistant" or "agent".
+inline constexpr HostRoles kAllRoles = kPersonRoles | HostRole::Assistant | HostRole::Agent;
+/// "window", "bar", "assistant" or "agent".
 const char* NameOf(HostRole role);
 
 // ─── What happened ──────────────────────────────────────────────────────────
@@ -85,6 +85,8 @@ struct HostAccount {
     std::string folder;
     /// The one of the project of that window.
     bool isUsed = false;
+    /// Why the talk of the assistant may not use it now, for the person: it reached the part of the week that they allow. Empty when it may.
+    std::string held = {};
 };
 
 /// A window as it last reported.
@@ -167,6 +169,22 @@ struct TeamPrograms {
     std::filesystem::path input = {};
 };
 
+/// The program of the voice of the assistant, and its library and models.
+struct VoicePrograms {
+    /// Empty when there is none. A script in Python stands for it in a check.
+    std::filesystem::path program;
+    std::filesystem::path files = {};
+    /// In a check: the language of its voice, such as "pt", and a file that is there while another program has the whole screen.
+    std::string language = {};
+    std::filesystem::path screen = {};
+    /// In a check: the table of the files to download, in the place of the one in voice_table.cpp, and how many bytes the disk has.
+    bool isCheck = false;
+    std::filesystem::path table = {};
+    std::optional<uint64_t> room = {};
+    /// In a check: a WAV file that the microphone hears. What the program says goes beside it, and not to the loudspeakers.
+    std::filesystem::path sound = {};
+};
+
 /// What the host gives to a part.
 class HostBase {
 public:
@@ -193,6 +211,10 @@ public:
     virtual ForgePrograms Forge() const = 0;
     /// The program of the network of a team, or in a check only what the check gave.
     virtual TeamPrograms Team() const = 0;
+    /// The program of the voice, or in a check only what the check gave.
+    virtual VoicePrograms Voice() const = 0;
+    /// A game, a film or a talk with slides has the whole screen.
+    virtual bool IsScreenTaken() const = 0;
     /// A switch gives 0 or 1. A name that is not in settings/editor-default.json throws.
     virtual double Setting(std::string_view name) const = 0;
     virtual std::string SettingText(std::string_view name) const = 0;

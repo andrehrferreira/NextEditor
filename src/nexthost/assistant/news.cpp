@@ -17,6 +17,7 @@ constexpr int kMostSentences = 5;
 struct Line {
     const char* setting;
     std::string text;
+    Phrase aloud = {};
     /// It never brings the bar, whatever the setting says.
     bool isQuiet = false;
 };
@@ -30,16 +31,21 @@ bool IsInFront(const HostBase& host, const HostEvent& event) {
 
 std::optional<Line> SentenceOf(const HostBase& host, const HostEvent& event) {
     const std::string project = event.project.empty() ? "a window without a folder" : InOneLine(event.project, kLongestName), text = InOneLine(event.text, kLongestText);
-    if (event.kind == "account.limit") return Line{"assistant.news-person", std::format("{} stopped: its account{} is at its limit.", project, text.empty() ? "" : " " + text)};
-    if (event.kind == "service.empty") return Line{"assistant.news-person", text + "."};
+    // Aloud it is the name of the project and what became of it. The bar has the rest.
+    const auto aloud = [&](std::format_string<const std::string&> english, std::format_string<const std::string&> portuguese) {
+        const std::string inPortuguese = event.project.empty() ? "uma janela sem pasta" : project;
+        return Phrase{std::format(english, project), std::format(portuguese, inPortuguese)};
+    };
+    if (event.kind == "account.limit") return Line{"assistant.news-person", std::format("{} stopped: its account{} is at its limit.", project, text.empty() ? "" : " " + text), aloud("{} stopped at the limit of its account.", "{} parou: a conta chegou ao máximo.")};
+    if (event.kind == "service.empty") return Line{"assistant.news-person", text + ".", Both("An AI service needs you. The bar says why.", "Um serviço de IA precisa de você. A barra diz por quê.")};
     if (event.kind == "turn.ended") {
         if (NumberOf(event.more, "seconds") < kLongTurn || IsInFront(host, event)) return std::nullopt;
-        return Line{"assistant.news-ended", std::format("{} finished \"{}\".", project, InOneLine(event.title, kLongestName))};
+        return Line{"assistant.news-ended", std::format("{} finished \"{}\".", project, InOneLine(event.title, kLongestName)), aloud("{} finished.", "{} terminou.")};
     }
-    if (event.kind == "window.crashed") return Line{"assistant.news-failed", std::format("The window of {} ended without a goodbye.", project)};
-    if (event.kind == "job.failed") return Line{"assistant.news-failed", std::format("A job of the AI services failed: {}", text)};
-    if (event.kind == "ci.failed") return Line{"assistant.news-ci", std::format("CI failed in {}: {}.", project, text)};
-    if (event.kind == "ci.passed") return Line{"assistant.news-ci", std::format("CI passed in {}.", project), true};
+    if (event.kind == "window.crashed") return Line{"assistant.news-failed", std::format("The window of {} ended without a goodbye.", project), aloud("The window of {} fell.", "A janela de {} caiu.")};
+    if (event.kind == "job.failed") return Line{"assistant.news-failed", std::format("A job of the AI services failed: {}", text), Both("A job of the AI services failed.", "Um trabalho dos serviços de IA falhou.")};
+    if (event.kind == "ci.failed") return Line{"assistant.news-ci", std::format("CI failed in {}: {}.", project, text), aloud("CI failed in {}.", "O CI falhou em {}.")};
+    if (event.kind == "ci.passed") return Line{"assistant.news-ci", std::format("CI passed in {}.", project), {}, true};
     return std::nullopt;
 }
 
@@ -56,8 +62,11 @@ void News::Take(const HostBase& host, const HostEvent& event) {
     const Way way = WayOf(host, said->setting);
     if (way == Way::Off) return;
     if (!m_waiting.count++) m_since = SteadySeconds();
-    m_waiting.comes |= way == Way::Bar && !said->isQuiet;
-    if (m_waiting.count <= kMostSentences) m_waiting.text += (m_waiting.text.empty() ? "" : " ") + said->text;
+    const bool comes = way == Way::Bar && !said->isQuiet;
+    m_waiting.comes |= comes;
+    if (m_waiting.count > kMostSentences) return;
+    m_waiting.text += (m_waiting.text.empty() ? "" : " ") + said->text;
+    if (comes) m_waiting.aloud += said->aloud;
 }
 
 News::Said News::TakeDue() {
